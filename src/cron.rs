@@ -1,0 +1,352 @@
+//! Scheduled prompts.
+//!
+//! A cron job is a prompt plus a schedule. Jobs live in
+//! `$D_AGENT_HOME/cron.json`, so a profile keeps its own automation. Any surface
+//! can run them: `cron tick` runs what is due once, `cron daemon` keeps a
+//! scheduler alive, and `cron run <name>` fires one job immediately.
+//!
+//! Scheduled turns use the normal [`crate::Agent`] loop, which means they use
+//! the same tools, persistence and learning review as an interactive turn. A
+//! job therefore leaves the agent smarter, not just busier.
+
+use anyhow::{anyhow, bail, Context, Result};
+use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveTime, TimeZone};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+use crate::util::{atomic_write, new_id, now_rfc3339};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum CronSchedule {
+    /// Fire every N seconds.
+    Every { secs: u64 },
+    /// Fire once a day at a local `HH:MM`.
+    Daily { at: String },
+}
+
+impl CronSchedule {
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Every { secs } => {
+                if *secs == 0 {
+                    bail!("--every must be at least 1 second");
+                }
+                Ok(())
+            }
+            Self::Daily { at } => parse_daily(at).map(|_| ()),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Every { secs } => {
+                if *secs % 3_600 == 0 {
+                    format!("every {}h", secs / 3_600)
+                } else if *secs % 60 == 0 {
+                    format!("every {}m", secs / 60)
+                } else {
+                    format!("every {secs}s")
+                }
+            }
+            Self::Daily { at } => format!("daily at {at}"),
+        }
+    }
+}
+
+/// Parses a 24-hour `HH:MM` wall-clock time.
+pub fn parse_daily(at: &str) -> Result<NaiveTime> {
+    NaiveTime::parse_from_str(at.trim(), "%H:%M")
+        .map_err(|_| anyhow!("invalid --at '{}': use HH:MM in 24-hour time", at.trim()))
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CronJob {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub schedule: CronSchedule,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub cwd: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub last_run: Option<String>,
+    #[serde(default)]
+    pub last_status: Option<String>,
+    #[serde(default)]
+    pub last_session: Option<String>,
+}
+
+impl CronJob {
+    pub fn new(name: &str, prompt: &str, schedule: CronSchedule, cwd: &str) -> Result<Self> {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("cron job name must not be empty");
+        }
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            bail!("cron job prompt must not be empty");
+        }
+        schedule.validate()?;
+        Ok(Self {
+            id: new_id("job"),
+            name: name.to_string(),
+            prompt: prompt.to_string(),
+            schedule,
+            enabled: true,
+            cwd: cwd.to_string(),
+            created_at: now_rfc3339(),
+            last_run: None,
+            last_status: None,
+            last_session: None,
+        })
+    }
+
+    /// True when the job should run at `now`. A job with no previous run is due
+    /// as soon as its window opens; daily jobs only fire once per day even if
+    /// the scheduler was down when the window opened.
+    pub fn is_due(&self, now: DateTime<Local>) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let last = self.last_run.as_deref().and_then(parse_timestamp);
+        match &self.schedule {
+            CronSchedule::Every { secs } => {
+                let interval = (*secs).max(1) as i64;
+                match last {
+                    None => true,
+                    Some(last) => now.signed_duration_since(last).num_seconds() >= interval,
+                }
+            }
+            CronSchedule::Daily { at } => {
+                let Ok(time) = parse_daily(at) else {
+                    return false;
+                };
+                let target = local_today_at(&now, time);
+                if now < target {
+                    return false;
+                }
+                match last {
+                    None => true,
+                    Some(last) => last < target,
+                }
+            }
+        }
+    }
+
+    /// Best-effort next fire time, used by `cron list`.
+    pub fn next_run(&self, now: DateTime<Local>) -> Option<DateTime<Local>> {
+        match &self.schedule {
+            CronSchedule::Every { secs } => {
+                let interval = (*secs).max(1) as i64;
+                match self.last_run.as_deref().and_then(parse_timestamp) {
+                    Some(last) => Some(last + ChronoDuration::seconds(interval)),
+                    None => Some(now),
+                }
+            }
+            CronSchedule::Daily { at } => {
+                let time = parse_daily(at).ok()?;
+                let today = local_today_at(&now, time);
+                Some(if now < today {
+                    today
+                } else {
+                    today + ChronoDuration::days(1)
+                })
+            }
+        }
+    }
+}
+
+fn parse_timestamp(raw: &str) -> Option<DateTime<Local>> {
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.with_timezone(&Local))
+}
+
+fn local_today_at(now: &DateTime<Local>, time: NaiveTime) -> DateTime<Local> {
+    let naive = now.date_naive().and_time(time);
+    Local.from_local_datetime(&naive).earliest().unwrap_or(*now)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CronFile {
+    #[serde(default)]
+    pub jobs: Vec<CronJob>,
+}
+
+/// JSON-backed job store. Every mutation rewrites the file atomically, so a
+/// crashed daemon never leaves a half-written schedule behind.
+pub struct CronStore {
+    path: PathBuf,
+}
+
+impl CronStore {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn load(&self) -> Result<CronFile> {
+        let Ok(raw) = std::fs::read_to_string(&self.path) else {
+            return Ok(CronFile::default());
+        };
+        if raw.trim().is_empty() {
+            return Ok(CronFile::default());
+        }
+        serde_json::from_str(&raw).with_context(|| format!("parsing {}", self.path.display()))
+    }
+
+    pub fn save(&self, file: &CronFile) -> Result<()> {
+        let text = serde_json::to_string_pretty(file).context("serializing cron jobs")?;
+        atomic_write(&self.path, &text)
+    }
+
+    pub fn add(&self, job: CronJob) -> Result<CronJob> {
+        let mut file = self.load()?;
+        if file.jobs.iter().any(|existing| existing.name == job.name) {
+            bail!("cron job '{}' already exists", job.name);
+        }
+        file.jobs.push(job.clone());
+        self.save(&file)?;
+        Ok(job)
+    }
+
+    pub fn remove(&self, key: &str) -> Result<CronJob> {
+        let mut file = self.load()?;
+        let index = find_index(&file, key)?;
+        let job = file.jobs.remove(index);
+        self.save(&file)?;
+        Ok(job)
+    }
+
+    pub fn set_enabled(&self, key: &str, enabled: bool) -> Result<CronJob> {
+        let mut file = self.load()?;
+        let index = find_index(&file, key)?;
+        file.jobs[index].enabled = enabled;
+        let job = file.jobs[index].clone();
+        self.save(&file)?;
+        Ok(job)
+    }
+
+    pub fn mark_run(&self, id: &str, status: &str, session: Option<&str>) -> Result<()> {
+        let mut file = self.load()?;
+        if let Some(job) = file.jobs.iter_mut().find(|job| job.id == id) {
+            job.last_run = Some(now_rfc3339());
+            job.last_status = Some(status.to_string());
+            if let Some(session) = session {
+                job.last_session = Some(session.to_string());
+            }
+            self.save(&file)?;
+        }
+        Ok(())
+    }
+}
+
+fn find_index(file: &CronFile, key: &str) -> Result<usize> {
+    file.jobs
+        .iter()
+        .position(|job| job.id == key || job.name == key)
+        .ok_or_else(|| anyhow!("cron job '{key}' not found"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+    use tempfile::TempDir;
+
+    fn at(hour: u32, minute: u32) -> DateTime<Local> {
+        Local
+            .with_ymd_and_hms(2026, 12, 5, hour, minute, 0)
+            .single()
+            .unwrap()
+    }
+
+    fn job(schedule: CronSchedule) -> CronJob {
+        CronJob::new("nightly", "run the tests", schedule, "/tmp").unwrap()
+    }
+
+    #[test]
+    fn every_schedule_respects_the_interval() {
+        let mut job = job(CronSchedule::Every { secs: 3_600 });
+        assert!(job.is_due(at(10, 0)));
+        job.last_run = Some(at(9, 0).to_rfc3339());
+        assert!(job.is_due(at(10, 0)));
+        job.last_run = Some(at(9, 30).to_rfc3339());
+        assert!(!job.is_due(at(10, 0)));
+        assert_eq!(job.next_run(at(10, 0)).unwrap(), at(10, 30));
+    }
+
+    #[test]
+    fn daily_schedule_fires_once_per_day() {
+        let mut job = job(CronSchedule::Daily { at: "02:30".into() });
+        assert!(!job.is_due(at(2, 0)));
+        assert!(job.is_due(at(2, 45)));
+        job.last_run = Some(at(2, 45).to_rfc3339());
+        assert!(!job.is_due(at(9, 0)));
+        assert_eq!(
+            job.next_run(at(9, 0)).unwrap(),
+            at(2, 30) + ChronoDuration::days(1)
+        );
+    }
+
+    #[test]
+    fn paused_jobs_never_fire() {
+        let mut job = job(CronSchedule::Every { secs: 60 });
+        job.enabled = false;
+        assert!(!job.is_due(at(12, 0)));
+    }
+
+    #[test]
+    fn invalid_schedules_are_rejected() {
+        assert!(CronSchedule::Daily { at: "25:99".into() }
+            .validate()
+            .is_err());
+        assert!(CronSchedule::Every { secs: 0 }.validate().is_err());
+        assert!(CronSchedule::Daily { at: "07:05".into() }
+            .validate()
+            .is_ok());
+    }
+
+    #[test]
+    fn store_roundtrip_and_duplicate_names() {
+        let tmp = TempDir::new().unwrap();
+        let store = CronStore::new(tmp.path().join("cron.json"));
+        let added = store
+            .add(job(CronSchedule::Daily { at: "02:30".into() }))
+            .unwrap();
+        assert_eq!(store.load().unwrap().jobs.len(), 1);
+        assert!(store.add(job(CronSchedule::Every { secs: 60 })).is_err());
+
+        store.mark_run(&added.id, "ok", Some("ses_1")).unwrap();
+        let saved = store.load().unwrap();
+        assert_eq!(saved.jobs[0].last_status.as_deref(), Some("ok"));
+        assert_eq!(saved.jobs[0].last_session.as_deref(), Some("ses_1"));
+        assert!(saved.jobs[0].last_run.is_some());
+
+        store.set_enabled("nightly", false).unwrap();
+        assert!(!store.load().unwrap().jobs[0].enabled);
+        assert_eq!(store.remove("nightly").unwrap().name, "nightly");
+        assert!(store.load().unwrap().jobs.is_empty());
+        assert!(store.remove("nightly").is_err());
+    }
+
+    #[test]
+    fn labels_are_human_readable() {
+        assert_eq!(CronSchedule::Every { secs: 7_200 }.label(), "every 2h");
+        assert_eq!(CronSchedule::Every { secs: 300 }.label(), "every 5m");
+        assert_eq!(CronSchedule::Every { secs: 45 }.label(), "every 45s");
+        assert_eq!(
+            CronSchedule::Daily { at: "23:15".into() }.label(),
+            "daily at 23:15"
+        );
+    }
+}

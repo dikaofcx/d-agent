@@ -248,6 +248,93 @@ fn gateway_help_documents_transport_options() {
 }
 
 #[test]
+fn cron_add_list_pause_and_remove() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args([
+            "cron",
+            "add",
+            "nightly",
+            "--prompt",
+            "run the tests",
+            "--at",
+            "02:30",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Added cron job 'nightly'"));
+    assert!(home.path().join("cron.json").exists());
+    cli(&home)
+        .args(["cron", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("nightly"))
+        .stdout(predicate::str::contains("daily at 02:30"))
+        .stdout(predicate::str::contains("enabled"));
+    cli(&home)
+        .args(["cron", "disable", "nightly"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Paused cron job 'nightly'"));
+    cli(&home)
+        .args(["cron", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("paused"));
+    cli(&home)
+        .args(["cron", "tick"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No cron jobs are due"));
+    cli(&home)
+        .args(["cron", "remove", "nightly"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Removed cron job 'nightly'"));
+    cli(&home)
+        .args(["cron", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No cron jobs yet"));
+}
+
+#[test]
+fn cron_rejects_a_bad_schedule() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args(["cron", "add", "bad", "--prompt", "x", "--at", "25:99"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("HH:MM"));
+    cli(&home)
+        .args(["cron", "add", "bad", "--prompt", "x", "--every", "0"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("at least 1 second"));
+}
+
+#[test]
+fn report_writes_a_self_contained_dashboard() {
+    let home = TempDir::new().unwrap();
+    let out = home.path().join("report.html");
+    cli(&home)
+        .args(["report", "--out", out.to_str().unwrap()])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Report written to"));
+    let html = std::fs::read_to_string(&out).unwrap();
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(html.contains("D Agent"));
+    assert!(html.contains("Learning journal"));
+    assert!(html.contains("Totals"));
+    cli(&home)
+        .args(["report", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"sessions\""));
+}
+
+#[test]
 fn config_show_redacts_literal_keys_and_auth_headers() {
     let home = TempDir::new().unwrap();
     cli(&home)

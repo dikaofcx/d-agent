@@ -8,6 +8,7 @@
 pub mod agent;
 pub mod commands;
 pub mod config;
+pub mod cron;
 pub mod export;
 pub mod gateway;
 pub mod hooks;
@@ -17,6 +18,7 @@ pub mod message;
 pub mod paths;
 pub mod prompt;
 pub mod provider;
+pub mod report;
 pub mod session;
 pub mod skills;
 pub mod tools;

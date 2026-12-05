@@ -54,6 +54,10 @@ cargo test --test cli    # compiled-binary behavior
 | Custom slash command discovery/expansion | `commands` unit tests |
 | Session export Markdown/JSON | `export` unit tests, `sessions_export_rejects_unknown_session` |
 | Background process start/output/kill | `tools::process` unit tests |
+| Cron schedule math and job store | `cron` unit tests, `cron_add_list_pause_and_remove` |
+| HTML report rendering and escaping | `report` unit tests, `report_writes_a_self_contained_dashboard` |
+| Provider SSE streaming | `provider::openai::stream_tests` against a local SSE server |
+| Agent delta wiring | `agent::tests::streamed_deltas_reach_callbacks` |
 | CLI help/version/doctor | `tests/cli.rs` |
 | CLI memory and skill workflows | `tests/cli.rs` |
 | TUI non-TTY guard | `tui_requires_an_interactive_terminal` |
@@ -74,6 +78,12 @@ emulator. Those are integration checks, not unit-test substitutes. In particular
 - Gateway SSE is transport-level; there is no token-streaming assertion because the provider adapter
   does not stream.
 - Provider adapters are tested against local mock HTTP servers, not every vendor.
+- The Anthropic SSE path has no HTTP-level test double yet; only the OpenAI SSE
+  parser is exercised end to end. Both share the same `SseBuffer` and fall back to
+  a buffered request when an endpoint rejects streaming.
+- Cron execution (`cron tick` / `cron run`) needs a provider, so only the schedule
+  math, the store and the CLI surface are automated. Run one job against a local
+  endpoint to check the unattended path.
 
 ## Optional live checks
 

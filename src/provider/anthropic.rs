@@ -1,4 +1,7 @@
-use super::{build_headers, http_client, truncate_error_body, Provider, ProviderError};
+use super::{
+    build_headers, http_client, is_event_stream, truncate_error_body, Provider, ProviderError,
+    SseBuffer,
+};
 use crate::config::{AuthStyle, ProviderConfig};
 use crate::message::{
     normalize_for_api, ChatRequest, ChatResponse, Message, Role, ToolCall, Usage,
@@ -6,6 +9,7 @@ use crate::message::{
 use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 pub struct AnthropicProvider {
     name: String,
@@ -107,6 +111,265 @@ impl Provider for AnthropicProvider {
         })?;
         parse_anthropic_response(&value)
     }
+
+    async fn complete_stream(
+        &self,
+        request: &ChatRequest,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<ChatResponse, ProviderError> {
+        use futures::StreamExt;
+        let mut body = build_body(&self.model, request);
+        body["stream"] = json!(true);
+        let headers = build_headers(
+            self.api_key.as_deref(),
+            self.auth,
+            &self.headers,
+            &[("anthropic-version", "2023-06-01")],
+        )?;
+        let resp = self
+            .client
+            .post(self.endpoint())
+            .headers(headers)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ProviderError::Transport(format!("HTTP request failed: {e}")))?;
+        let status = resp.status();
+        if !status.is_success() && matches!(status.as_u16(), 400 | 422 | 501) {
+            return self.buffered_stream(request, on_delta).await;
+        }
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(ProviderError::api(
+                status.as_u16(),
+                format!(
+                    "{} returned HTTP {}: {}",
+                    self.name,
+                    status.as_u16(),
+                    truncate_error_body(&text)
+                ),
+            ));
+        }
+        if !is_event_stream(&resp) {
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| ProviderError::Transport(format!("reading response body: {e}")))?;
+            let value: Value = serde_json::from_str(&text).map_err(|e| {
+                ProviderError::fatal(format!(
+                    "{} returned a non-streaming, non-JSON response: {e}",
+                    self.name
+                ))
+            })?;
+            let response = parse_anthropic_response(&value)?;
+            if !response.content.is_empty() {
+                on_delta(&response.content);
+            }
+            return Ok(response);
+        }
+
+        let mut state = AnthropicStream::default();
+        let mut sse = SseBuffer::default();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk =
+                chunk.map_err(|e| ProviderError::Transport(format!("reading stream: {e}")))?;
+            let text = String::from_utf8_lossy(&chunk);
+            for payload in sse.push(&text) {
+                consume_stream_payload(&mut state, &payload, &self.name, on_delta)?;
+            }
+        }
+        for payload in sse.flush() {
+            consume_stream_payload(&mut state, &payload, &self.name, on_delta)?;
+        }
+        state.finish(&self.name)
+    }
+}
+
+impl AnthropicProvider {
+    async fn buffered_stream(
+        &self,
+        request: &ChatRequest,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<ChatResponse, ProviderError> {
+        let response = self.complete(request).await?;
+        if !response.content.is_empty() {
+            on_delta(&response.content);
+        }
+        Ok(response)
+    }
+}
+
+/// Accumulates Anthropic Messages stream events into one `ChatResponse`.
+/// Text deltas are forwarded; `input_json_delta` fragments are joined into the
+/// tool-call arguments so the neutral response shape matches the buffered API.
+#[derive(Default)]
+struct AnthropicStream {
+    blocks: BTreeMap<usize, AnthropicBlock>,
+    stop_reason: Option<String>,
+    usage: Usage,
+}
+
+#[derive(Default)]
+struct AnthropicBlock {
+    kind: String,
+    text: String,
+    tool_id: String,
+    tool_name: String,
+    json: String,
+}
+
+impl AnthropicStream {
+    fn ingest(&mut self, value: &Value) -> Result<Option<String>, ProviderError> {
+        match value.get("type").and_then(Value::as_str).unwrap_or("") {
+            "error" => {
+                let message = value
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Anthropic streamed an error event");
+                return Err(ProviderError::fatal(message.to_string()));
+            }
+            "message_start" => {
+                if let Some(usage) = value.pointer("/message/usage") {
+                    self.usage.prompt_tokens = usage
+                        .get("input_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                }
+            }
+            "content_block_start" => {
+                let index = value.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let block = value.get("content_block").unwrap_or(&Value::Null);
+                let entry = self.blocks.entry(index).or_default();
+                entry.kind = block
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                entry.tool_id = block
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                entry.tool_name = block
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+            }
+            "content_block_delta" => {
+                let index = value.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let delta = value.get("delta").unwrap_or(&Value::Null);
+                let entry = self.blocks.entry(index).or_default();
+                match delta.get("type").and_then(Value::as_str) {
+                    Some("text_delta") => {
+                        let text = delta
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        entry.text.push_str(&text);
+                        return Ok(Some(text));
+                    }
+                    Some("thinking_delta") => {
+                        entry.kind = "thinking".to_string();
+                        entry
+                            .text
+                            .push_str(delta.get("thinking").and_then(Value::as_str).unwrap_or(""));
+                    }
+                    Some("input_json_delta") => {
+                        entry.json.push_str(
+                            delta
+                                .get("partial_json")
+                                .and_then(Value::as_str)
+                                .unwrap_or(""),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            "message_delta" => {
+                if let Some(reason) = value.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                    self.stop_reason = Some(reason.to_string());
+                }
+                if let Some(output) = value
+                    .pointer("/usage/output_tokens")
+                    .and_then(Value::as_u64)
+                {
+                    self.usage.completion_tokens = output;
+                }
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn finish(self, name: &str) -> Result<ChatResponse, ProviderError> {
+        let mut text = String::new();
+        let mut reasoning = String::new();
+        let mut tool_calls = Vec::new();
+        for block in self.blocks.into_values() {
+            match block.kind.as_str() {
+                "text" => text.push_str(&block.text),
+                "thinking" => reasoning.push_str(&block.text),
+                "tool_use" => {
+                    if block.tool_name.is_empty() {
+                        continue;
+                    }
+                    tool_calls.push(ToolCall {
+                        id: if block.tool_id.is_empty() {
+                            "call".to_string()
+                        } else {
+                            block.tool_id
+                        },
+                        name: block.tool_name,
+                        arguments: if block.json.trim().is_empty() {
+                            "{}".to_string()
+                        } else {
+                            block.json
+                        },
+                    });
+                }
+                _ => text.push_str(&block.text),
+            }
+        }
+        if text.trim().is_empty() && tool_calls.is_empty() {
+            return Err(ProviderError::fatal(format!(
+                "{name} returned no text and no tool calls in the stream (stop_reason: {:?})",
+                self.stop_reason
+            )));
+        }
+        Ok(ChatResponse {
+            content: text,
+            reasoning: if reasoning.is_empty() {
+                None
+            } else {
+                Some(reasoning)
+            },
+            tool_calls,
+            usage: self.usage,
+            finish_reason: self.stop_reason,
+        })
+    }
+}
+
+fn consume_stream_payload(
+    state: &mut AnthropicStream,
+    payload: &str,
+    name: &str,
+    on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+) -> Result<(), ProviderError> {
+    if payload == "[DONE]" {
+        return Ok(());
+    }
+    let value: Value = serde_json::from_str(payload)
+        .map_err(|e| ProviderError::fatal(format!("{name} streamed an invalid JSON chunk: {e}")))?;
+    if let Some(delta) = state.ingest(&value)? {
+        if !delta.is_empty() {
+            on_delta(&delta);
+        }
+    }
+    Ok(())
 }
 
 fn normalize_base_url(raw: &str) -> String {

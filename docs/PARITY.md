@@ -46,7 +46,8 @@ differs. It is not a claim of 100% feature parity.
 | Voice / STT / TTS | ❌ | not implemented |
 | Native mobile/desktop app | ❌ | not implemented |
 | Multi-machine sync | ❌ | state is local to a D Agent home/profile |
-| Scheduled/cron automations | ❌ | not implemented in 0.1 |
+| Scheduled/cron automations | ✅ | `d-agent cron`: interval or daily prompts, `tick` and `daemon` |
+| Usage report | ✅ | `d-agent report` writes one self-contained HTML dashboard |
 
 ## Providers and transport
 
@@ -60,7 +61,7 @@ differs. It is not a claim of 100% feature parity.
 | Per-provider context windows | ✅ | capped by `agent.context_window` |
 | Literal or env credentials | ✅ | runtime key never serialized |
 | Native Gemini/Bedrock/Vertex/Mistral SDKs | ❌ | use an OpenAI/Anthropic-compatible gateway in front of them |
-| Token-level streaming from provider | ❌ | gateway SSE is transport-level; provider adapter is non-streaming |
+| Token-level streaming from provider | ✅ | OpenAI + Anthropic adapters stream text and tool-call fragments into the CLI; gateway SSE remains transport-level |
 | Provider-specific tool schemas | ⚠️ | neutral schema translated to OpenAI/Anthropic only |
 | Multimodal image input | ❌ | text content only; image parts are ignored by the gateway |
 

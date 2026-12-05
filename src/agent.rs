@@ -22,11 +22,16 @@ use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 pub trait AgentCallbacks: Send + Sync {
     fn on_assistant_text(&self, _text: &str) {}
+    /// A chunk of the assistant answer as it arrives. Providers without a
+    /// streaming transport deliver the whole answer once, immediately before
+    /// [`AgentCallbacks::on_assistant_text`].
+    fn on_assistant_delta(&self, _text: &str) {}
     fn on_reasoning(&self, _text: &str) {}
     fn on_tool_start(&self, _name: &str, _args: &str) {}
     fn on_tool_result(&self, _name: &str, _output: &str, _is_error: bool) {}
@@ -44,6 +49,9 @@ pub struct ConsoleCallbacks {
     show_reasoning: bool,
     show_learning: bool,
     quiet: bool,
+    /// Set while a streamed answer is on screen, so the finished answer is not
+    /// printed a second time.
+    streamed: AtomicBool,
 }
 
 impl ConsoleCallbacks {
@@ -54,6 +62,7 @@ impl ConsoleCallbacks {
             show_reasoning: cfg.ui.show_reasoning,
             show_learning: cfg.ui.show_learning,
             quiet: false,
+            streamed: AtomicBool::new(false),
         }
     }
 
@@ -64,6 +73,7 @@ impl ConsoleCallbacks {
             show_reasoning: false,
             show_learning: false,
             quiet: true,
+            streamed: AtomicBool::new(false),
         }
     }
 
@@ -94,9 +104,25 @@ impl ConsoleCallbacks {
 
 impl AgentCallbacks for ConsoleCallbacks {
     fn on_assistant_text(&self, text: &str) {
-        if !text.trim().is_empty() {
+        if text.trim().is_empty() {
+            return;
+        }
+        if self.streamed.swap(false, Ordering::Relaxed) {
+            // The answer was already written token by token; just end the line.
+            println!();
+        } else {
             println!("\n{text}");
         }
+    }
+
+    fn on_assistant_delta(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        use std::io::Write;
+        self.streamed.store(true, Ordering::Relaxed);
+        print!("{text}");
+        let _ = std::io::stdout().flush();
     }
 
     fn on_reasoning(&self, text: &str) {
@@ -491,7 +517,10 @@ impl Agent {
                 max_tokens: self.cfg.agent.max_tokens,
                 temperature: self.cfg.agent.temperature,
             };
-            let response = self.providers.complete(request).await?;
+            let response = self
+                .providers
+                .complete_stream(request, &mut |delta| callbacks.on_assistant_delta(delta))
+                .await?;
             last_provider = response.provider.clone();
             last_model = response.model.clone();
             let assistant = response.response;
@@ -875,11 +904,16 @@ mod tests {
     struct RecordingCallbacks {
         answers: Mutex<Vec<String>>,
         tool_events: Mutex<Vec<(String, bool)>>,
+        deltas: Mutex<Vec<String>>,
     }
 
     impl AgentCallbacks for RecordingCallbacks {
         fn on_assistant_text(&self, text: &str) {
             self.answers.lock().unwrap().push(text.to_string());
+        }
+
+        fn on_assistant_delta(&self, text: &str) {
+            self.deltas.lock().unwrap().push(text.to_string());
         }
 
         fn on_tool_result(&self, name: &str, _output: &str, is_error: bool) {
@@ -1062,6 +1096,23 @@ mod tests {
         assert_eq!(messages[1].role, Role::Assistant);
         assert!(messages[1].tool_calls.is_some());
         assert_eq!(messages[2].role, Role::Tool);
+    }
+
+    #[tokio::test]
+    async fn streamed_deltas_reach_callbacks() {
+        let (_tmp, cfg, paths, mock, work) = setup(vec![text_response("streamed answer")]);
+        let mut agent = agent_with(cfg, &paths, &mock, &work, false);
+        let callbacks = RecordingCallbacks::default();
+        let result = agent.run_turn("Say hi", &callbacks).await.unwrap();
+        assert_eq!(result.text, "streamed answer");
+        assert_eq!(
+            callbacks.deltas.lock().unwrap().as_slice(),
+            &["streamed answer".to_string()]
+        );
+        assert_eq!(
+            callbacks.answers.lock().unwrap().as_slice(),
+            &["streamed answer".to_string()]
+        );
     }
 
     #[tokio::test]

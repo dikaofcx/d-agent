@@ -20,6 +20,8 @@ providers, TUI and gateway all live in the library so every surface is testable 
 | `learning` | Trigger classification, review prompts, restricted tool loop, outcome journal |
 | `agent` | Session lifecycle, turn loop, compression, callbacks, subagents, manual review |
 | `tui` | Full-screen `ratatui` front end over the same `Agent`, editor and command palette |
+| `cron` | Scheduled prompt jobs: JSON store, due-time math, interval and daily schedules |
+| `report` | Self-contained HTML usage and learning dashboard |
 | `gateway` | OpenAI-compatible HTTP/SSE server, auth, session routing, LRU agent cache |
 | `main` | Clap CLI, REPL, slash commands, diagnostics, surface wiring |
 
@@ -129,7 +131,17 @@ budget, and only then writes. A failure leaves both memory and disk unchanged.
 
 ```rust
 async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, ProviderError>;
+async fn complete_stream(&self, request: &ChatRequest, on_delta: &mut dyn FnMut(&str))
+    -> Result<ChatResponse, ProviderError>; // default: buffer and emit once
 ```
+
+`complete_stream` is the only place deltas reach a surface. Both adapters parse
+SSE, reassemble split tool-call fragments, and detect gateways that ignore
+`stream: true` (plain JSON body, or HTTP 400/422/501) so they fall back to the
+buffered path. `ProviderChain::complete_stream` streams only the first attempt:
+retries and fallbacks stay buffered, which keeps a failed half-answer from being
+printed twice. The agent forwards deltas through `AgentCallbacks::on_assistant_delta`,
+which the CLI implements and every other surface ignores by default.
 
 `ProviderChain` holds the primary plus configured fallbacks, retries retryable failures with short
 backoff, and returns the provider/model that actually answered. `build_chain` requires a credential

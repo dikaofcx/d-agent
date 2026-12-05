@@ -1,6 +1,6 @@
 [package]
 name = "d-agent"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
 description = "D Agent — a self-improving coding agent in Rust with a TUI, gateway, and universal providers."
@@ -31,7 +31,7 @@ globset = "0.4"
 ignore = "0.4"
 ratatui = { version = "0.29", features = ["unstable-rendered-line-info"] }
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "stream"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 rustyline = "14"
 serde = { version = "1", features = ["derive"] }

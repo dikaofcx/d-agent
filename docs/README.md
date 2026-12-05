@@ -7,6 +7,7 @@ Start with the [README](../README.md), then use these pages:
 | [PROVIDERS.md](PROVIDERS.md) | universal OpenAI/Anthropic endpoints, auth styles, headers, troubleshooting |
 | [CONFIG.md](CONFIG.md) | `dagent.json` schema, defaults, environment overrides, profiles, migration |
 | [TUI.md](TUI.md) | full-screen terminal keys, commands, approvals, persistence |
+| [AUTOMATION.md](AUTOMATION.md) | scheduled prompts (`cron`), HTML report, streaming behavior |
 | [GATEWAY.md](GATEWAY.md) | HTTP/SSE API, auth, sessions, security, deployment |
 | [PARITY.md](PARITY.md) | honest Hermes feature comparison and known gaps |
 | [TESTING.md](TESTING.md) | offline test matrix and optional live verification |

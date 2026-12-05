@@ -53,12 +53,80 @@ impl ProviderError {
     }
 }
 
+/// Incremental Server-Sent Events reader. Providers deliver arbitrary byte
+/// chunks, so lines are reassembled here and only `data:` payloads are
+/// returned. `event:` lines are ignored because both supported wire formats
+/// also carry the event type inside the JSON payload.
+#[derive(Debug, Default)]
+pub(crate) struct SseBuffer {
+    buffer: String,
+}
+
+impl SseBuffer {
+    pub(crate) fn push(&mut self, chunk: &str) -> Vec<String> {
+        self.buffer.push_str(chunk);
+        let mut payloads = Vec::new();
+        while let Some(newline) = self.buffer.find('\n') {
+            let mut line = self.buffer[..newline].to_string();
+            self.buffer.drain(..=newline);
+            if line.ends_with('\r') {
+                line.pop();
+            }
+            if let Some(data) = line.strip_prefix("data:") {
+                let data = data.trim();
+                if !data.is_empty() {
+                    payloads.push(data.to_string());
+                }
+            }
+        }
+        payloads
+    }
+
+    /// Emits a final payload that arrived without a trailing newline.
+    pub(crate) fn flush(&mut self) -> Vec<String> {
+        let line = std::mem::take(&mut self.buffer);
+        let trimmed = line.trim();
+        trimmed
+            .strip_prefix("data:")
+            .map(|data| data.trim().to_string())
+            .filter(|data| !data.is_empty())
+            .into_iter()
+            .collect()
+    }
+}
+
+/// True when the provider answered with an SSE body. Gateways that silently
+/// ignore `stream: true` answer with plain JSON, which is parsed as a buffered
+/// response instead of being treated as an empty stream.
+pub(crate) fn is_event_stream(resp: &reqwest::Response) -> bool {
+    resp.headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.contains("text/event-stream"))
+        .unwrap_or(false)
+}
+
 #[async_trait]
 pub trait Provider: Send + Sync {
     fn name(&self) -> &str;
     fn model(&self) -> &str;
     fn context_window(&self) -> usize;
     async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, ProviderError>;
+
+    /// Completes a request while delivering text deltas as they arrive. The
+    /// default buffers and delivers the whole answer once, so every provider
+    /// (and every test double) implements streaming without extra code.
+    async fn complete_stream(
+        &self,
+        request: &ChatRequest,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<ChatResponse, ProviderError> {
+        let response = self.complete(request).await?;
+        if !response.content.is_empty() {
+            on_delta(&response.content);
+        }
+        Ok(response)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +193,62 @@ impl ProviderChain {
                                 0 => 600,
                                 _ => 1800,
                             };
+                            sleep(Duration::from_millis(delay)).await;
+                            continue;
+                        }
+                        errors.push(format!("{}:{} — {err}", provider.name(), provider.model()));
+                        break;
+                    }
+                }
+            }
+        }
+        Err(anyhow!(
+            "all providers failed:\n{}",
+            errors
+                .iter()
+                .map(|e| format!("  • {e}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ))
+    }
+
+    /// Streaming twin of [`ProviderChain::complete`]. Only the first attempt
+    /// streams: retries and fallbacks are buffered so a partial answer that
+    /// failed mid-stream is never printed twice.
+    pub async fn complete_stream<F>(
+        &self,
+        mut request: ChatRequest,
+        on_delta: &mut F,
+    ) -> Result<ChainResponse>
+    where
+        F: FnMut(&str) + Send,
+    {
+        if self.providers.is_empty() {
+            return Err(anyhow!("no providers configured"));
+        }
+        let mut errors: Vec<String> = Vec::new();
+        let mut may_stream = true;
+        for provider in &self.providers {
+            request.model = provider.model().to_string();
+            for attempt in 0..=self.retries {
+                let streamed = if may_stream && attempt == 0 {
+                    may_stream = false;
+                    provider.complete_stream(&request, on_delta).await
+                } else {
+                    provider.complete(&request).await
+                };
+                match streamed {
+                    Ok(response) => {
+                        return Ok(ChainResponse {
+                            response,
+                            provider: provider.name().to_string(),
+                            model: provider.model().to_string(),
+                        })
+                    }
+                    Err(err) => {
+                        let retry = err.is_retryable() && attempt < self.retries;
+                        if retry {
+                            let delay = if attempt == 0 { 600 } else { 1800 };
                             sleep(Duration::from_millis(delay)).await;
                             continue;
                         }
@@ -301,6 +425,25 @@ mod tests {
     fn none_style_omits_generated_auth() {
         let map = build_headers(Some("ignored"), AuthStyle::None, &[], &[]).unwrap();
         assert!(map.is_empty());
+    }
+
+    #[test]
+    fn sse_buffer_reassembles_split_lines() {
+        let mut buffer = SseBuffer::default();
+        assert!(buffer.push("data: {\"a\":").is_empty());
+        assert_eq!(
+            buffer.push("1}\n\nevent: message_stop\ndata: [DONE]\n"),
+            vec!["{\"a\":1}".to_string(), "[DONE]".to_string()]
+        );
+        assert!(buffer.push("\n").is_empty());
+    }
+
+    #[test]
+    fn sse_buffer_flushes_unterminated_payload() {
+        let mut buffer = SseBuffer::default();
+        buffer.push("data: tail");
+        assert_eq!(buffer.flush(), vec!["tail".to_string()]);
+        assert!(buffer.flush().is_empty());
     }
 
     #[test]

@@ -39,6 +39,7 @@ skills — through a TUI, a REPL, an OpenAI-compatible gateway, or an embeddable
 - [Quick start](#quick-start)
 - [Universal providers](#universal-providers)
 - [Terminal UI](#terminal-ui)
+- [Automation and reports](#automation-and-reports)
 - [HTTP gateway](#http-gateway)
 - [How the learning loop works](#how-the-learning-loop-works)
 - [The toolbox](#the-toolbox)
@@ -101,6 +102,9 @@ JSON (`dagent.json`) — not a Python file, not a pile of vendor-specific enviro
 | Providers | OpenAI-compatible + Anthropic Messages, generic auth styles, headers, env or literal keys |
 | Interfaces | TUI, CLI/REPL, OpenAI-compatible HTTP/SSE gateway, embeddable library |
 | Safety | Dangerous-command approval, reviewer whitelist, secret redaction, `.env` without overwrites |
+| Automation | `d-agent cron`: interval or daily prompts, `tick` for system cron, `daemon` for a resident scheduler |
+| Streaming | Token-level deltas from OpenAI-compatible and Anthropic adapters, with automatic buffered fallback |
+| Reporting | `d-agent report`: one self-contained HTML dashboard of usage, skills, sessions and learning |
 | Ops | `doctor`, structured project context, profiles, JSON config, CI, integration tests |
 
 ## Install
@@ -326,6 +330,28 @@ d-agent sessions export <session-id> --format json --out session.json
 The Markdown export preserves messages, tool calls, reasoning and token usage; the JSON export is
 the versioned `d-agent.session.v1` document consumed by scripts.
 
+## Automation and reports
+
+Scheduled prompts and a shareable dashboard turn the harness into something that
+keeps working when you are not typing.
+
+```bash
+d-agent cron add nightly --prompt "run the tests and summarize failures" --at 02:30
+d-agent cron list
+d-agent cron tick      # run what is due (crontab-friendly)
+d-agent cron daemon    # or keep a scheduler alive
+d-agent report --out report.html
+```
+
+A cron run is a normal agent turn — same tools, same session store, same learning
+review — and its outcome is journaled, so `d-agent journey` shows unattended work
+next to interactive work. The report is one self-contained HTML file: usage
+totals, skill reliability, recent sessions and the learning journal.
+
+Assistant text also streams: OpenAI-compatible and Anthropic adapters emit text
+and tool-call fragments as they arrive, and fall back to a buffered request when
+an endpoint rejects `stream`. Details: [docs/AUTOMATION.md](docs/AUTOMATION.md).
+
 ## HTTP gateway
 
 `d-agent gateway` exposes the same agent as an OpenAI-compatible API:
@@ -546,6 +572,8 @@ Commands:
   gateway    OpenAI-compatible HTTP/SSE server
   tui        full-screen terminal interface
   model      show or set provider/model
+  cron       list | add | remove | enable | disable | run | tick | daemon
+  report     self-contained HTML usage and learning dashboard
   insights   cumulative learning and usage statistics
   journey    chronological learning journal
   doctor     configuration, database, credentials, skills, writability
@@ -603,18 +631,18 @@ d-agent doctor --network   # also sends one tiny paid completion
 
 ## Roadmap
 
-Honest status — nothing on this list is claimed as shipped:
-
-Lifecycle hooks, custom slash commands and session export are shipped — see
-[Extending the harness](#extending-the-harness).
+Honest status. Shipped: lifecycle hooks, custom slash commands, session export
+([Extending the harness](#extending-the-harness)), scheduled prompts, the HTML
+report and provider-level streaming ([Automation and reports](#automation-and-reports)).
 
 | Item | Status |
 | --- | --- |
-| Scheduled prompts (`d-agent cron`) | planned |
+| Scheduled prompts (`d-agent cron`) | shipped |
+| Usage dashboard (`d-agent report`) | shipped |
+| Token-level streaming from providers | shipped for CLI/TUI; gateway SSE stays transport-level |
 | MCP client (stdio servers as tools) | planned |
-| Usage dashboard | planned |
-| Token-level gateway streaming | planned |
-| Browser automation, voice, multi-machine sync | out of scope for now |
+| Multi-platform chat gateways (Telegram/Discord/Slack) | planned |
+| Web UI, browser automation, voice, multi-machine sync | out of scope for now |
 
 ## Development
 

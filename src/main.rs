@@ -1,8 +1,10 @@
 use anyhow::{anyhow, bail, Context, Result};
+use chrono::Local;
 use clap::{Args, Parser, Subcommand};
 use d_agent::agent::{Agent, AgentOptions, ConsoleCallbacks, NoopCallbacks};
 use d_agent::commands;
 use d_agent::config::{AuthStyle, Config};
+use d_agent::cron::{CronJob, CronSchedule, CronStore};
 use d_agent::export;
 use d_agent::hooks as hook_api;
 use d_agent::memory::{MemoryStore, MemoryTarget};
@@ -11,7 +13,7 @@ use d_agent::paths::Paths;
 use d_agent::session::SessionStore;
 use d_agent::skills::SkillsStore;
 use d_agent::tools::Approver;
-use d_agent::util::truncate_chars;
+use d_agent::util::{now_rfc3339, truncate_chars};
 use d_agent::VERSION;
 use rustyline::config::Configurer;
 use rustyline::error::ReadlineError;
@@ -124,6 +126,20 @@ enum Commands {
         #[arg(long)]
         cors: bool,
     },
+    /// Schedule prompts to run on a timer, or run what is due.
+    Cron {
+        #[command(subcommand)]
+        cmd: CronCmd,
+    },
+    /// Write a self-contained HTML usage and learning report.
+    Report {
+        /// Output path for the HTML file.
+        #[arg(long, default_value = "d-agent-report.html")]
+        out: PathBuf,
+        /// Print the insights as JSON instead of writing HTML.
+        #[arg(long)]
+        json: bool,
+    },
     /// Launch the full-screen terminal interface.
     Tui {
         /// Resume a specific session id.
@@ -162,6 +178,44 @@ enum Commands {
     },
     /// Print version information.
     Version,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum CronCmd {
+    /// List scheduled jobs with their next run.
+    List,
+    /// Add a scheduled prompt.
+    Add {
+        /// Job name (unique; used by run/remove/enable).
+        name: String,
+        /// Prompt sent to the agent on every run.
+        #[arg(long)]
+        prompt: String,
+        /// Run every N seconds (for example 3600 for hourly).
+        #[arg(long, conflicts_with = "at")]
+        every: Option<u64>,
+        /// Run once a day at HH:MM local time.
+        #[arg(long)]
+        at: Option<String>,
+        /// Working directory for the run (defaults to the current directory).
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    /// Remove a job by name or id.
+    Remove { key: String },
+    /// Enable a paused job.
+    Enable { key: String },
+    /// Pause a job without removing it.
+    Disable { key: String },
+    /// Run one job now, ignoring its schedule.
+    Run { key: String },
+    /// Run every due job once and exit.
+    Tick,
+    /// Keep running due jobs forever (check every --interval seconds).
+    Daemon {
+        #[arg(long, default_value_t = 60)]
+        interval: u64,
+    },
 }
 
 #[derive(Args, Debug, Clone)]
@@ -461,6 +515,8 @@ async fn run() -> Result<()> {
             )
             .await
         }
+        Some(Commands::Cron { cmd }) => cmd_cron(&cfg, &paths, cmd).await,
+        Some(Commands::Report { out, json }) => cmd_report(&cfg, &paths, out, json),
         Some(Commands::Tui {
             resume,
             continue_session,
@@ -1281,6 +1337,220 @@ fn cmd_config(cfg: &Config, paths: &Paths, cmd: ConfigCmd) -> Result<()> {
             Ok(())
         }
     }
+}
+
+async fn cmd_cron(cfg: &Config, paths: &Paths, cmd: CronCmd) -> Result<()> {
+    let store = CronStore::new(paths.cron_file());
+    let color = cfg.ui.color && console::colors_enabled();
+    match cmd {
+        CronCmd::List => {
+            let file = store.load()?;
+            if file.jobs.is_empty() {
+                println!(
+                    "No cron jobs yet. Add one with `d-agent cron add nightly --prompt \"run the \
+                     tests\" --at 02:00`."
+                );
+                return Ok(());
+            }
+            let now = Local::now();
+            println!("{}", bold(color, "Scheduled jobs"));
+            for job in &file.jobs {
+                let next = job
+                    .next_run(now)
+                    .map(|when| when.format("%Y-%m-%d %H:%M").to_string())
+                    .unwrap_or_else(|| "—".into());
+                println!(
+                    "  {:<20} {:<14} {:<8} next {}",
+                    job.name,
+                    job.schedule.label(),
+                    if job.enabled { "enabled" } else { "paused" },
+                    next
+                );
+                println!(
+                    "      {}",
+                    dim(color, &format!("id {} · cwd {}", job.id, job.cwd))
+                );
+                if let Some(status) = &job.last_status {
+                    println!(
+                        "      {}",
+                        dim(
+                            color,
+                            &format!(
+                                "last {} — {}",
+                                job.last_run.clone().unwrap_or_else(|| "never".into()),
+                                status
+                            )
+                        )
+                    );
+                }
+            }
+            Ok(())
+        }
+        CronCmd::Add {
+            name,
+            prompt,
+            every,
+            at,
+            cwd,
+        } => {
+            let schedule = match (every, at) {
+                (Some(secs), _) => CronSchedule::Every { secs },
+                (None, Some(at)) => CronSchedule::Daily { at },
+                (None, None) => CronSchedule::Daily {
+                    at: "09:00".to_string(),
+                },
+            };
+            let cwd = cwd
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let cwd = cwd.canonicalize().unwrap_or(cwd);
+            let job = CronJob::new(&name, &prompt, schedule, &cwd.display().to_string())?;
+            let job = store.add(job)?;
+            println!(
+                "Added cron job '{}' ({}) — {}",
+                job.name,
+                job.schedule.label(),
+                job.id
+            );
+            println!(
+                "Run what is due with `d-agent cron tick`, or keep a scheduler alive with \
+                 `d-agent cron daemon`."
+            );
+            Ok(())
+        }
+        CronCmd::Remove { key } => {
+            let job = store.remove(&key)?;
+            println!("Removed cron job '{}'", job.name);
+            Ok(())
+        }
+        CronCmd::Enable { key } => {
+            let job = store.set_enabled(&key, true)?;
+            println!("Enabled cron job '{}'", job.name);
+            Ok(())
+        }
+        CronCmd::Disable { key } => {
+            let job = store.set_enabled(&key, false)?;
+            println!("Paused cron job '{}'", job.name);
+            Ok(())
+        }
+        CronCmd::Run { key } => {
+            let file = store.load()?;
+            let job = file
+                .jobs
+                .iter()
+                .find(|job| job.id == key || job.name == key)
+                .cloned()
+                .ok_or_else(|| anyhow!("cron job '{key}' not found"))?;
+            run_cron_job(cfg, paths, &store, &job).await
+        }
+        CronCmd::Tick => run_due_cron_jobs(cfg, paths, &store).await,
+        CronCmd::Daemon { interval } => cron_daemon(cfg, paths, store, interval).await,
+    }
+}
+
+async fn run_due_cron_jobs(cfg: &Config, paths: &Paths, store: &CronStore) -> Result<()> {
+    let file = store.load()?;
+    let now = Local::now();
+    let due: Vec<CronJob> = file
+        .jobs
+        .iter()
+        .filter(|job| job.is_due(now))
+        .cloned()
+        .collect();
+    if due.is_empty() {
+        println!("No cron jobs are due.");
+        return Ok(());
+    }
+    for job in due {
+        if let Err(err) = run_cron_job(cfg, paths, store, &job).await {
+            eprintln!("cron '{}' failed: {err:#}", job.name);
+        }
+    }
+    Ok(())
+}
+
+async fn run_cron_job(cfg: &Config, paths: &Paths, store: &CronStore, job: &CronJob) -> Result<()> {
+    let started = std::time::Instant::now();
+    let options = AgentOptions {
+        interactive: false,
+        automatic_learning: true,
+        approver: None,
+        delegate_depth: 0,
+        cwd: Some(PathBuf::from(&job.cwd)),
+        title: Some(format!("cron: {}", job.name)),
+        quiet: true,
+    };
+    let mut agent = Agent::new(cfg.clone(), paths.clone(), options)?;
+    let result = agent.run_turn(&job.prompt, &NoopCallbacks).await;
+    let status = match &result {
+        Ok(turn) => format!(
+            "ok — {} turn(s), {} tool call(s), {}s",
+            turn.turns,
+            turn.tool_calls,
+            started.elapsed().as_secs()
+        ),
+        Err(err) => format!("error — {err:#}"),
+    };
+    let session_id = result.as_ref().ok().map(|turn| turn.session_id.clone());
+    if let Err(err) = store.mark_run(&job.id, &status, session_id.as_deref()) {
+        eprintln!("cron: could not record the run for '{}': {err:#}", job.name);
+    }
+    if let Ok(sessions) = SessionStore::open(&paths.state_db()) {
+        let summary = format!("cron '{}' — {}", job.name, status);
+        let _ = sessions.record_learning_event(
+            session_id.as_deref(),
+            if result.is_ok() {
+                "cron_run"
+            } else {
+                "cron_error"
+            },
+            &summary,
+            None,
+        );
+    }
+    println!(
+        "{}  cron '{}' — {}",
+        short_time(&now_rfc3339()),
+        job.name,
+        status
+    );
+    if let Ok(turn) = &result {
+        if !turn.text.trim().is_empty() {
+            println!("{}", turn.text.trim());
+        }
+        if let Some(learning) = &turn.learning {
+            println!("{}", learning.notice());
+        }
+    }
+    result.map(|_| ())
+}
+
+async fn cron_daemon(cfg: &Config, paths: &Paths, store: CronStore, interval: u64) -> Result<()> {
+    let interval = interval.clamp(5, 86_400);
+    let jobs = store.load()?.jobs.len();
+    println!(
+        "D Agent cron daemon — {jobs} job(s), checking every {interval}s. Press Ctrl+C to stop."
+    );
+    if jobs == 0 {
+        println!("No jobs yet: `d-agent cron add <name> --prompt \"...\" --every 3600`.");
+    }
+    loop {
+        if let Err(err) = run_due_cron_jobs(cfg, paths, &store).await {
+            eprintln!("cron tick failed: {err:#}");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+    }
+}
+
+fn cmd_report(cfg: &Config, paths: &Paths, out: PathBuf, json: bool) -> Result<()> {
+    let store = SessionStore::open(&paths.state_db())?;
+    if json {
+        let insights = store.insights()?;
+        println!("{}", serde_json::to_string_pretty(&insights)?);
+        return Ok(());
+    }
+    let path = d_agent::report::write_report(cfg, &store, paths.display_root(), &out)?;
+    println!("Report written to {}", path.display());
+    Ok(())
 }
 
 fn cmd_tools(cfg: &Config) {

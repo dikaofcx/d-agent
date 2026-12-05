@@ -100,6 +100,16 @@ impl Paths {
         self.root.join("state.db")
     }
 
+    /// Scheduled prompt jobs (`d-agent cron`).
+    pub fn cron_file(&self) -> PathBuf {
+        self.root.join("cron.json")
+    }
+
+    /// Generated HTML reports.
+    pub fn reports_dir(&self) -> PathBuf {
+        self.root.join("reports")
+    }
+
     pub fn logs_dir(&self) -> PathBuf {
         self.root.join("logs")
     }
