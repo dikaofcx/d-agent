@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">D Agent — a self-improving coding agent in Rust</title>
+  <desc id="desc">Social preview card with a 3D D monogram, animated aurora, feature chips, and the tagline: the agent that grows with you.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#04080f"/>
+      <stop offset="0.55" stop-color="#061320"/>
+      <stop offset="1" stop-color="#0a2030"/>
+    </linearGradient>
+    <radialGradient id="aura1" cx="0.18" cy="0.4" r="0.55">
+      <stop offset="0" stop-color="#35d6e8" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#35d6e8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aura2" cx="0.82" cy="0.12" r="0.5">
+      <stop offset="0" stop-color="#6f5bff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#6f5bff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="face" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d9fff8"/>
+      <stop offset="0.35" stop-color="#8cf8e8"/>
+      <stop offset="0.72" stop-color="#35d6e8"/>
+      <stop offset="1" stop-color="#4f7dff"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4f7dff"/>
+      <stop offset="1" stop-color="#0e5f86"/>
+    </linearGradient>
+    <linearGradient id="word" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.65" stop-color="#e8fffb"/>
+      <stop offset="1" stop-color="#9ff3ff"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8cf8e8"/>
+      <stop offset="1" stop-color="#5b8cff"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="14" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="26"/>
+    </filter>
+    <pattern id="grid" width="44" height="44" patternUnits="userSpaceOnUse">
+      <path d="M44 0H0V44" fill="none" stroke="#7de3d3" stroke-opacity="0.045"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <rect width="1280" height="640" fill="url(#grid)"/>
+  <rect width="1280" height="640" fill="url(#aura1)"/>
+  <rect width="1280" height="640" fill="url(#aura2)"/>
+  <rect x="16" y="16" width="1248" height="608" rx="32" fill="none" stroke="#7de3d3" stroke-opacity="0.14" stroke-width="1.6"/>
+
+  <!-- orbit -->
+  <g transform="translate(300 330)">
+    <ellipse rx="196" ry="74" fill="none" stroke="url(#ring)" stroke-opacity="0.35" stroke-width="1.6" stroke-dasharray="6 10">
+      <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="32s" repeatCount="indefinite"/>
+    </ellipse>
+    <ellipse rx="232" ry="96" fill="none" stroke="url(#ring)" stroke-opacity="0.14" stroke-width="1">
+      <animateTransform attributeName="transform" type="rotate" from="140" to="-220" dur="46s" repeatCount="indefinite"/>
+    </ellipse>
+    <circle r="5" fill="#8cf8e8" filter="url(#glow)">
+      <animateMotion dur="12s" repeatCount="indefinite" path="M-196 0a196 74 0 1 1 392 0a196 74 0 1 1 -392 0"/>
+    </circle>
+  </g>
+
+  <!-- 3D D -->
+  <g transform="translate(150 180)">
+    <ellipse cx="156" cy="330" rx="140" ry="24" fill="#000" opacity="0.55" filter="url(#soft)"/>
+    <path d="M70 40h56c82 0 130 44 130 132s-48 132-130 132H70Z" transform="translate(20 26)" fill="#0a3550" opacity="0.6"/>
+    <path d="M70 40h56c82 0 130 44 130 132s-48 132-130 132H70Z" transform="translate(13 18)" fill="url(#edge)"/>
+    <path d="M70 40h56c82 0 130 44 130 132s-48 132-130 132H70Z" transform="translate(6 9)" fill="#0b4b6d"/>
+    <g filter="url(#glow)">
+      <path d="M70 40h56c82 0 130 44 130 132s-48 132-130 132H70Z" fill="url(#face)"/>
+    </g>
+    <path d="M116 92h18c46 0 72 28 72 80s-26 80-72 80h-18Z" fill="#06121c"/>
+    <path d="M96 60h32c8 0 12 5 12 12v2c0 7-4 12-12 12H96Z" fill="#eafffb" opacity="0.45" filter="url(#glow)"/>
+  </g>
+
+  <!-- copy -->
+  <text x="520" y="222" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="14" letter-spacing="4" fill="#5f8aa0">SELF-IMPROVING · RUST</text>
+  <text x="516" y="330" font-family="Inter, 'DejaVu Sans', 'Segoe UI', Arial, sans-serif" font-size="112" font-weight="800" letter-spacing="2" fill="url(#word)">D AGENT</text>
+  <text x="520" y="384" font-family="Inter, 'DejaVu Sans', 'Segoe UI', Arial, sans-serif" font-size="27" fill="#a9c4d3">the agent that grows with you</text>
+  <text x="520" y="424" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="15" fill="#6f97a8">TUI · gateway · memory · skills · universal providers</text>
+
+  <!-- chips -->
+  <g font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12">
+    <rect x="520" y="466" width="102" height="34" rx="17" fill="#0a2230" stroke="#35d6e8" stroke-opacity="0.4"/>
+    <text x="540" y="488" fill="#8cf8e8">RUST</text>
+    <rect x="634" y="466" width="170" height="34" rx="17" fill="#0a2230" stroke="#35d6e8" stroke-opacity="0.4"/>
+    <text x="654" y="488" fill="#8cf8e8">SELF-IMPROVING</text>
+    <rect x="816" y="466" width="212" height="34" rx="17" fill="#0a2230" stroke="#5b8cff" stroke-opacity="0.4"/>
+    <text x="836" y="488" fill="#9db8ff">OPENAI + ANTHROPIC</text>
+  </g>
+
+  <!-- particles -->
+  <g fill="#8cf8e8">
+    <circle cx="780" cy="120" r="2"><animate attributeName="opacity" values="0.2;0.9;0.2" dur="4s" repeatCount="indefinite"/></circle>
+    <circle cx="1080" cy="250" r="1.4"><animate attributeName="opacity" values="0.1;0.7;0.1" dur="5s" begin="0.8s" repeatCount="indefinite"/></circle>
+    <circle cx="1180" cy="420" r="1.8"><animate attributeName="opacity" values="0.2;0.8;0.2" dur="4.6s" begin="1.5s" repeatCount="indefinite"/></circle>
+    <circle cx="700" cy="560" r="1.3"><animate attributeName="opacity" values="0.1;0.6;0.1" dur="5.4s" begin="0.4s" repeatCount="indefinite"/></circle>
+  </g>
+
+  <text x="1186" y="596" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" fill="#41677a">github.com/dikaofcx/d-agent</text>
+</svg>

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 220" role="img" aria-labelledby="title desc">
+  <title id="title">D Agent footer</title>
+  <desc id="desc">Animated aurora waves with the D Agent wordmark and MIT license line.</desc>
+  <defs>
+    <linearGradient id="w1" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#35d6e8" stop-opacity="0.36"/>
+      <stop offset="0.5" stop-color="#5b8cff" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#35d6e8" stop-opacity="0.36"/>
+    </linearGradient>
+    <linearGradient id="w2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8cf8e8" stop-opacity="0.22"/>
+      <stop offset="0.5" stop-color="#9b7bff" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#8cf8e8" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="w3" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0e7490" stop-opacity="0.5"/>
+      <stop offset="0.5" stop-color="#1e3a8a" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#0e7490" stop-opacity="0.5"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="220" fill="#04080f"/>
+
+  <!-- particles -->
+  <g fill="#8cf8e8">
+    <circle cx="140" cy="52" r="1.8"><animate attributeName="opacity" values="0.1;0.7;0.1" dur="4.2s" repeatCount="indefinite"/></circle>
+    <circle cx="330" cy="30" r="1.2"><animate attributeName="opacity" values="0.2;0.8;0.2" dur="5.4s" begin="0.7s" repeatCount="indefinite"/></circle>
+    <circle cx="620" cy="44" r="1.5"><animate attributeName="opacity" values="0.1;0.6;0.1" dur="3.8s" begin="1.3s" repeatCount="indefinite"/></circle>
+    <circle cx="940" cy="28" r="1.3"><animate attributeName="opacity" values="0.2;0.9;0.2" dur="4.8s" begin="0.4s" repeatCount="indefinite"/></circle>
+    <circle cx="1140" cy="56" r="1.7"><animate attributeName="opacity" values="0.1;0.7;0.1" dur="5.1s" begin="1.9s" repeatCount="indefinite"/></circle>
+  </g>
+
+  <!-- waves -->
+  <g opacity="0.9">
+    <path d="M0 146 C213 96 427 196 640 146 C853 96 1067 196 1280 146 C1493 96 1707 196 1920 146 C2133 96 2347 196 2560 146 L2560 220 L0 220Z" fill="url(#w3)">
+      <animateTransform attributeName="transform" type="translate" from="0 0" to="-1280 0" dur="26s" repeatCount="indefinite"/>
+    </path>
+    <path d="M0 158 C213 108 427 208 640 158 C853 108 1067 208 1280 158 C1493 108 1707 208 1920 158 C2133 108 2347 208 2560 158 L2560 220 L0 220Z" fill="url(#w2)">
+      <animateTransform attributeName="transform" type="translate" from="0 0" to="-1280 0" dur="19s" repeatCount="indefinite"/>
+    </path>
+    <path d="M0 172 C213 122 427 222 640 172 C853 122 1067 222 1280 172 C1493 122 1707 222 1920 172 C2133 122 2347 222 2560 172 L2560 220 L0 220Z" fill="url(#w1)">
+      <animateTransform attributeName="transform" type="translate" from="0 0" to="-1280 0" dur="13s" repeatCount="indefinite"/>
+    </path>
+  </g>
+
+  <!-- shimmering crest -->
+  <path d="M0 146 C213 96 427 196 640 146 C853 96 1067 196 1280 146" fill="none" stroke="#8cf8e8" stroke-opacity="0.35" stroke-width="1.4">
+    <animateTransform attributeName="transform" type="translate" from="0 0" to="-1280 0" dur="26s" repeatCount="indefinite"/>
+  </path>
+
+  <g font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" text-anchor="middle">
+    <text x="640" y="82" font-size="13" letter-spacing="4" fill="#8cf8e8">D AGENT</text>
+    <text x="640" y="104" font-size="10.5" letter-spacing="2" fill="#547d90">MIT · RUST · SELF-IMPROVING</text>
+  </g>
+</svg>

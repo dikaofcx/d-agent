@@ -152,7 +152,9 @@ tool_result blocks, and normalized usage. Both normalize the response back into 
 All three user surfaces share one `Agent` API; none re-implements the turn loop.
 
 **CLI / REPL (`main.rs`)** owns argument parsing, provider overrides, the rustyline loop, console
-callbacks and slash commands. One-shot `run` and `chat -p` use the same `Agent::run_turn`.
+callbacks and slash commands. The bare `d-agent` command starts the TUI when attached to a
+terminal; `d-agent chat` starts the line REPL. One-shot `run` and `chat -p` use the same
+`Agent::run_turn`.
 
 **TUI (`tui.rs`)** keeps the `Agent` behind a `tokio::sync::Mutex`, serializes turns, and receives
 progress through an `mpsc` channel from an `AgentCallbacks` implementation. Input, transcript

@@ -1,0 +1,181 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-labelledby="title desc" focusable="false">
+  <title id="title">Glass D monogram streaking through cyan and mint speed lines</title>
+  <desc id="desc">A luminous glass letter D races through a deep night field. Layered cyan and mint light trails slide past at different speeds, trailing soft motion blur, drifting bokeh and fine particles. The monogram floats gently while light sweeps across its frosted glass surface.</desc>
+
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#020507"/>
+      <stop offset="0.5" stop-color="#040d11"/>
+      <stop offset="1" stop-color="#06171a"/>
+    </linearGradient>
+
+    <radialGradient id="ambient" cx="0.73" cy="0.5" r="0.62">
+      <stop offset="0" stop-color="#22ffe0" stop-opacity="0.2"/>
+      <stop offset="0.42" stop-color="#0b746e" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="floorGlow" cx="0.5" cy="0.65" r="0.6">
+      <stop offset="0" stop-color="#0d5d57" stop-opacity="0.16"/>
+      <stop offset="0.7" stop-color="#062725" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="vignette" cx="0.52" cy="0.45" r="0.76">
+      <stop offset="0.45" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="0.78" stop-color="#000407" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#000205" stop-opacity="0.68"/>
+    </radialGradient>
+
+    <linearGradient id="lnCyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#54ffe8" stop-opacity="0"/>
+      <stop offset="0.16" stop-color="#4fffe5" stop-opacity="0.32"/>
+      <stop offset="0.54" stop-color="#86ffed" stop-opacity="0.82"/>
+      <stop offset="0.72" stop-color="#e5fffb" stop-opacity="0.95"/>
+      <stop offset="0.9" stop-color="#57ffe7" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#54ffe8" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="lnMint" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8dffd8" stop-opacity="0"/>
+      <stop offset="0.2" stop-color="#78ffd9" stop-opacity="0.26"/>
+      <stop offset="0.58" stop-color="#b6ffe9" stop-opacity="0.78"/>
+      <stop offset="0.76" stop-color="#f1fff9" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#71ffda" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="lnDim" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8fe2da" stop-opacity="0"/>
+      <stop offset="0.24" stop-color="#86dcd5" stop-opacity="0.22"/>
+      <stop offset="0.6" stop-color="#c6fffa" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#8fe2da" stop-opacity="0"/>
+    </linearGradient>
+
+    <radialGradient id="bokehCyan" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#48ffe6" stop-opacity="0.025"/>
+      <stop offset="0.55" stop-color="#48ffe6" stop-opacity="0.06"/>
+      <stop offset="0.79" stop-color="#bafff5" stop-opacity="0.17"/>
+      <stop offset="0.93" stop-color="#48ffe6" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#48ffe6" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="bokehMint" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#8dffd7" stop-opacity="0.02"/>
+      <stop offset="0.58" stop-color="#75ffd4" stop-opacity="0.055"/>
+      <stop offset="0.82" stop-color="#ddfff2" stop-opacity="0.14"/>
+      <stop offset="0.94" stop-color="#78ffd9" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#78ffd9" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="bokehWhite" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#e9fffb" stop-opacity="0.02"/>
+      <stop offset="0.6" stop-color="#d7fff8" stop-opacity="0.05"/>
+      <stop offset="0.83" stop-color="#ffffff" stop-opacity="0.11"/>
+      <stop offset="1" stop-color="#e9fffb" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="dHalo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#36ffe1" stop-opacity="0.23"/>
+      <stop offset="0.42" stop-color="#1dd9c5" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#0a3134" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="glassFill" x1="18" y1="0" x2="198" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#defff9" stop-opacity="0.34"/>
+      <stop offset="0.2" stop-color="#55d9cd" stop-opacity="0.18"/>
+      <stop offset="0.44" stop-color="#0d2b32" stop-opacity="0.58"/>
+      <stop offset="0.68" stop-color="#071a20" stop-opacity="0.62"/>
+      <stop offset="0.86" stop-color="#0d4547" stop-opacity="0.36"/>
+      <stop offset="1" stop-color="#8bfff1" stop-opacity="0.2"/>
+    </linearGradient>
+
+    <radialGradient id="topSheen" cx="0.42" cy="0.28" r="0.62">
+      <stop offset="0" stop-color="#effffc" stop-opacity="0.4"/>
+      <stop offset="0.5" stop-color="#bafff4" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#7fffe6" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="mintRise" cx="0.5" cy="0.72" r="0.58">
+      <stop offset="0" stop-color="#37ffe0" stop-opacity="0.24"/>
+      <stop offset="0.56" stop-color="#1cae9d" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#0a3132" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="diagSheen" x1="0" y1="0" x2="1" y2="0.4">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="0.46" stop-color="#eafffb" stop-opacity="0.32"/>
+      <stop offset="0.64" stop-color="#bafff2" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="sweep" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="0.38" stop-color="#e5fffb" stop-opacity="0.4"/>
+      <stop offset="0.55" stop-color="#d4fff7" stop-opacity="0.7"/>
+      <stop offset="0.72" stop-color="#ffffff" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="rimStroke" x1="0" y1="0" x2="218" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f4fffd" stop-opacity="0.95"/>
+      <stop offset="0.28" stop-color="#a5fff2" stop-opacity="0.62"/>
+      <stop offset="0.54" stop-color="#21b8ac" stop-opacity="0.34"/>
+      <stop offset="0.8" stop-color="#24f7da" stop-opacity="0.6"/>
+      <stop offset="1" stop-color="#e5fffb" stop-opacity="0.78"/>
+    </linearGradient>
+
+    <linearGradient id="innerRim" x1="0" y1="0" x2="218" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.65"/>
+      <stop offset="0.4" stop-color="#bffff5" stop-opacity="0.22"/>
+      <stop offset="0.72" stop-color="#20c9b8" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#a8fff1" stop-opacity="0.42"/>
+    </linearGradient>
+
+    <path id="dShape" d="M26 0H80C160 2 218 52 218 130C218 208 160 258 80 260H26C9 260 0 249 0 232V28C0 11 9 0 26 0ZM62 50H84C132 50 162 80 162 130C162 180 132 210 84 210H62C53 210 48 204 48 195V65C48 56 53 50 62 50Z" fill-rule="evenodd"/>
+
+    <clipPath id="dClip" clipPathUnits="userSpaceOnUse">
+      <use href="#dShape"/>
+    </clipPath>
+
+    <filter id="trace1" x="-80%" y="-70%" width="260%" height="240%">
+      <feGaussianBlur stdDeviation="7 1.1"/>
+    </filter>
+    <filter id="trace2" x="-120%" y="-80%" width="340%" height="260%">
+      <feGaussianBlur stdDeviation="18 1.8"/>
+    </filter>
+    <filter id="trace3" x="-160%" y="-90%" width="420%" height="280%">
+      <feGaussianBlur stdDeviation="32 2.4"/>
+    </filter>
+    <filter id="haloBlur" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+    <filter id="shadowBlur" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="13"/>
+    </filter>
+    <filter id="blurFar" x="-4%" y="-160%" width="108%" height="420%">
+      <feGaussianBlur stdDeviation="0.8"/>
+    </filter>
+    <filter id="blurFront" x="-8%" y="-300%" width="116%" height="700%">
+      <feGaussianBlur stdDeviation="3.2"/>
+    </filter>
+
+    <g id="dArt">
+      <use href="#dShape" fill="#041114" opacity="0.82"/>
+      <use href="#dShape" fill="url(#glassFill)"/>
+      <g clip-path="url(#dClip)">
+        <ellipse cx="38" cy="42" rx="150" ry="108" fill="url(#topSheen)" opacity="0.8"/>
+        <ellipse cx="158" cy="219" rx="118" ry="102" fill="url(#mintRise)" opacity="0.72"/>
+        <path d="M-52 306L104 -54L206 -8L46 326Z" fill="url(#diagSheen)" opacity="0.2"/>
+        <g opacity="0.32">
+          <animateTransform attributeName="transform" type="translate" values="-210 0; 370 0" dur="12s" repeatCount="indefinite" calcMode="linear"/>
+          <rect x="0" y="-90" width="58" height="440" fill="url(#sweep)" transform="skewX(-19)"/>
+        </g>
+        <use href="#dShape" fill="none" stroke="#001013" stroke-width="7" opacity="0.5"/>
+        <use href="#dShape" fill="none" stroke="url(#innerRim)" stroke-width="2" opacity="0.85"/>
+      </g>
+      <use href="#dShape" fill="none" stroke="url(#rimStroke)" stroke-width="1.35" stroke-linejoin="round"/>
+      <path d="M5 198V30C5 15 15 5 30 5H83" fill="none" stroke="#f4fffd" stroke-opacity="0.55" stroke-width="1.1" stroke-linecap="round"/>
+      <path d="M212 112C212 168 184 225 132 250" fill="none" stroke="#5fffe7" stroke-opacity="0.5" stroke-width="1.2" stroke-linecap="round"/>
+      <path d="M174 48C192 63 204 84 211 107" fill="none" stroke="#ffffff" stroke-opacity="0.3" stroke-width="1"/>
+    </g>
+  </defs>
+</svg>

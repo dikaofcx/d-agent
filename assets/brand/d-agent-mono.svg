@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">D Agent</title>
+  <desc id="desc">A minimalist geometric letter D fused with a terminal prompt caret, encircled by a single orbital arc.</desc>
+
+  <!-- D: vertical stem + geometric bowl (flat sided, sharp outer corner, crisp terminations) -->
+  <path fill="#0b1220" fill-rule="evenodd" d="M136 128 h104 c88 0 152 55 152 128 s-64 128-152 128 H136 V128 Z M184 172 v168 h56 c58 0 100 -36 100 -84 s-42-84-100-84 h-56 Z"/>
+
+  <!-- Terminal caret: chevron, then blinking block cursor (SMIL, very subtle) -->
+  <path fill="#0b1220" d="M136 352 L104 352 104 320 136 320 168 352 136 384 104 384 104 352 Z" transform="translate(26 -168)"/>
+</svg>

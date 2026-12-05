@@ -1,0 +1,469 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1000 500" width="1000" height="500" role="img" aria-labelledby="hudTitle hudDesc" font-family="ui-monospace, 'SFMono-Regular', 'Cascadia Mono', Menlo, Consolas, monospace">
+  <title id="hudTitle">Holographic Agent HUD Panel</title>
+  <desc id="hudDesc">A translucent cyan holographic interface floats in dark space. It contains a rotating wireframe letter D inside a neural-lattice orbit, a glowing targeting reticle with a sweeping radar wedge, three status chips reading MEMORY 2200, SKILLS 6 and SESSIONS infinity, a flickering memory bar graph and a live signal trace. Scanlines, corner brackets and a slow vertical scan sweep animate across the panel.</desc>
+  <style>
+    .holo-spin { transform-box: fill-box; transform-origin: 50% 50%; animation: holoSpin 18s linear infinite; }
+    @keyframes holoSpin { from { transform: perspective(700px) rotateY(0deg); } to { transform: perspective(700px) rotateY(360deg); } }
+    .blink { animation: blink 1.9s steps(1, end) infinite; }
+    @keyframes blink { 0%, 62% { opacity: 1; } 63%, 100% { opacity: .12; } }
+    .soft-flicker { animation: softFlicker 6s ease-in-out infinite; }
+    @keyframes softFlicker { 0%, 100% { opacity: .85; } 46% { opacity: .85; } 47% { opacity: .58; } 48% { opacity: .92; } 49% { opacity: .62; } 50% { opacity: .85; } }
+    @media (prefers-reduced-motion: reduce) {
+      .holo-spin, .blink, .soft-flicker { animation: none !important; }
+    }
+  </style>
+
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="38%" r="74%">
+      <stop offset="0" stop-color="#0b2334"/>
+      <stop offset=".55" stop-color="#050f19"/>
+      <stop offset="1" stop-color="#010306"/>
+    </radialGradient>
+    <linearGradient id="panelGlass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d5a70" stop-opacity=".34"/>
+      <stop offset=".5" stop-color="#0a2434" stop-opacity=".52"/>
+      <stop offset="1" stop-color="#030b12" stop-opacity=".76"/>
+    </linearGradient>
+    <linearGradient id="barGrad" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#38c6dd" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#8af5cf" stop-opacity=".95"/>
+    </linearGradient>
+    <linearGradient id="progressGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#38c6dd"/>
+      <stop offset="1" stop-color="#9dffdb"/>
+    </linearGradient>
+    <linearGradient id="sweepBand" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#9ffaff" stop-opacity="0"/>
+      <stop offset=".78" stop-color="#9ffaff" stop-opacity=".06"/>
+      <stop offset="1" stop-color="#9ffaff" stop-opacity=".17"/>
+    </linearGradient>
+    <radialGradient id="reticleHalo" cx="482" cy="254" r="134" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7ff6ff" stop-opacity=".13"/>
+      <stop offset=".62" stop-color="#7ff6ff" stop-opacity=".04"/>
+      <stop offset="1" stop-color="#7ff6ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sweepWedge" cx="482" cy="254" r="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#9ffaff" stop-opacity=".38"/>
+      <stop offset=".7" stop-color="#4fe6ff" stop-opacity=".09"/>
+      <stop offset="1" stop-color="#4fe6ff" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="gridDots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".75" fill="#86f4ff" opacity=".14"/>
+    </pattern>
+    <pattern id="scanLines" width="6" height="4" patternUnits="userSpaceOnUse">
+      <rect width="6" height="1" fill="#bffcff" opacity=".055"/>
+    </pattern>
+    <clipPath id="panelClip">
+      <rect x="48" y="48" width="904" height="404" rx="18"/>
+    </clipPath>
+    <filter id="glowS" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="2.4" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="glowM" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="blurBig" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="42"/>
+    </filter>
+  </defs>
+
+  <!-- deep space backdrop -->
+  <rect width="1000" height="500" fill="url(#bgGrad)"/>
+  <g aria-hidden="true">
+    <ellipse cx="792" cy="108" rx="300" ry="170" fill="#1f6c85" opacity=".16" filter="url(#blurBig)"/>
+    <ellipse cx="198" cy="424" rx="260" ry="150" fill="#4b3f8f" opacity=".12" filter="url(#blurBig)"/>
+
+    <g fill="#bffcff">
+      <circle cx="64" cy="20" r="1.1" opacity=".7"><animate attributeName="opacity" values=".2;.85;.2" dur="5.6s" repeatCount="indefinite"/></circle>
+      <circle cx="154" cy="32" r=".8" opacity=".5"/>
+      <circle cx="268" cy="16" r="1.3" opacity=".8"><animate attributeName="opacity" values=".8;.25;.8" dur="7.4s" repeatCount="indefinite"/></circle>
+      <circle cx="402" cy="26" r=".7" opacity=".45"/>
+      <circle cx="512" cy="12" r="1" opacity=".6"/>
+      <circle cx="638" cy="30" r=".8" opacity=".5"><animate attributeName="opacity" values=".15;.7;.15" dur="4.8s" repeatCount="indefinite"/></circle>
+      <circle cx="764" cy="14" r="1.2" opacity=".75"/>
+      <circle cx="886" cy="28" r=".7" opacity=".4"/>
+      <circle cx="956" cy="18" r=".9" opacity=".6"/>
+      <circle cx="28" cy="96" r=".8" opacity=".4"/>
+      <circle cx="972" cy="84" r="1.1" opacity=".6"><animate attributeName="opacity" values=".2;.8;.2" dur="6.2s" repeatCount="indefinite"/></circle>
+      <circle cx="22" cy="196" r="1.2" opacity=".55"/>
+      <circle cx="980" cy="208" r=".7" opacity=".35"/>
+      <circle cx="30" cy="320" r=".9" opacity=".45"/>
+      <circle cx="976" cy="346" r="1" opacity=".5"/>
+      <circle cx="24" cy="430" r=".7" opacity=".35"/>
+      <circle cx="978" cy="452" r=".8" opacity=".4"/>
+      <circle cx="80" cy="478" r="1" opacity=".5"><animate attributeName="opacity" values=".5;.15;.5" dur="5.2s" repeatCount="indefinite"/></circle>
+      <circle cx="196" cy="486" r=".7" opacity=".35"/>
+      <circle cx="330" cy="476" r="1.2" opacity=".5"/>
+      <circle cx="452" cy="488" r=".8" opacity=".4"/>
+      <circle cx="596" cy="480" r="1" opacity=".5"/>
+      <circle cx="724" cy="490" r=".7" opacity=".3"/>
+      <circle cx="860" cy="478" r="1.1" opacity=".55"/>
+      <circle cx="938" cy="492" r=".8" opacity=".35"/>
+    </g>
+
+    <g fill="none" stroke="#56f0ff">
+      <circle cx="500" cy="250" r="358" stroke-opacity=".05" stroke-dasharray="2 13"/>
+      <circle cx="500" cy="250" r="402" stroke-opacity=".032" stroke-dasharray="1 9"/>
+      <path d="M118 250 A382 382 0 0 1 500 -132" stroke-opacity=".05" stroke-dasharray="36 260"/>
+    </g>
+  </g>
+
+  <!-- floating panel -->
+  <g>
+    <animateTransform attributeName="transform" type="translate" values="0 0; 0 -6; 0 0" keyTimes="0;.5;1" calcMode="spline" keySplines="0.45 0 0.55 1;0.45 0 0.55 1" dur="10s" repeatCount="indefinite"/>
+
+    <rect x="48" y="48" width="904" height="404" rx="18" fill="url(#panelGlass)" stroke="#3dd9ee" stroke-opacity=".38" stroke-width="1.2"/>
+    <rect x="48" y="48" width="904" height="404" rx="18" fill="none" stroke="#7ff6ff" stroke-opacity=".14" stroke-width="3" filter="url(#glowS)"/>
+    <rect x="56" y="56" width="888" height="388" rx="14" fill="none" stroke="#7ff6ff" stroke-opacity=".09"/>
+
+    <!-- beneath the glass: dot grid -->
+    <g clip-path="url(#panelClip)" aria-hidden="true">
+      <rect x="48" y="48" width="904" height="404" fill="url(#gridDots)" opacity=".55"/>
+      <g stroke="#6ff4ff">
+        <line x1="64" y1="92" x2="936" y2="92" stroke-opacity=".18"/>
+        <line x1="64" y1="418" x2="936" y2="418" stroke-opacity=".18"/>
+        <line x1="316" y1="104" x2="316" y2="410" stroke-opacity=".1" stroke-dasharray="2 6"/>
+        <line x1="648" y1="104" x2="648" y2="410" stroke-opacity=".1" stroke-dasharray="2 6"/>
+      </g>
+      <g stroke="#8af5cf" stroke-opacity=".4">
+        <line x1="62" y1="92" x2="62" y2="86"/>
+        <line x1="316" y1="92" x2="316" y2="86"/>
+        <line x1="648" y1="92" x2="648" y2="86"/>
+        <line x1="936" y1="92" x2="936" y2="86"/>
+        <line x1="316" y1="418" x2="316" y2="424"/>
+        <line x1="648" y1="418" x2="648" y2="424"/>
+      </g>
+    </g>
+
+    <!-- header -->
+    <g>
+      <text x="78" y="76" font-size="12.5" letter-spacing="2.6" fill="#e2fcff">HOLOGRAPHIC AGENT INTERFACE</text>
+      <text x="500" y="76" text-anchor="middle" font-size="8.5" letter-spacing="2.6" fill="#8fd8e8" fill-opacity=".5">AGENT 50 // HOLO-DECK</text>
+      <circle cx="838" cy="72" r="3" fill="#8af5cf" filter="url(#glowS)">
+        <animate attributeName="opacity" values=".3;1;.3" dur="2.2s" repeatCount="indefinite"/>
+      </circle>
+      <text x="930" y="75" text-anchor="end" font-size="9" letter-spacing="2" fill="#bff7ef" fill-opacity=".85">LINK STABLE</text>
+    </g>
+
+    <!-- left: rotating wireframe D -->
+    <g>
+      <text x="72" y="116" font-size="8" letter-spacing="2.2" fill="#7fd7e6" fill-opacity=".55">WIREFRAME // D-50</text>
+
+      <g stroke="#4fd6ff" fill="none" aria-hidden="true">
+        <path d="M66 236 A118 34 0 1 1 302 236 A118 34 0 1 1 66 236" stroke-opacity=".17" stroke-dasharray="3 7">
+          <animate attributeName="stroke-dashoffset" values="0;-40" dur="9s" repeatCount="indefinite"/>
+        </path>
+        <path d="M96 236 A88 24 0 1 1 272 236 A88 24 0 1 1 96 236" stroke-opacity=".1" stroke-dasharray="2 9"/>
+        <circle r="2" fill="#9ffaff" stroke="none" opacity=".85">
+          <animateMotion dur="16s" repeatCount="indefinite" path="M66 236 A118 34 0 1 1 302 236 A118 34 0 1 1 66 236"/>
+        </circle>
+      </g>
+
+      <g transform="translate(176,236) scale(1.12)">
+        <g class="holo-spin">
+          <g opacity=".18" transform="translate(10,8)" stroke="#4fd6ff" fill="none">
+            <path d="M-45 -80 L-45 80 L5 80 C45 80 62 50 62 0 C62 -50 45 -80 5 -80 Z" stroke-width="1.1"/>
+          </g>
+          <g opacity=".12" transform="translate(-9,-7)" stroke="#7ff6ff" fill="none" stroke-dasharray="4 4">
+            <path d="M-45 -80 L-45 80 L5 80 C45 80 62 50 62 0 C62 -50 45 -80 5 -80 Z" stroke-width="1"/>
+          </g>
+          <path d="M-45 -80 L-45 80 L5 80 C45 80 62 50 62 0 C62 -50 45 -80 5 -80 Z" fill="#56f0ff" fill-opacity=".04" stroke="#a8fbff" stroke-width="1.7" stroke-linejoin="round" filter="url(#glowS)"/>
+          <path d="M-25 -58 L-25 58 L6 58 C33 58 44 34 44 0 C44 -34 33 -58 6 -58 Z" fill="none" stroke="#5ee7ff" stroke-width="1.1" stroke-opacity=".7" stroke-linejoin="round"/>
+          <g stroke="#6fefff" stroke-width=".8" stroke-opacity=".45">
+            <line x1="-45" y1="-80" x2="-25" y2="-58"/>
+            <line x1="-45" y1="80" x2="-25" y2="58"/>
+            <line x1="5" y1="80" x2="6" y2="58"/>
+            <line x1="62" y1="0" x2="44" y2="0"/>
+            <line x1="5" y1="-80" x2="6" y2="-58"/>
+            <line x1="-25" y1="-58" x2="-25" y2="58" stroke-opacity=".25"/>
+          </g>
+          <g fill="#06141d" stroke="#a8fbff" stroke-width="1.1">
+            <circle cx="-45" cy="-80" r="2.6"><animate attributeName="r" values="2.1;3;2.1" dur="3s" repeatCount="indefinite"/></circle>
+            <circle cx="-45" cy="80" r="2.6"><animate attributeName="r" values="2.6;2.1;2.6" dur="3.4s" repeatCount="indefinite"/></circle>
+            <circle cx="5" cy="80" r="2.6"/>
+            <circle cx="62" cy="0" r="2.6"><animate attributeName="r" values="2;2.9;2" dur="2.7s" repeatCount="indefinite"/></circle>
+            <circle cx="5" cy="-80" r="2.6"/>
+          </g>
+          <g fill="#8af5cf" stroke="none" opacity=".75">
+            <circle cx="-25" cy="-58" r="1.4"/>
+            <circle cx="-25" cy="58" r="1.4"/>
+            <circle cx="6" cy="58" r="1.4"/>
+            <circle cx="44" cy="0" r="1.4"/>
+            <circle cx="6" cy="-58" r="1.4"/>
+          </g>
+        </g>
+      </g>
+
+      <g>
+        <text x="72" y="351" font-size="8" letter-spacing="2" fill="#7fd7e6" fill-opacity=".5">CORE SYNC</text>
+        <text x="248" y="352" text-anchor="end" font-size="11" letter-spacing="1" fill="#c9fbff">98.2%</text>
+        <rect x="72" y="360" width="176" height="3" rx="1.5" fill="#79e9f2" opacity=".12"/>
+        <rect x="72" y="360" width="164" height="3" rx="1.5" fill="url(#progressGrad)" opacity=".85">
+          <animate attributeName="width" values="160;168;160" dur="4.6s" repeatCount="indefinite"/>
+        </rect>
+        <text x="72" y="382" font-size="7" letter-spacing="2" fill="#7fd7e6" fill-opacity=".38">LATTICE</text>
+        <text x="248" y="382" text-anchor="end" font-size="8" letter-spacing="1.4" fill="#8af5cf" fill-opacity=".85">NOMINAL</text>
+      </g>
+    </g>
+
+    <!-- center: targeting reticle -->
+    <g>
+      <text x="482" y="116" text-anchor="middle" font-size="8" letter-spacing="3.5" fill="#8fd8e8" fill-opacity=".6">TARGET LOCK</text>
+      <line x1="398" y1="113" x2="438" y2="113" stroke="#6ff4ff" stroke-opacity=".25"/>
+      <line x1="526" y1="113" x2="566" y2="113" stroke="#6ff4ff" stroke-opacity=".25"/>
+
+      <circle cx="482" cy="254" r="134" fill="url(#reticleHalo)" aria-hidden="true"/>
+
+      <!-- sweeping wedge -->
+      <g>
+        <path d="M482 254 L482 142 A112 112 0 0 1 557 175 Z" fill="url(#sweepWedge)">
+          <animate attributeName="opacity" values=".55;.95;.55" dur="3.2s" repeatCount="indefinite"/>
+          <animateTransform attributeName="transform" type="rotate" from="0 482 254" to="360 482 254" dur="7s" repeatCount="indefinite"/>
+        </path>
+        <line x1="482" y1="254" x2="557" y2="175" stroke="#aefaff" stroke-opacity=".75" stroke-width="1.2">
+          <animateTransform attributeName="transform" type="rotate" from="0 482 254" to="360 482 254" dur="7s" repeatCount="indefinite"/>
+        </line>
+      </g>
+
+      <g fill="none">
+        <circle cx="482" cy="254" r="112" stroke="#6ff4ff" stroke-opacity=".34" stroke-width="1.2" stroke-dasharray="4 8">
+          <animateTransform attributeName="transform" type="rotate" from="0 482 254" to="360 482 254" dur="60s" repeatCount="indefinite"/>
+        </circle>
+        <circle cx="482" cy="254" r="99" stroke="#7ff6ff" stroke-opacity=".22" stroke-width=".9" stroke-dasharray="34 8 4 8">
+          <animateTransform attributeName="transform" type="rotate" from="0 482 254" to="-360 482 254" dur="38s" repeatCount="indefinite"/>
+        </circle>
+        <circle cx="482" cy="254" r="86" stroke="#8af5cf" stroke-opacity=".34" stroke-width="5" stroke-dasharray="2 11">
+          <animateTransform attributeName="transform" type="rotate" from="0 482 254" to="360 482 254" dur="26s" repeatCount="indefinite"/>
+        </circle>
+        <circle cx="482" cy="254" r="66" stroke="#6ff4ff" stroke-opacity=".4" stroke-width="1.1" stroke-dasharray="80 14 20 14">
+          <animateTransform attributeName="transform" type="rotate" from="0 482 254" to="-360 482 254" dur="32s" repeatCount="indefinite"/>
+        </circle>
+        <circle cx="482" cy="254" r="34" stroke="#8af5cf" stroke-opacity=".45" stroke-width="1" stroke-dasharray="3 7">
+          <animateTransform attributeName="transform" type="rotate" from="0 482 254" to="360 482 254" dur="18s" repeatCount="indefinite"/>
+        </circle>
+      </g>
+
+      <!-- outer arcs -->
+      <g fill="none">
+        <g>
+          <path d="M363.7 297.1 A126 126 0 0 1 367.8 200.7" stroke="#ffcc7a" stroke-opacity=".55" stroke-width="1.4"/>
+          <path d="M600.4 210.9 A126 126 0 0 1 596.2 307.3" stroke="#8af5cf" stroke-opacity=".5" stroke-width="1.4"/>
+          <animateTransform attributeName="transform" type="rotate" from="0 482 254" to="360 482 254" dur="72s" repeatCount="indefinite"/>
+        </g>
+      </g>
+
+      <!-- rotating markers -->
+      <g>
+        <g fill="#7ff6ff">
+          <path d="M477 138 h10 l-5 9 z" opacity=".9"/>
+          <path d="M477 370 h10 l-5 -9 z" opacity=".65"/>
+          <path d="M598 249 v10 l-9 -5 z" opacity=".75"/>
+          <path d="M366 249 v10 l9 -5 z" opacity=".5"/>
+        </g>
+        <g fill="#ffcc7a" color="#ffcc7a">
+          <rect x="561" y="171" width="4" height="4" transform="rotate(45 563 173)" opacity=".7"/>
+          <rect x="399" y="333" width="4" height="4" transform="rotate(45 401 335)" opacity=".45"/>
+        </g>
+        <animateTransform attributeName="transform" type="rotate" from="0 482 254" to="360 482 254" dur="48s" repeatCount="indefinite"/>
+      </g>
+
+      <!-- crosshairs -->
+      <g stroke="#9ffaff">
+        <line x1="388" y1="254" x2="444" y2="254" stroke-opacity=".5" stroke-width="1.2"/>
+        <line x1="520" y1="254" x2="576" y2="254" stroke-opacity=".5" stroke-width="1.2"/>
+        <line x1="482" y1="168" x2="482" y2="210" stroke-opacity=".4" stroke-width="1.2"/>
+        <line x1="482" y1="298" x2="482" y2="340" stroke-opacity=".4" stroke-width="1.2"/>
+        <line x1="356" y1="254" x2="608" y2="254" stroke-opacity=".08" stroke-dasharray="2 10"/>
+      </g>
+
+      <!-- center readout -->
+      <text x="482" y="250" text-anchor="middle" font-size="14" letter-spacing="2" fill="#e8ffff">D-50</text>
+      <text x="482" y="268" text-anchor="middle" font-size="6.5" letter-spacing="2.2" fill="#8fd8e8" fill-opacity=".6">AUTONOMOUS</text>
+
+      <g fill="#aefaff">
+        <circle cx="482" cy="220" r="2.2" opacity=".9">
+          <animate attributeName="opacity" values=".3;1;.3" dur="2.4s" repeatCount="indefinite"/>
+        </circle>
+        <circle cx="509" cy="272" r="1.6" opacity=".55"/>
+        <circle cx="455" cy="272" r="1.6" opacity=".4">
+          <animate attributeName="opacity" values=".15;.7;.15" dur="3.6s" repeatCount="indefinite"/>
+        </circle>
+      </g>
+
+      <text x="482" y="402" text-anchor="middle" font-size="8" letter-spacing="2.4" fill="#8fd8e8" fill-opacity=".55">SYNC 99.8% · TRACKING</text>
+    </g>
+
+    <!-- right: status chips and graphs -->
+    <g>
+      <text x="664" y="106" font-size="7.5" letter-spacing="2" fill="#7fd7e6" fill-opacity=".45">SYSTEM STATUS // 03</text>
+
+      <!-- MEMORY -->
+      <g>
+        <rect x="664" y="118" width="260" height="40" rx="8" fill="#0d2f40" fill-opacity=".45" stroke="#56f0ff" stroke-opacity=".24"/>
+        <g fill="#7ff6ff">
+          <rect x="675" y="131" width="10" height="2" opacity=".85"/>
+          <rect x="675" y="135" width="10" height="2" opacity=".55"/>
+          <rect x="675" y="139" width="10" height="2" opacity=".3"/>
+        </g>
+        <text x="698" y="141" font-size="9.5" letter-spacing="1.8" fill="#8fd8e8" fill-opacity=".8">MEMORY</text>
+        <text x="908" y="141" text-anchor="end" font-size="15" letter-spacing="1" fill="#e8feff">2200</text>
+        <rect x="698" y="147" width="128" height="2" rx="1" fill="#8af5cf" opacity=".65">
+          <animate attributeName="width" values="124;132;124" dur="4.2s" repeatCount="indefinite"/>
+        </rect>
+      </g>
+
+      <!-- SKILLS -->
+      <g>
+        <rect x="664" y="166" width="260" height="40" rx="8" fill="#0d2f40" fill-opacity=".45" stroke="#56f0ff" stroke-opacity=".24"/>
+        <path d="M680 130 V142 M674 136 H686 M676 132 L684 140 M684 132 L676 140" transform="translate(0,30)" stroke="#7ff6ff" stroke-opacity=".8" stroke-width="1" fill="none"/>
+        <text x="698" y="189" font-size="9.5" letter-spacing="1.8" fill="#8fd8e8" fill-opacity=".8">SKILLS</text>
+        <text x="908" y="189" text-anchor="end" font-size="15" letter-spacing="1" fill="#e8feff">6</text>
+        <g fill="#8af5cf" opacity=".8">
+          <rect x="698" y="195" width="12" height="3" rx="1"/>
+          <rect x="716" y="195" width="12" height="3" rx="1"/>
+          <rect x="734" y="195" width="12" height="3" rx="1"/>
+          <rect x="752" y="195" width="12" height="3" rx="1"/>
+          <rect x="770" y="195" width="12" height="3" rx="1"/>
+          <rect x="788" y="195" width="12" height="3" rx="1"/>
+        </g>
+      </g>
+
+      <!-- SESSIONS -->
+      <g>
+        <rect x="664" y="214" width="260" height="40" rx="8" fill="#2a2414" fill-opacity=".3" stroke="#ffcc7a" stroke-opacity=".24"/>
+        <g fill="none" stroke="#ffcc7a" stroke-opacity=".75">
+          <circle cx="680" cy="244" r="4.5"/>
+          <ellipse cx="680" cy="244" rx="8.5" ry="3.3" transform="rotate(-24 680 244)"/>
+        </g>
+        <text x="698" y="237" font-size="9.5" letter-spacing="1.8" fill="#e6d5ae" fill-opacity=".8">SESSIONS</text>
+        <text x="908" y="240" text-anchor="end" font-size="19" letter-spacing="1" fill="#ffd98a">∞</text>
+        <line x1="698" y1="243" x2="908" y2="243" stroke="#ffcc7a" stroke-opacity=".35" stroke-dasharray="8 6">
+          <animate attributeName="stroke-dashoffset" values="0;-28" dur="3s" repeatCount="indefinite"/>
+        </line>
+      </g>
+
+      <!-- bar graph -->
+      <text x="664" y="274" font-size="7.5" letter-spacing="2" fill="#7fd7e6" fill-opacity=".45">MEMORY BANKS</text>
+      <text x="924" y="274" text-anchor="end" font-size="7" letter-spacing="1.4" fill="#7fd7e6" fill-opacity=".3">12 SLOTS</text>
+      <g stroke="#6ff4ff" stroke-opacity=".07">
+        <line x1="664" y1="338" x2="924" y2="338"/>
+        <line x1="664" y1="312" x2="924" y2="312"/>
+        <line x1="664" y1="286" x2="924" y2="286"/>
+      </g>
+      <g fill="url(#barGrad)">
+        <rect x="672" y="314" width="12" height="24" rx="2">
+          <animate attributeName="height" values="24;28;20;24" dur="2.1s" repeatCount="indefinite"/>
+          <animate attributeName="y" values="314;310;318;314" dur="2.1s" repeatCount="indefinite"/>
+        </rect>
+        <rect x="693" y="302" width="12" height="36" rx="2">
+          <animate attributeName="height" values="36;32;40;36" dur="1.7s" repeatCount="indefinite"/>
+          <animate attributeName="y" values="302;306;298;302" dur="1.7s" repeatCount="indefinite"/>
+        </rect>
+        <rect x="714" y="320" width="12" height="18" rx="2">
+          <animate attributeName="height" values="18;22;15;18" dur="2.5s" repeatCount="indefinite"/>
+          <animate attributeName="y" values="320;316;323;320" dur="2.5s" repeatCount="indefinite"/>
+        </rect>
+        <rect x="735" y="292" width="12" height="46" rx="2">
+          <animate attributeName="height" values="46;42;50;46" dur="1.9s" repeatCount="indefinite"/>
+          <animate attributeName="y" values="292;296;288;292" dur="1.9s" repeatCount="indefinite"/>
+        </rect>
+        <rect x="756" y="308" width="12" height="30" rx="2">
+          <animate attributeName="height" values="30;34;26;30" dur="2.3s" repeatCount="indefinite"/>
+          <animate attributeName="y" values="308;304;312;308" dur="2.3s" repeatCount="indefinite"/>
+        </rect>
+        <rect x="777" y="286" width="12" height="52" rx="2">
+          <animate attributeName="height" values="52;47;55;52" dur="2.7s" repeatCount="indefinite"/>
+          <animate attributeName="y" values="286;291;283;286" dur="2.7s" repeatCount="indefinite"/>
+        </rect>
+        <rect x="798" y="300" width="12" height="38" rx="2">
+          <animate attributeName="height" values="38;34;42;38" dur="1.6s" repeatCount="indefinite"/>
+          <animate attributeName="y" values="300;304;296;300" dur="1.6s" repeatCount="indefinite"/>
+        </rect>
+        <rect x="819" y="316" width="12" height="22" rx="2">
+          <animate attributeName="height" values="22;18;26;22" dur="2.2s" repeatCount="indefinite"/>
+          <animate attributeName="y" values="316;320;312;316" dur="2.2s" repeatCount="indefinite"/>
+        </rect>
+        <rect x="840" y="290" width="12" height="48" rx="2">
+          <animate attributeName="height" values="48;44;52;48" dur="2.6s" repeatCount="indefinite"/>
+          <animate attributeName="y" values="290;294;286;290" dur="2.6s" repeatCount="indefinite"/>
+        </rect>
+        <rect x="861" y="306" width="12" height="32" rx="2">
+          <animate attributeName="height" values="32;28;36;32" dur="2s" repeatCount="indefinite"/>
+          <animate attributeName="y" values="306;310;302;306" dur="2s" repeatCount="indefinite"/>
+        </rect>
+        <rect x="882" y="296" width="12" height="42" rx="2">
+          <animate attributeName="height" values="42;38;46;42" dur="2.4s" repeatCount="indefinite"/>
+          <animate attributeName="y" values="296;300;292;296" dur="2.4s" repeatCount="indefinite"/>
+        </rect>
+        <rect x="903" y="312" width="12" height="26" rx="2">
+          <animate attributeName="height" values="26;22;30;26" dur="1.8s" repeatCount="indefinite"/>
+          <animate attributeName="y" values="312;316;308;312" dur="1.8s" repeatCount="indefinite"/>
+        </rect>
+      </g>
+
+      <!-- signal trace -->
+      <text x="664" y="360" font-size="7.5" letter-spacing="2" fill="#7fd7e6" fill-opacity=".45">SIGNAL TRACE</text>
+      <circle cx="890" cy="356" r="2" fill="#8af5cf">
+        <animate attributeName="opacity" values=".2;1;.2" dur="1.8s" repeatCount="indefinite"/>
+      </circle>
+      <text x="924" y="360" text-anchor="end" font-size="7" letter-spacing="1.4" fill="#8af5cf" fill-opacity=".7">LIVE</text>
+      <path id="tracePath" d="M664 398 L678 392 L692 396 L706 384 L720 390 L734 378 L748 385 L762 394 L776 382 L790 388 L804 395 L818 388 L832 397 L846 390 L860 399 L874 391 L888 396 L902 386 L916 394 L922 390" fill="none" stroke="#8af5cf" stroke-width="1.5" stroke-opacity=".85" stroke-linejoin="round" stroke-dasharray="300" stroke-dashoffset="300" filter="url(#glowS)">
+        <animate attributeName="stroke-dashoffset" values="300;0;0" keyTimes="0;.8;1" dur="7s" repeatCount="indefinite"/>
+      </path>
+      <circle r="2.4" fill="#e8ffff" opacity=".9">
+        <animateMotion dur="7s" repeatCount="indefinite">
+          <mpath xlink:href="#tracePath"/>
+        </animateMotion>
+      </circle>
+      <g fill="#7fd7e6" fill-opacity=".3" font-size="6.5" letter-spacing="1">
+        <text x="664" y="410">-40</text>
+        <text x="794" y="410" text-anchor="middle">0</text>
+        <text x="924" y="410" text-anchor="end">+40</text>
+      </g>
+    </g>
+
+    <!-- footer -->
+    <g>
+      <text x="72" y="442" font-size="8" letter-spacing="2" fill="#8fd8e8" fill-opacity=".45">NODE 50 · DEEP-SPACE RELAY</text>
+      <text x="500" y="442" text-anchor="middle" font-size="7.5" letter-spacing="2" fill="#8fd8e8" fill-opacity=".32">RENDER: HS-01 · SMIL ONLY</text>
+      <text x="906" y="442" text-anchor="end" font-size="8" letter-spacing="1.6" fill="#8fd8e8" fill-opacity=".45">T+ 00:42:19</text>
+      <rect x="914" y="436" width="7" height="7" fill="#6ff4ff" class="blink"/>
+    </g>
+
+    <!-- glass overlay: scanlines and sweep -->
+    <g clip-path="url(#panelClip)" aria-hidden="true">
+      <rect x="48" y="48" width="904" height="404" fill="url(#scanLines)" opacity=".65"/>
+      <g>
+        <rect x="56" y="60" width="888" height="30" fill="url(#sweepBand)">
+          <animate attributeName="y" values="60;436" dur="7s" repeatCount="indefinite"/>
+        </rect>
+        <rect x="56" y="60" width="888" height="1" fill="#b9faff" opacity=".45">
+          <animate attributeName="y" values="90;466" dur="7s" repeatCount="indefinite"/>
+        </rect>
+      </g>
+      <rect x="48" y="48" width="904" height="404" fill="none" stroke="#7ff6ff" stroke-opacity=".1"/>
+    </g>
+
+    <!-- corner brackets -->
+    <g fill="none" stroke="#a8fbff" stroke-width="1.6" stroke-linecap="round">
+      <path d="M64 90 V64 H90" stroke-opacity=".85"/>
+      <path d="M936 64 V90 H910" stroke-opacity=".85"/>
+      <path d="M64 410 V436 H90" stroke-opacity=".6"/>
+      <path d="M936 436 H910 V410" stroke-opacity=".6"/>
+    </g>
+    <g fill="none" stroke="#7ff6ff" stroke-width="1" stroke-opacity=".25">
+      <path d="M72 82 V72 H82"/>
+      <path d="M928 72 H918 V82"/>
+      <path d="M72 418 V428 H82"/>
+      <path d="M928 428 H918 V418"/>
+    </g>
+  </g>
+</svg>

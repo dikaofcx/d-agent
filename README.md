@@ -1,45 +1,92 @@
 <div align="center">
 
-<img src="assets/brand/d-agent-banner.svg" alt="D Agent — the agent that grows with you" width="100%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/d-agent-banner.svg">
+  <img src="assets/brand/d-agent-banner-light.svg" alt="D Agent — the agent that grows with you" width="100%">
+</picture>
 
-**A self-improving coding agent written in Rust.**  
-Works on real repositories, remembers what it learns, and turns recurring work into reusable skills.
+<br>
 
 [![CI](https://github.com/dikaofcx/d-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/d-agent/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/dikaofcx/d-agent?color=35d6e8&label=release&logo=github)](https://github.com/dikaofcx/d-agent/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-35d6e8.svg)](LICENSE)
-[![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-5b8cff.svg)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-1.85%2B-5b8cff.svg?logo=rust)](https://www.rust-lang.org)
+[![Stars](https://img.shields.io/github/stars/dikaofcx/d-agent?style=flat&color=8cf8e8&logo=github)](https://github.com/dikaofcx/d-agent/stargazers)
 
-[Quick start](#quick-start) · [Providers](#universal-providers) · [TUI](#terminal-ui) · [Gateway](#http-gateway) · [Learning loop](#how-the-learning-loop-works) · [Configuration](#configuration) · [Parity](docs/PARITY.md)
+[![Install](https://img.shields.io/badge/INSTALL-cargo_install-35d6e8?style=for-the-badge&logo=rust)](#install)
+[![Quick start](https://img.shields.io/badge/QUICK_START-60_seconds-8cf8e8?style=for-the-badge&logo=terminal)](#quick-start)
+[![Docs](https://img.shields.io/badge/DOCS-full_reference-5b8cff?style=for-the-badge&logo=gitbook)](docs/README.md)
+[![Parity](https://img.shields.io/badge/PARITY-honest_matrix-9b7bff?style=for-the-badge&logo=hugo)](docs/PARITY.md)
+
+**A self-improving coding agent written in Rust.**
+It works on real repositories, remembers what it learns, and turns recurring work into reusable
+skills — through a TUI, a REPL, an OpenAI-compatible gateway, or an embeddable library.
+
+<sub>`d-agent` · one binary · no Python · no virtualenv · SQLite bundled</sub>
 
 </div>
 
 ---
 
-D Agent is a single binary with four surfaces over one agent engine:
+<details open>
+<summary><b>📖 Table of contents</b></summary>
+
+- [Why D Agent](#why-d-agent)
+- [See it work](#see-it-work)
+- [One engine, four surfaces](#one-engine-four-surfaces)
+- [Feature overview](#feature-overview)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Universal providers](#universal-providers)
+- [Terminal UI](#terminal-ui)
+- [HTTP gateway](#http-gateway)
+- [How the learning loop works](#how-the-learning-loop-works)
+- [The toolbox](#the-toolbox)
+- [Safety model](#safety-model)
+- [Configuration](#configuration)
+- [CLI reference](#cli-reference)
+- [Roadmap](#roadmap)
+- [Development](#development)
+- [Parity with Hermes](#parity-with-hermes)
+- [Security](#security)
+- [Attribution](#attribution)
+
+</details>
+
+## Why D Agent
+
+| | |
+| :--- | :--- |
+| 🧠 **It learns on purpose.** | A restricted post-turn reviewer converts corrections and complex work into curated memory and progressive skills. It is not an unbounded chat log. |
+| ⚡ **It stays fast.** | The system prompt is frozen for the life of a session, preserving prefix-cache hits. Memory and skill edits reach disk immediately but never mutate the running prompt. |
+| 🌐 **It is universal.** | Any OpenAI-compatible or Anthropic-compatible endpoint works: custom auth headers, base URLs, per-provider models and context windows. |
+| 🖥️ **It has real surfaces.** | The bare `d-agent` command opens a full-screen TUI; `d-agent chat`, `run` and `gateway` drive the same `Agent` with the same tools, persistence and learning loop. |
+| 🦀 **It is one Rust binary.** | No Python runtime, no virtualenv, no framework. SQLite is compiled in. `cargo install` and you are done. |
+
+## See it work
+
+<div align="center">
+<img src="assets/brand/terminal-demo.svg" alt="A D Agent terminal session: a prompt, a tool call, 59 passing tests, and the final answer" width="88%">
+</div>
+
+Real turn, real tools, real persistence — this is the live loop, not a mockup.
+
+## One engine, four surfaces
+
+<div align="center">
+<img src="assets/brand/architecture.svg" alt="TUI, CLI, gateway and library all drive one agent core, which calls tools and a restricted reviewer that writes memory and skills into SQLite" width="100%">
+</div>
 
 | Surface | Command | What it is |
 | --- | --- | --- |
-| **CLI / REPL** | `d-agent` | Scriptable one-shot runs and a full interactive session |
-| **TUI** | `d-agent tui` | Full-screen terminal interface with transcript, tool activity and command palette |
+| **TUI** | `d-agent` (or `d-agent tui`) | Full-screen terminal interface: streaming transcript, tool activity, command palette |
+| **CLI / REPL** | `d-agent chat` | Line-based interactive session and one-shot prompts |
 | **Gateway** | `d-agent gateway` | OpenAI-compatible HTTP + SSE API backed by the same agent loop |
-| **Library** | `d_agent` | Embeddable agent with callbacks and injectable providers |
+| **Library** | `d_agent` | Embeddable crate with callbacks and injectable providers |
 
-It speaks **OpenAI-compatible** and **native Anthropic Messages** wire formats, so hosted gateways,
-self-hosted inference servers and custom endpoints can all drive it. Configuration is JSON
-(`dagent.json`) — not a Python file, not a pile of vendor-specific environment variables.
-
-## Why another agent harness?
-
-- **It learns on purpose.** A restricted post-turn reviewer converts corrections and complex work
-  into curated memory and progressive skills. It is not an unbounded chat log.
-- **It stays fast.** The system prompt is frozen for the life of a session, preserving prefix-cache
-  hits. Memory and skill edits reach disk immediately but never mutate the running prompt.
-- **It is universal.** Any OpenAI-compatible endpoint or Anthropic-compatible endpoint works:
-  custom auth headers, custom base URLs, extra headers, per-provider models and context windows.
-- **It has real surfaces.** The CLI, TUI and HTTP gateway all drive the same `Agent`, with the same
-  tools, persistence and learning loop. Approval policy is shared too; the gateway fails closed when
-  an action requires an interactive approval.
-- **It is one Rust binary.** No Python runtime, no virtualenv, no framework. SQLite is bundled.
+It speaks **OpenAI-compatible** and **native Anthropic Messages** wire formats, so hosted
+gateways, self-hosted inference servers and custom endpoints can all drive it. Configuration is
+JSON (`dagent.json`) — not a Python file, not a pile of vendor-specific environment variables.
 
 ## Feature overview
 
@@ -52,14 +99,17 @@ self-hosted inference servers and custom endpoints can all drive it. Configurati
 | Sessions | SQLite persistence, FTS5 search (with LIKE fallback), resume, delete, cross-session recall |
 | Tools | Shell, file read/write/patch, glob/grep, web fetch/search, todos, delegation, memory, skills, sessions |
 | Providers | OpenAI-compatible + Anthropic Messages, generic auth styles, headers, env or literal keys |
-| Interfaces | CLI/REPL, full-screen TUI, OpenAI-compatible HTTP/SSE gateway, embeddable library |
+| Interfaces | TUI, CLI/REPL, OpenAI-compatible HTTP/SSE gateway, embeddable library |
 | Safety | Dangerous-command approval, reviewer whitelist, secret redaction, `.env` without overwrites |
 | Ops | `doctor`, structured project context, profiles, JSON config, CI, integration tests |
 
 ## Install
 
 Requirements: **Rust 1.85+** and a C compiler (SQLite is compiled in). No system SQLite or
-`pkg-config` is required.
+`pkg-config` required.
+
+<details open>
+<summary><b>Install from source (recommended)</b></summary>
 
 ```bash
 git clone https://github.com/dikaofcx/d-agent.git
@@ -68,25 +118,42 @@ cargo install --path . --locked
 d-agent doctor
 ```
 
-Or run the installer:
+</details>
+
+<details>
+<summary><b>One-line installer</b></summary>
 
 ```bash
-./install.sh
+git clone https://github.com/dikaofcx/d-agent.git
+cd d-agent && ./install.sh
 ```
 
-The binary is named `d-agent`. Release builds use thin LTO, one codegen unit and stripped symbols.
+</details>
+
+<details>
+<summary><b>Build notes</b></summary>
+
+The binary is named `d-agent`. Release builds use thin LTO, one codegen unit and stripped
+symbols. To hack on it:
+
+```bash
+cargo run -- doctor      # dev build
+cargo build --release    # optimized build in target/release/d-agent
+```
+
+</details>
 
 ## Quick start
 
 ```bash
 # Uses the detected provider from the environment, or the built-in defaults.
-export OPENAI_API_KEY=sk-...        # or ANTHROPIC_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY
-d-agent                             # interactive REPL
-d-agent tui                         # full-screen terminal UI
+export OPENAI_API_KEY=sk-...   # or ANTHROPIC_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY
 
+d-agent                        # full-screen TUI (interactive terminal)
+d-agent chat                   # line-based REPL
 d-agent run "explain this repository"
 d-agent chat -p "fix the failing test"
-d-agent chat -c                     # continue the latest session
+d-agent chat -c                # continue the latest session
 ```
 
 Credentials can also live in `~/.d-agent/.env`:
@@ -97,8 +164,8 @@ OPENAI_API_KEY=sk-...
 # OPENROUTER_API_KEY=...
 ```
 
-Existing environment variables are never overwritten by `.env` values. On first run D Agent creates
-`~/.d-agent/dagent.json`, `state.db`, memory files and six bundled skills. A legacy
+Existing environment variables are never overwritten by `.env` values. On first run D Agent
+creates `~/.d-agent/dagent.json`, `state.db`, memory files and six bundled skills. A legacy
 `config.toml` is read once and migrated to JSON; the old file is left untouched.
 
 ## Universal providers
@@ -151,8 +218,8 @@ d-agent \
 ```
 
 The universal flags are `--endpoint`, `--provider-kind`, `--auth-style`, `--api-key`,
-`--key-env`, `--window` and `--extra-header`. A runtime `--api-key` is held in memory only and is
-never serialized. Credential resolution order is:
+`--key-env`, `--window` and `--extra-header`. A runtime `--api-key` is held in memory only and
+is never serialized. Credential resolution order:
 
 1. `--api-key` / `D_AGENT_API_KEY` (runtime only)
 2. the provider's literal `api_key` in `dagent.json`
@@ -160,16 +227,17 @@ never serialized. Credential resolution order is:
 4. `<PROVIDER>_API_KEY`
 5. the kind default (`OPENAI_API_KEY` or `ANTHROPIC_API_KEY`)
 
-Auth styles are `auto` (bearer for OpenAI, `x-api-key` for Anthropic), `bearer`, `x-api-key`,
-`api-key` and `none`. User-supplied headers are applied last and win. Built-in provider presets
-include OpenAI, OpenRouter, Anthropic, DeepSeek, Nous, Ollama and LM Studio. See
-[docs/PROVIDERS.md](docs/PROVIDERS.md) for the full matrix and troubleshooting.
+Auth styles: `auto` (bearer for OpenAI, `x-api-key` for Anthropic), `bearer`, `x-api-key`,
+`api-key`, `none`. User-supplied headers are applied last and win. Built-in presets include
+OpenAI, OpenRouter, Anthropic, DeepSeek, Nous, Ollama and LM Studio. Full matrix and
+troubleshooting: [docs/PROVIDERS.md](docs/PROVIDERS.md).
 
 ## Terminal UI
 
-`d-agent tui` is a full-screen `ratatui` interface over the real agent loop. It streams assistant
-text, reasoning (if shown), tool starts/results and learning notices into a scrollable transcript,
-with a multiline editor, history, slash-command completion and mouse scrolling.
+The bare `d-agent` command (or `d-agent tui`) opens a full-screen `ratatui` interface over the
+real agent loop. It streams assistant text, reasoning (if shown), tool starts/results and
+learning notices into a scrollable transcript, with a multiline editor, history, slash-command
+completion and mouse scrolling.
 
 ```text
 ┌ D Agent ───────────────────────────────────────────────────────────┐
@@ -201,9 +269,9 @@ Slash commands: `/help`, `/new`, `/session <id>`, `/model [provider/model]`, `/m
 `/tools`, `/status`, `/exit`.
 
 Approval-required commands are **denied** in the TUI by default. Use the CLI when you need an
-interactive approval, or start the TUI with `--yolo` in a trusted workspace. The TUI refuses to
-start when stdin/stdout are not a terminal, so piped automation should use `d-agent run` or the
-gateway. See [docs/TUI.md](docs/TUI.md).
+interactive approval, or start with `--yolo` in a trusted workspace. The TUI refuses to start
+when stdin/stdout are not a terminal, so piped automation should use `d-agent run` or the
+gateway. Details: [docs/TUI.md](docs/TUI.md).
 
 ## HTTP gateway
 
@@ -223,8 +291,6 @@ curl -H "Authorization: Bearer $D_AGENT_GATEWAY_TOKEN" \
      http://127.0.0.1:8642/v1/chat/completions
 ```
 
-Routes:
-
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/health` | status, version, configured model/provider, session count |
@@ -233,52 +299,37 @@ Routes:
 | `GET` | `/v1/sessions` | recent durable sessions |
 | `GET` | `/v1/sessions/{id}` | one session and its message count |
 
-Responses include `x-session-id` and `d_agent_session_id`. Send `x-session-id` on the next request to
-append to that session; otherwise the gateway treats the request as stateless and folds the full
-supplied conversation into the prompt. `stream: true` emits OpenAI-style `chat.completion.chunk`
-events followed by `[DONE]`. The provider layer currently produces a complete answer before the SSE
-events are written, so streaming is transport-level, not token-level.
+Responses include `x-session-id` and `d_agent_session_id`. Send `x-session-id` on the next
+request to append to that session; otherwise the gateway treats the request as stateless and
+folds the full supplied conversation into the prompt. `stream: true` emits OpenAI-style
+`chat.completion.chunk` events followed by `[DONE]`. Streaming is transport-level: the provider
+produces a complete answer before the SSE events are written.
 
-Security defaults: binds `127.0.0.1`, `/v1/*` requires a bearer token when one is configured, and
-`/health` is unauthenticated for probes. `--cors` enables permissive CORS and should be paired with a
-token. The gateway serves one configured provider/model; a request for another model is rejected
-with a clear error. See [docs/GATEWAY.md](docs/GATEWAY.md).
+Security defaults: binds `127.0.0.1`, `/v1/*` requires a bearer token when one is configured,
+`/health` is unauthenticated for probes, `--cors` is opt-in and permissive. The gateway serves
+one configured provider/model; a request for another model is rejected with a clear error.
+Details: [docs/GATEWAY.md](docs/GATEWAY.md).
 
 ## How the learning loop works
 
-```
-        user turn
-            │
-            ▼
-   ┌─────────────────┐      tool calls       ┌──────────────────┐
-   │   Agent loop    │ ◄───────────────────► │  Tools (files,   │
-   │  (src/agent.rs) │                       │  shell, web, ...)│
-   └────────┬────────┘                       └──────────────────┘
-            │
-            │ correction / complex turn / skill use / interval
-            ▼
-   ┌─────────────────┐    restricted tools   ┌──────────────────┐
-   │ Learning review │ ────────────────────► │ memory + skills  │
-   │ (src/learning)  │                       │   on disk        │
-   └─────────────────┘                       └────────┬─────────┘
-                                                     │
-                                      next session reloads the prompt
-```
+<div align="center">
+<img src="assets/brand/learning-loop.svg" alt="Turn → signals → restricted review → memory + skills → next session" width="88%">
+</div>
 
 1. **The turn runs normally.** The model receives the frozen system prompt, curated memory, the
    skills index and the message history.
-2. **Signals are classified.** The harness checks correction language, tool-heavy turns, skill use
-   and the interval since the last review.
-3. **A restricted reviewer is forked.** It receives a transcript and only `memory`, `skills_list`,
-   `skill_view`, `skill_manage`, `read_file` and `search_files`. It never talks to the user and never
-   mutates the live prompt.
+2. **Signals are classified.** The harness checks correction language, tool-heavy turns, skill
+   use and the interval since the last review.
+3. **A restricted reviewer is forked.** It receives a transcript and only `memory`,
+   `skills_list`, `skill_view`, `skill_manage`, `read_file` and `search_files`. It never talks
+   to the user and never mutates the live prompt.
 4. **The reviewer writes durable lessons.** Facts go to one memory store; procedures go to the
-   loaded skill, an existing umbrella, a support file or a new class-level skill. It is instructed to
-   avoid duplicate rules, incident narratives and unverified guesses.
-5. **Changes are journaled.** Every memory/skill mutation and review outcome becomes an event shown
-   by `d-agent journey` and aggregated by `d-agent insights`.
-6. **The next session sees the result.** The live prompt stays frozen; a new session reloads memory,
-   the skills index and updated procedures.
+   loaded skill, an existing umbrella, a support file or a new class-level skill. It is
+   instructed to avoid duplicate rules, incident narratives and unverified guesses.
+5. **Changes are journaled.** Every memory/skill mutation and review outcome becomes an event
+   shown by `d-agent journey` and aggregated by `d-agent insights`.
+6. **The next session sees the result.** The live prompt stays frozen; a new session reloads
+   memory, the skills index and updated procedures.
 
 Manual overrides: `/refine` forces a review, `d-agent refine` does it from a shell, and
 `/learn <topic>` runs a skill-authoring turn grounded in the workspace.
@@ -293,81 +344,47 @@ Manual overrides: `/refine` forces a review, `d-agent refine` does it from a she
 
 One fact lives in exactly one place. Task procedures do not go to memory; they go to a skill.
 
-## CLI reference
+## The toolbox
 
-```
-d-agent [OPTIONS] [COMMAND]
-
-Commands:
-  chat       Interactive chat (default) or one-shot with -p
-  run        Send one prompt, print the answer, exit
-  sessions   list | show | search | delete
-  memory     show | add | remove | path
-  skills     list | view | path | archive
-  config     show | get | set | path
-  provider   list | add | remove | test
-  gateway    OpenAI-compatible HTTP/SSE server
-  tui        Full-screen terminal interface
-  model      show or set provider/model
-  insights   cumulative learning and usage statistics
-  journey    chronological learning journal
-  doctor     configuration, database, credentials, skills, writability
-  tools      list tools and toolsets
-  learn      author or improve a class-level skill
-  refine     force a learning review on a session
-  version    print version
-```
-
-Examples:
-
-```bash
-d-agent sessions search "migration"
-d-agent sessions show <session-id>
-d-agent memory add "This repo uses pnpm, not npm"
-d-agent memory add --user "User prefers terse answers"
-d-agent skills view systematic-debugging
-d-agent config get providers.openai.base_url
-d-agent config set learning.nudge_interval 4
-d-agent config set security.approval_mode '"never"'
-d-agent model openrouter/anthropic/claude-sonnet-4.5
-d-agent learn "how to release this crate"
-d-agent refine --session <session-id>
-d-agent doctor --network   # also sends one tiny paid completion
-```
-
-`config set` accepts JSON scalars, arrays and objects. Strings need JSON quoting:
-`'"never"'`, `'["files","terminal","web"]'`.
-
-### REPL commands
-
-| Command | Purpose |
+| Toolset | Tools |
 | --- | --- |
-| `/help` | show commands |
-| `/new` | start a fresh session with current config |
-| `/session <id>` | resume a session |
-| `/sessions` | list recent sessions |
-| `/status` | session, model, token and learning stats |
-| `/model [ref]` | show or change provider/model |
-| `/memory [show\|add\|remove]` | inspect or edit either memory store |
-| `/skills`, `/skill <name>`, `/<skill-name>` | list skills or load one into the live context |
-| `/learn <topic>` | author/update a skill |
-| `/refine` | force a learning review now |
-| `/compact` | summarize older context now |
-| `/journey [n]`, `/insights` | learning history and statistics |
-| `/tools` | available tools |
-| `/exit` | quit |
+| `files` | `read_file`, `write_file`, `patch_file`, `list_dir`, `search_files` (glob + grep) |
+| `terminal` | `terminal` with timeout, output truncation and dangerous-command approval |
+| `web` | `web_fetch`, `web_search` with injection scanning |
+| `tasks` | `todo_write` persistent task list |
+| `delegate` | `delegate` subagent with its own session and toolset |
+| `memory` | `memory_show/add/remove` on either store |
+| `skills` | `skills_list`, `skill_view`, `skill_manage` with read-before-write discipline |
+| `sessions` | `sessions_search`, `session_recall` cross-session full-text lookup |
+
+Project context is discovered from `.d-agent.md` / `D_AGENT.md`, `AGENTS.md`, `CLAUDE.md`,
+`.cursorrules` and `.cursor/rules/*.mdc`; only one is loaded per session. Content from those
+files and from the web is treated as untrusted data and scanned for obvious prompt injection.
+
+## Safety model
+
+- Dangerous shell commands (`rm -rf`, `sudo`, disk writes, credential access, …) require
+  approval by default. `--yolo` or `security.approval_mode = "never"` disables the gate for a run.
+- The learning reviewer is autonomous but cannot run shell, web, session or delegation tools.
+- File writes are gated under `approval_mode = "all"`; memory/skill writes have their own flags.
+- Secrets are redacted from `config show`; runtime API keys are `#[serde(skip)]` and never saved.
+- Logs redact secret-like values by default. The gateway binds loopback; set a token before
+  exposing it beyond localhost. Reports: [SECURITY.md](SECURITY.md).
 
 ## Configuration
 
 `~/.d-agent/dagent.json` is the canonical file. `d-agent config show` prints the effective
-configuration with runtime keys and secret-like headers redacted. A minimal working file:
+configuration with runtime keys and secret-like headers redacted.
+
+<details>
+<summary><b>Full default config</b></summary>
 
 ```json
 {
   "agent": {
     "name": "D Agent",
-    "provider": "work",
-    "model": "qwen3-coder",
+    "provider": "openai",
+    "model": "gpt-5.2",
     "max_turns": 120,
     "max_tokens": 4096,
     "temperature": 0.3,
@@ -376,16 +393,14 @@ configuration with runtime keys and secret-like headers redacted. A minimal work
     "protect_last_n": 12
   },
   "providers": {
-    "work": {
+    "openai": {
       "kind": "openai",
-      "base_url": "https://llm.example.com/v1",
-      "model": "qwen3-coder",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4o-mini",
       "auth": "auto",
-      "api_key_env": "WORK_API_KEY",
+      "api_key_env": "OPENAI_API_KEY",
       "context_window": 128000,
-      "headers": {
-        "X-Organization": "research"
-      }
+      "headers": {}
     }
   },
   "memory": {
@@ -432,12 +447,14 @@ configuration with runtime keys and secret-like headers redacted. A minimal work
 }
 ```
 
+</details>
+
 Useful knobs:
 
 - **`agent.context_window`** is a ceiling. The effective window is the active provider's
-  `context_window`, capped by this value (minimum floor 8,000).
-- **`agent.fallbacks`** is an array of `{ "provider": "...", "model": "..." }`; failures retry and
-  fall back.
+  `context_window`, capped by this value (floor 8,000).
+- **`agent.fallbacks`** is an array of `{ "provider": "...", "model": "..." }`; failures retry
+  and fall back.
 - **`agent.toolsets`** empty means every toolset; otherwise load only the listed toolsets.
 - **`agent.disabled_tools`** removes individual tools by name.
 - **`learning.review_provider` / `review_model`** points reviews at a cheaper model; both are
@@ -457,78 +474,146 @@ Profiles isolate everything under `$D_AGENT_HOME/profiles/<name>`:
 d-agent --profile work
 ```
 
-See [docs/CONFIG.md](docs/CONFIG.md) for the complete reference and migration notes.
+Complete reference and migration notes: [docs/CONFIG.md](docs/CONFIG.md).
 
-## Files
+## CLI reference
 
 ```
-~/.d-agent/
-├── dagent.json              # canonical JSON configuration
-├── .env                     # optional credentials; never overwritten
-├── state.db                 # sessions, messages, FTS index, metrics, learning events
-├── memories/MEMORY.md
-├── memories/USER.md
-├── skills/                  # user + seeded skills
-├── history.txt              # interactive line history
-├── SOUL.md                  # optional identity override
-└── logs/ cache/ pending/
+d-agent [OPTIONS] [COMMAND]
+
+Commands:
+  (none)     full-screen TUI (default on a terminal)
+  chat       line-based REPL, or one-shot with -p
+  run        send one prompt, print the answer, exit
+  sessions   list | show | search | delete
+  memory     show | add | remove | path
+  skills     list | view | path | archive
+  config     show | get | set | path
+  provider   list | add | remove | test
+  gateway    OpenAI-compatible HTTP/SSE server
+  tui        full-screen terminal interface
+  model      show or set provider/model
+  insights   cumulative learning and usage statistics
+  journey    chronological learning journal
+  doctor     configuration, database, credentials, skills, writability
+  tools      list tools and toolsets
+  learn      author or improve a class-level skill
+  refine     force a learning review on a session
+  version    print version
 ```
 
-Project context is discovered from `.d-agent.md` / `D_AGENT.md`, `AGENTS.md`, `CLAUDE.md`,
-`.cursorrules` and `.cursor/rules/*.mdc`; only one is loaded per session. Content from those files
-and from the web is treated as untrusted data and scanned for obvious prompt injection.
+<details>
+<summary><b>Shell examples</b></summary>
 
-## Safety model
+```bash
+d-agent sessions search "migration"
+d-agent sessions show <session-id>
+d-agent memory add "This repo uses pnpm, not npm"
+d-agent memory add --user "User prefers terse answers"
+d-agent skills view systematic-debugging
+d-agent config get providers.openai.base_url
+d-agent config set learning.nudge_interval 4
+d-agent config set security.approval_mode '"never"'
+d-agent model openrouter/anthropic/claude-sonnet-4.5
+d-agent learn "how to release this crate"
+d-agent refine --session <session-id>
+d-agent doctor --network   # also sends one tiny paid completion
+```
 
-- Dangerous shell commands (`rm -rf`, `sudo`, disk writes, credential access, etc.) require approval
-  by default. `--yolo` or `security.approval_mode = "never"` disables that gate for the run.
-- The learning reviewer is autonomous but cannot run shell, web, session or delegation tools.
-- File writes are gated under `approval_mode = "all"`; memory/skill writes have their own flags.
-- Secrets are redacted from `config show`; runtime API keys are `#[serde(skip)]` and never saved.
-- Logs redact secret-like values by default.
-- The gateway binds loopback by default. Set a token before exposing it beyond localhost.
+`config set` accepts JSON scalars, arrays and objects. Strings need JSON quoting:
+`'"never"'`, `'["files","terminal","web"]'`.
+
+</details>
+
+<details>
+<summary><b>REPL commands</b></summary>
+
+| Command | Purpose |
+| --- | --- |
+| `/help` | show commands |
+| `/new` | start a fresh session with current config |
+| `/session <id>` | resume a session |
+| `/sessions` | list recent sessions |
+| `/status` | session, model, token and learning stats |
+| `/model [ref]` | show or change provider/model |
+| `/memory [show\|add\|remove]` | inspect or edit either memory store |
+| `/skills`, `/skill <name>`, `/<skill-name>` | list skills or load one into the live context |
+| `/learn <topic>` | author/update a skill |
+| `/refine` | force a learning review now |
+| `/compact` | summarize older context now |
+| `/journey [n]`, `/insights` | learning history and statistics |
+| `/tools` | available tools |
+| `/exit` | quit |
+
+</details>
+
+## Roadmap
+
+Honest status — nothing on this list is claimed as shipped:
+
+| Item | Status |
+| --- | --- |
+| Lifecycle hooks (`session_start`, `pre_tool`, `post_tool`, `session_end`) | planned |
+| Custom slash commands from `~/.d-agent/commands/*.md` | planned |
+| Scheduled prompts (`d-agent cron`) | planned |
+| MCP client (stdio servers as tools) | planned |
+| Session export (`md` / `json`) and usage dashboard | planned |
+| Token-level gateway streaming | planned |
+| Browser automation, voice, multi-machine sync | out of scope for now |
 
 ## Development
 
 ```bash
-cargo fmt --check
+cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all
 cargo build --release --locked
 ```
 
-The offline suite injects a scripted provider and runs a local mock OpenAI server, so it needs no
-API keys and no network. It covers the agent loop, tool round trips, frozen prompts, the full
-learning review, JSON config/migration, universal provider headers, the TUI editor state, the
-gateway over real HTTP with auth, SSE, sessions and per-session serialization, plus CLI integration.
-See [docs/TESTING.md](docs/TESTING.md) for the feature-by-feature matrix and optional live checks.
+The offline suite injects a scripted provider and runs a local mock OpenAI server, so it needs
+no API keys and no network. It covers the agent loop, tool round trips, frozen prompts, the
+full learning review, JSON config/migration, universal provider headers, the TUI editor state,
+the gateway over real HTTP with auth, SSE, sessions and per-session serialization, plus CLI
+integration. Matrix and optional live checks: [docs/TESTING.md](docs/TESTING.md).
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module-level detail and
-[docs/PARITY.md](docs/PARITY.md) for an honest comparison with Hermes Agent.
+Contributions: read [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Contributions: read [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: see [SECURITY.md](SECURITY.md).
-
-## Hermes parity
+## Parity with Hermes
 
 The learning-loop design, prompt structure and progressive-skill model are inspired by
-[NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent). D Agent is an independent
-Rust implementation, not a fork or a wrapper. Core parity includes curated memory, progressive
-skills, skill self-improvement, post-turn review, session search, cross-session recall, a full TUI,
-a gateway, subagents, compression, approvals, universal providers and JSON config.
+[NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent). D Agent is an
+independent Rust implementation, not a fork or a wrapper. Core parity includes curated memory,
+progressive skills, skill self-improvement, post-turn review, session search, cross-session
+recall, a full TUI, a gateway, subagents, compression, approvals, universal providers and JSON
+config.
 
-Known deltas are documented in [docs/PARITY.md](docs/PARITY.md), notably image generation, browser
-automation, multi-machine sync and voice surfaces. D Agent does not claim 100% parity; it claims a
+Known deltas — image generation, browser automation, multi-machine sync and voice — are
+documented in [docs/PARITY.md](docs/PARITY.md). D Agent does not claim 100% parity; it claims a
 working, tested agent harness with the important learning loop intact.
+
+## Security
+
+D Agent runs model-generated commands and edits files. Treat it as a capable local developer
+tool, not a sandbox: dangerous actions are gated, secrets are redacted, and the reviewer is
+restricted — but there is no container isolation. Hardening guidance and responsible disclosure:
+[SECURITY.md](SECURITY.md).
 
 ## Attribution
 
 The learning-loop design and parts of the review prompt language are adapted from
-[NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent), which is MIT licensed.
-The Rust implementation, tool layer, storage schema, prompts, TUI and gateway are independently
-written. See [NOTICE](NOTICE) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+[NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent), which is MIT
+licensed. The Rust implementation, tool layer, storage schema, prompts, TUI and gateway are
+independently written. See [NOTICE](NOTICE) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 D Agent itself is released under the MIT license.
 
 ---
 
-**D Agent** — the agent that grows with you.
+<div align="center">
+<img src="assets/brand/footer-wave.svg" alt="D Agent footer waves" width="100%">
+<br>
+<sub><b>D AGENT</b> — the agent that grows with you ·
+<a href="#">back to top</a> ·
+<a href="https://github.com/dikaofcx/d-agent/issues">issues</a> ·
+<a href="https://github.com/dikaofcx/d-agent/releases">releases</a></sub>
+</div>

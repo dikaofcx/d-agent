@@ -1,0 +1,211 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 460" role="img" aria-labelledby="title desc">
+  <title id="title">D Agent — the agent that grows with you (light)</title>
+  <desc id="desc">Animated light-mode hero: a glowing D Agent monogram beside a floating glass terminal running a real agent turn, over a soft aurora grid.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fbfdff"/>
+      <stop offset="0.45" stop-color="#eef8fd"/>
+      <stop offset="1" stop-color="#e2f3fb"/>
+    </linearGradient>
+    <radialGradient id="auraC" cx="0.16" cy="0.42" r="0.55">
+      <stop offset="0" stop-color="#35d6e8" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#35d6e8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="auraV" cx="0.86" cy="0.08" r="0.55">
+      <stop offset="0" stop-color="#6f5bff" stop-opacity="0.13"/>
+      <stop offset="1" stop-color="#6f5bff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="auraM" cx="0.55" cy="1.05" r="0.6">
+      <stop offset="0" stop-color="#8cf8e8" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#8cf8e8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#b8fff4"/>
+      <stop offset="0.45" stop-color="#35d6e8"/>
+      <stop offset="1" stop-color="#5b8cff"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8cf8e8"/>
+      <stop offset="0.6" stop-color="#35d6e8"/>
+      <stop offset="1" stop-color="#5b8cff"/>
+    </linearGradient>
+    <linearGradient id="word" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#07131f"/>
+      <stop offset="0.7" stop-color="#0a2a3d"/>
+      <stop offset="1" stop-color="#0e7490"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8cf8e8" stop-opacity="0.85"/>
+      <stop offset="0.5" stop-color="#35d6e8" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#5b8cff" stop-opacity="0.65"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d2432" stop-opacity="0.96"/>
+      <stop offset="1" stop-color="#071420" stop-opacity="0.98"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#071822"/>
+      <stop offset="1" stop-color="#041017"/>
+    </linearGradient>
+    <linearGradient id="topbar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#102c3c"/>
+      <stop offset="1" stop-color="#0a1f2c"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#bffff6" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="12" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="soft" x="-30%" y="-30%" width="170%" height="170%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M48 0H0V48" fill="none" stroke="#2a7f92" stroke-opacity="0.06" stroke-width="1"/>
+    </pattern>
+    <clipPath id="termClip"><rect x="700" y="84" width="500" height="300" rx="16"/></clipPath>
+  </defs>
+
+  <rect width="1280" height="460" fill="url(#bg)"/>
+  <rect width="1280" height="460" fill="url(#grid)"/>
+  <rect width="1280" height="460" fill="url(#auraC)"/>
+  <rect width="1280" height="460" fill="url(#auraV)"/>
+  <rect width="1280" height="460" fill="url(#auraM)"/>
+
+  <!-- perspective floor -->
+  <g opacity="0.35">
+    <g stroke="#2e7f96" stroke-width="1" opacity="0.28">
+      <path d="M-120 460 622 300M40 460 632 300M200 460 642 300M360 460 652 300M520 460 662 300M680 460 672 300M840 460 682 300M1000 460 692 300M1160 460 702 300M1320 460 712 300"/>
+    </g>
+    <g stroke="#2e7f96" stroke-width="1" opacity="0.2">
+      <path d="M-40 460h1360M60 418h1160M170 382h940M300 352h680M440 328h400M600 310h80"/>
+    </g>
+  </g>
+
+  <!-- orbit behind monogram -->
+  <g transform="translate(146 150)">
+    <ellipse rx="104" ry="40" fill="none" stroke="url(#ring)" stroke-opacity="0.35" stroke-width="1.6" stroke-dasharray="5 9">
+      <animateTransform attributeName="transform" type="rotate" from="0" to="-360" dur="30s" repeatCount="indefinite"/>
+    </ellipse>
+    <ellipse rx="124" ry="52" fill="none" stroke="url(#ring)" stroke-opacity="0.14" stroke-width="1">
+      <animateTransform attributeName="transform" type="rotate" from="20" to="380" dur="44s" repeatCount="indefinite"/>
+    </ellipse>
+  </g>
+
+  <!-- monogram -->
+  <g transform="translate(82 86)">
+    <rect width="128" height="128" rx="30" fill="#071019" stroke="url(#rim)" stroke-width="1.5"/>
+    <rect x="8" y="8" width="112" height="112" rx="24" fill="none" stroke="#7de3d3" stroke-opacity="0.14"/>
+    <g filter="url(#glow)">
+      <path d="M40 32h22c24 0 38 13 38 32s-14 32-38 32H40Z" fill="url(#mark)"/>
+      <path d="M56 46h8c11 0 17 7 17 18s-6 18-17 18h-8Z" fill="#06121c"/>
+    </g>
+    <circle cx="106" cy="98" r="5" fill="#8cf8e8">
+      <animate attributeName="opacity" values="1;0.3;1" dur="2.6s" repeatCount="indefinite"/>
+    </circle>
+  </g>
+
+  <!-- wordmark -->
+  <text x="236" y="170" font-family="Inter, 'DejaVu Sans', 'Segoe UI', Arial, sans-serif" font-size="86" font-weight="800" letter-spacing="3" fill="url(#word)">D AGENT</text>
+  <text x="240" y="212" font-family="Inter, 'DejaVu Sans', 'Segoe UI', Arial, sans-serif" font-size="23" font-weight="400" fill="#416779">the agent that grows with you</text>
+  <text x="240" y="248" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="14" letter-spacing="1.5" fill="#587f92">RUST · SELF-IMPROVING · UNIVERSAL PROVIDERS</text>
+
+  <!-- chips -->
+  <g font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13">
+    <rect x="240" y="276" width="86" height="30" rx="15" fill="#ffffff" stroke="#0e7490" stroke-opacity="0.35"/>
+    <text x="258" y="296" fill="#0e7490">TUI</text>
+    <rect x="336" y="276" width="104" height="30" rx="15" fill="#ffffff" stroke="#0e7490" stroke-opacity="0.35"/>
+    <text x="352" y="296" fill="#0e7490">GATEWAY</text>
+    <rect x="450" y="276" width="104" height="30" rx="15" fill="#ffffff" stroke="#0e7490" stroke-opacity="0.35"/>
+    <text x="466" y="296" fill="#0e7490">MEMORY</text>
+  </g>
+
+  <!-- terminal glow -->
+  <ellipse cx="952" cy="224" rx="300" ry="150" fill="#35d6e8" opacity="0.10" filter="url(#soft)"/>
+
+  <!-- terminal depth plates -->
+  <rect x="716" y="104" width="510" height="306" rx="20" fill="#061019" opacity="0.7" transform="rotate(-1.6 970 250)"/>
+  <rect x="704" y="94" width="510" height="306" rx="20" fill="#0a1b28" opacity="0.85" transform="rotate(-0.8 960 246)"/>
+
+  <!-- terminal -->
+  <g transform="rotate(-2 950 234)">
+    <rect x="690" y="76" width="510" height="306" rx="20" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.5"/>
+    <rect x="700" y="84" width="500" height="300" rx="16" fill="url(#screen)" clip-path="url(#termClip)"/>
+    <rect x="700" y="84" width="500" height="42" rx="16" fill="url(#topbar)"/>
+    <rect x="700" y="112" width="500" height="14" fill="url(#topbar)"/>
+    <circle cx="722" cy="105" r="5" fill="#ff6b81"/>
+    <circle cx="740" cy="105" r="5" fill="#ffd36b"/>
+    <circle cx="758" cy="105" r="5" fill="#63e6a9"/>
+    <text x="782" y="110" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" fill="#5e8599">~/src/project — d-agent</text>
+    <text x="1146" y="110" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" fill="#63e6a9">● live</text>
+
+    <g font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="14">
+      <text x="724" y="158" fill="#63e6a9">$</text>
+      <text x="744" y="158" fill="#dff7f3">d-agent</text>
+      <text x="724" y="188" fill="#7f9fb1">you ›</text>
+      <text x="770" y="188" fill="#e8f6fb">add /health + a test</text>
+      <text x="724" y="218" fill="#35d6e8">→ terminal</text>
+      <text x="812" y="218" fill="#9fd9e8">cargo test</text>
+      <text x="724" y="248" fill="#8cf8e8">✓</text>
+      <text x="744" y="248" fill="#a9e8dc">59 passed in 0.42s</text>
+      <text x="724" y="284" fill="#7f9fb1">agent ›</text>
+      <text x="790" y="284" fill="#eefcfa">endpoint + test shipped.</text>
+      <text x="790" y="310" fill="#587f92">want the docs updated too?</text>
+      <rect x="790" y="324" width="8" height="15" fill="#8cf8e8">
+        <animate attributeName="opacity" values="1;0;1" dur="1.1s" repeatCount="indefinite"/>
+      </rect>
+    </g>
+
+    <!-- scan sheen -->
+    <g clip-path="url(#termClip)" opacity="0.55">
+      <rect x="640" y="72" width="120" height="340" fill="url(#sheen)">
+        <animateTransform attributeName="transform" type="translate" from="0 0" to="520 0" dur="6.5s" repeatCount="indefinite"/>
+      </rect>
+    </g>
+  </g>
+
+  <!-- floating tool cubes -->
+  <g font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle">
+    <g>
+      <animateTransform attributeName="transform" type="translate" values="0 0; 0 -9; 0 0" dur="6s" repeatCount="indefinite"/>
+      <rect x="648" y="120" width="44" height="44" rx="11" fill="#0b2633" stroke="#35d6e8" stroke-opacity="0.5"/>
+      <text x="670" y="139" fill="#8cf8e8">fs</text>
+      <text x="670" y="153" fill="#587f92" font-size="9">read</text>
+    </g>
+    <g>
+      <animateTransform attributeName="transform" type="translate" values="0 0; 0 10; 0 0" dur="7.2s" repeatCount="indefinite"/>
+      <rect x="1234" y="250" width="44" height="44" rx="11" fill="#0b2633" stroke="#5b8cff" stroke-opacity="0.5"/>
+      <text x="1256" y="269" fill="#9db8ff">web</text>
+      <text x="1256" y="283" fill="#587f92" font-size="9">fetch</text>
+    </g>
+    <g>
+      <animateTransform attributeName="transform" type="translate" values="0 0; 0 -7; 0 0" dur="5.4s" repeatCount="indefinite"/>
+      <rect x="630" y="318" width="44" height="44" rx="11" fill="#0b2633" stroke="#8cf8e8" stroke-opacity="0.45"/>
+      <text x="652" y="337" fill="#b8fff4">mem</text>
+      <text x="652" y="351" fill="#587f92" font-size="9">facts</text>
+    </g>
+    <g>
+      <animateTransform attributeName="transform" type="translate" values="0 0; 0 8; 0 0" dur="6.7s" repeatCount="indefinite"/>
+      <rect x="1206" y="96" width="44" height="44" rx="11" fill="#0b2633" stroke="#8cf8e8" stroke-opacity="0.45"/>
+      <text x="1228" y="115" fill="#b8fff4">skill</text>
+      <text x="1228" y="129" fill="#587f92" font-size="9">loop</text>
+    </g>
+  </g>
+
+  <!-- particles -->
+  <g fill="#8cf8e8">
+    <circle cx="220" cy="330" r="2" fill="#0e7490"><animate attributeName="opacity" values="0.2;0.9;0.2" dur="4s" repeatCount="indefinite"/></circle>
+    <circle cx="300" cy="390" r="1.4"><animate attributeName="opacity" values="0.1;0.7;0.1" dur="5s" begin="0.8s" repeatCount="indefinite"/></circle>
+    <circle cx="430" cy="360" r="1.8"><animate attributeName="opacity" values="0.3;1;0.3" dur="3.6s" begin="1.4s" repeatCount="indefinite"/></circle>
+    <circle cx="560" cy="300" r="1.2"><animate attributeName="opacity" values="0.2;0.8;0.2" dur="4.8s" begin="0.4s" repeatCount="indefinite"/></circle>
+    <circle cx="660" cy="210" r="1.6"><animate attributeName="opacity" values="0.1;0.6;0.1" dur="5.6s" begin="1.9s" repeatCount="indefinite"/></circle>
+    <circle cx="1180" cy="420" r="2"><animate attributeName="opacity" values="0.2;0.9;0.2" dur="4.2s" begin="0.6s" repeatCount="indefinite"/></circle>
+    <circle cx="1000" cy="56" r="1.3"><animate attributeName="opacity" values="0.1;0.7;0.1" dur="3.9s" begin="1.1s" repeatCount="indefinite"/></circle>
+    <circle cx="860" cy="430" r="1.5"><animate attributeName="opacity" values="0.2;0.8;0.2" dur="5.2s" begin="2.2s" repeatCount="indefinite"/></circle>
+  </g>
+
+  <rect x="12" y="12" width="1256" height="436" rx="26" fill="none" stroke="#0e7490" stroke-opacity="0.18"/>
+</svg>

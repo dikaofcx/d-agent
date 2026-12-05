@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 620" role="img" aria-labelledby="title desc">
+  <title id="title">The D Agent learning loop</title>
+  <desc id="desc">Animated loop: a turn produces signals, a restricted reviewer writes curated memory and progressive skills, and the next session starts smarter.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#04080f"/>
+      <stop offset="1" stop-color="#081a26"/>
+    </linearGradient>
+    <radialGradient id="aura" cx="0.5" cy="0.48" r="0.55">
+      <stop offset="0" stop-color="#35d6e8" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#35d6e8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8cf8e8"/>
+      <stop offset="0.5" stop-color="#35d6e8"/>
+      <stop offset="1" stop-color="#5b8cff"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0c2231" stop-opacity="0.96"/>
+      <stop offset="1" stop-color="#071521" stop-opacity="0.98"/>
+    </linearGradient>
+    <linearGradient id="core" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0e3142"/>
+      <stop offset="1" stop-color="#081a28"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8cf8e8" stop-opacity="0.7"/>
+      <stop offset="0.5" stop-color="#35d6e8" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#5b8cff" stop-opacity="0.55"/>
+    </linearGradient>
+    <linearGradient id="green" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#63e6a9"/>
+      <stop offset="1" stop-color="#8cf8e8"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="9" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="soft" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="26"/>
+    </filter>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#7de3d3" stroke-opacity="0.045"/>
+    </pattern>
+  </defs>
+
+  <rect width="1000" height="620" fill="url(#bg)"/>
+  <rect width="1000" height="620" fill="url(#grid)"/>
+  <rect width="1000" height="620" fill="url(#aura)"/>
+
+  <text x="42" y="52" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" letter-spacing="2.4" fill="#5f8aa0">D AGENT / LEARNING LOOP</text>
+
+  <!-- orbit ring -->
+  <circle cx="500" cy="300" r="160" fill="none" stroke="#35d6e8" stroke-opacity="0.14" stroke-width="1.2"/>
+  <circle cx="500" cy="300" r="160" fill="none" stroke="url(#ring)" stroke-opacity="0.55" stroke-width="2.4" stroke-dasharray="34 34">
+    <animate attributeName="stroke-dashoffset" from="0" to="-68" dur="7s" repeatCount="indefinite"/>
+  </circle>
+  <circle cx="500" cy="300" r="196" fill="none" stroke="#5b8cff" stroke-opacity="0.09" stroke-width="1" stroke-dasharray="3 9">
+    <animateTransform attributeName="transform" type="rotate" from="0 500 300" to="360 500 300" dur="46s" repeatCount="indefinite"/>
+  </circle>
+
+  <!-- center -->
+  <ellipse cx="500" cy="300" rx="150" ry="140" fill="#35d6e8" opacity="0.10" filter="url(#soft)"/>
+  <circle cx="500" cy="300" r="106" fill="url(#core)" stroke="url(#rim)" stroke-width="1.6"/>
+  <circle cx="500" cy="300" r="96" fill="none" stroke="#7de3d3" stroke-opacity="0.12"/>
+
+  <!-- spark glyph -->
+  <g transform="translate(500 252)" filter="url(#glow)">
+    <path d="M0 -22 6 -6 22 0 6 6 0 22 -6 6 -22 0 -6 -6Z" fill="url(#ring)">
+      <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="16s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0.7;1;0.7" dur="3.2s" repeatCount="indefinite"/>
+    </path>
+  </g>
+  <text x="500" y="310" text-anchor="middle" font-family="Inter, 'DejaVu Sans', sans-serif" font-size="15" font-weight="700" letter-spacing="3" fill="#dff7f3">LEARNING</text>
+  <text x="500" y="338" text-anchor="middle" font-family="Inter, 'DejaVu Sans', sans-serif" font-size="12" fill="#6f97a8">every turn</text>
+  <text x="500" y="360" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="9.5" fill="#4f7d90">frozen prompt · durable disk</text>
+
+  <!-- orbit packet -->
+  <circle r="5" fill="#8cf8e8" filter="url(#glow)">
+    <animateMotion dur="12s" repeatCount="indefinite" path="M500 140a160 160 0 1 1 -0.1 0"/>
+  </circle>
+  <circle r="2.2" fill="#9db8ff">
+    <animateMotion dur="18s" begin="-7s" repeatCount="indefinite" path="M500 220a80 80 0 1 0 0.1 0"/>
+  </circle>
+
+  <!-- node cards -->
+  <g font-family="Inter, 'DejaVu Sans', sans-serif">
+    <!-- 1 Turn -->
+    <g>
+      <rect x="396" y="44" width="208" height="76" rx="15" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.2"/>
+      <rect x="396" y="44" width="208" height="76" rx="15" fill="none" stroke="#8cf8e8" stroke-width="2" opacity="0">
+        <animate attributeName="opacity" values="0;0.65;0;0;0" dur="12s" repeatCount="indefinite"/>
+      </rect>
+      <circle cx="424" cy="72" r="11" fill="#0b2c3b" stroke="#35d6e8" stroke-opacity="0.6"/>
+      <path d="M419 67l6 5-6 5M428 77h5" fill="none" stroke="#8cf8e8" stroke-width="1.5" stroke-linecap="round"/>
+      <text x="444" y="76" font-size="14" font-weight="650" fill="#e8f6fb">Turn</text>
+      <text x="424" y="102" font-size="10.5" fill="#6f97a8">prompt · tools · results</text>
+    </g>
+
+    <!-- 2 Signals -->
+    <g>
+      <rect x="700" y="164" width="208" height="76" rx="15" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.2"/>
+      <rect x="700" y="164" width="208" height="76" rx="15" fill="none" stroke="#8cf8e8" stroke-width="2" opacity="0">
+        <animate attributeName="opacity" values="0;0;0.65;0;0" dur="12s" begin="2.4s" repeatCount="indefinite"/>
+      </rect>
+      <circle cx="728" cy="192" r="11" fill="#0b2c3b" stroke="#35d6e8" stroke-opacity="0.6"/>
+      <path d="M722 196c2-7 10-8 12-2M734 188v6h-6" fill="none" stroke="#8cf8e8" stroke-width="1.5" stroke-linecap="round"/>
+      <text x="748" y="196" font-size="14" font-weight="650" fill="#e8f6fb">Signals</text>
+      <text x="728" y="222" font-size="10.5" fill="#6f97a8">correction · complex · interval</text>
+    </g>
+
+    <!-- 3 Review -->
+    <g>
+      <rect x="648" y="490" width="208" height="76" rx="15" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.2"/>
+      <rect x="648" y="490" width="208" height="76" rx="15" fill="none" stroke="#9b7bff" stroke-width="2" opacity="0">
+        <animate attributeName="opacity" values="0;0;0;0.65;0" dur="12s" begin="4.8s" repeatCount="indefinite"/>
+      </rect>
+      <circle cx="676" cy="518" r="11" fill="#171a38" stroke="#9b7bff" stroke-opacity="0.6"/>
+      <path d="M670 518h12M676 512v12" stroke="#c3b2ff" stroke-width="1.5" stroke-linecap="round"/>
+      <text x="696" y="522" font-size="14" font-weight="650" fill="#e8f6fb">Restricted review</text>
+      <text x="676" y="548" font-size="10.5" fill="#6f97a8">memory + skills only</text>
+    </g>
+
+    <!-- 4 Memory -->
+    <g>
+      <rect x="144" y="490" width="208" height="76" rx="15" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.2"/>
+      <rect x="144" y="490" width="208" height="76" rx="15" fill="none" stroke="#63e6a9" stroke-width="2" opacity="0">
+        <animate attributeName="opacity" values="0;0;0;0;0.65" dur="12s" begin="7.2s" repeatCount="indefinite"/>
+      </rect>
+      <circle cx="172" cy="518" r="11" fill="#0c2a1f" stroke="#63e6a9" stroke-opacity="0.6"/>
+      <path d="M166 523v-8c0-2 2-3 6-3s6 1 6 3v8c0 2-2 3-6 3s-6-1-6-3Z" fill="none" stroke="#63e6a9" stroke-width="1.4"/>
+      <text x="192" y="522" font-size="14" font-weight="650" fill="#e8f6fb">Memory</text>
+      <text x="172" y="548" font-size="10.5" fill="#6f97a8">curated facts, hard budget</text>
+    </g>
+
+    <!-- 5 Skills -->
+    <g>
+      <rect x="92" y="164" width="208" height="76" rx="15" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.2"/>
+      <rect x="92" y="164" width="208" height="76" rx="15" fill="none" stroke="#5b8cff" stroke-width="2" opacity="0">
+        <animate attributeName="opacity" values="0.65;0;0;0;0" dur="12s" begin="9.6s" repeatCount="indefinite"/>
+      </rect>
+      <circle cx="120" cy="192" r="11" fill="#0b2c3b" stroke="#5b8cff" stroke-opacity="0.6"/>
+      <path d="M115 187h10v4l-5 4-5-4zM115 197h10" fill="none" stroke="#9db8ff" stroke-width="1.4"/>
+      <text x="140" y="196" font-size="14" font-weight="650" fill="#e8f6fb">Skills</text>
+      <text x="120" y="222" font-size="10.5" fill="#6f97a8">progressive disclosure</text>
+    </g>
+  </g>
+
+  <!-- step captions -->
+  <g font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#547d90">
+    <text x="612" y="94">01 detect</text>
+    <text x="916" y="154" text-anchor="end">02 review</text>
+    <text x="864" y="586">03 write</text>
+    <text x="136" y="586" text-anchor="end">04 reload</text>
+    <text x="84" y="154">loop</text>
+  </g>
+
+  <text x="500" y="600" text-anchor="middle" font-family="Inter, 'DejaVu Sans', sans-serif" font-size="13" fill="#7f9fb1">the next session starts smarter — without mutating the live prompt</text>
+</svg>

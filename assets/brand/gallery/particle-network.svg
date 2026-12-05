@@ -1,0 +1,201 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1000" height="600" viewBox="0 0 1000 600" role="img" aria-labelledby="title desc" shape-rendering="geometricPrecision">
+  <title id="title">AGENT — Abstract Neural Core</title>
+  <desc id="desc">A dark abstract neural network of forty glowing cyan, mint and blue nodes linked by thin lines. Pulses of light travel along eight connections into and out of a bright central AGENT core, which is circled by slowly rotating rings.</desc>
+
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="47%" r="72%">
+      <stop offset="0" stop-color="#07131a"/>
+      <stop offset="52%" stop-color="#040a10"/>
+      <stop offset="100%" stop-color="#020407"/>
+    </radialGradient>
+    <radialGradient id="ambientGrad" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#0c434c" stop-opacity=".55"/>
+      <stop offset="45%" stop-color="#082630" stop-opacity=".3"/>
+      <stop offset="100%" stop-color="#031015" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="coreDisc" cx="42%" cy="36%" r="72%">
+      <stop offset="0" stop-color="#0b2027"/>
+      <stop offset="62%" stop-color="#061219"/>
+      <stop offset="100%" stop-color="#040a0f"/>
+    </radialGradient>
+    <radialGradient id="orbHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#c9fff7" stop-opacity=".72"/>
+      <stop offset="38%" stop-color="#5eead4" stop-opacity=".25"/>
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orbGrad" cx="40%" cy="36%" r="68%">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="28%" stop-color="#d8fff9"/>
+      <stop offset="62%" stop-color="#5eead4"/>
+      <stop offset="100%" stop-color="#22d3ee"/>
+    </radialGradient>
+    <linearGradient id="arcGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5eead4" stop-opacity="0"/>
+      <stop offset=".5" stop-color="#a7fff1" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="pulseGlow" x="-250%" y="-250%" width="600%" height="600%">
+      <feGaussianBlur stdDeviation="2.4"/>
+    </filter>
+    <filter id="textGlow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="2.2"/>
+    </filter>
+  </defs>
+
+  <style>
+    .edge { fill: none; stroke: #4fd8cc; stroke-width: .8; stroke-opacity: .16; stroke-linecap: round; }
+    .edge-blue { stroke: #38bdf8; stroke-opacity: .12; }
+    .spoke { stroke: #5eead4; stroke-opacity: .2; }
+    .edge-faint { stroke-opacity: .07; }
+    .node { animation: twinkle 6s ease-in-out infinite; }
+    .node--dim { animation-name: twinkleDim; }
+    @keyframes twinkle { 0%, 100% { opacity: .4; } 50% { opacity: 1; } }
+    @keyframes twinkleDim { 0%, 100% { opacity: .2; } 50% { opacity: .55; } }
+  </style>
+
+  <rect width="1000" height="600" fill="url(#bgGrad)"/>
+  <ellipse cx="500" cy="300" rx="285" ry="210" fill="url(#ambientGrad)" opacity=".8">
+    <animate attributeName="opacity" values=".6;.92;.6" dur="11s" repeatCount="indefinite"/>
+  </ellipse>
+
+  <g class="edges">
+    <!-- core spokes -->
+    <path class="edge spoke" d="M500 300 L508 208"/>
+    <path class="edge spoke" id="s2" d="M500 300 L592 236"/>
+    <path class="edge spoke" id="s3" d="M580 372 L500 300"/>
+    <path class="edge spoke" d="M500 300 L494 390"/>
+    <path class="edge spoke" d="M500 300 L372 294"/>
+    <path class="edge spoke" d="M500 300 L420 226"/>
+    <!-- inner ring -->
+    <path class="edge" d="M508 208 L592 236"/>
+    <path class="edge" d="M592 236 L626 306"/>
+    <path class="edge edge-blue" d="M626 306 L580 372"/>
+    <path class="edge" d="M580 372 L494 390"/>
+    <path class="edge" d="M494 390 L408 366"/>
+    <path class="edge edge-blue" d="M408 366 L372 294"/>
+    <path class="edge" d="M372 294 L420 226"/>
+    <path class="edge" d="M420 226 L508 208"/>
+    <!-- middle ring, broken in places -->
+    <path class="edge" d="M496 148 L612 170"/>
+    <path class="edge" d="M612 170 L686 212"/>
+    <path class="edge edge-blue" d="M686 212 L734 292"/>
+    <path class="edge" d="M734 292 L682 384"/>
+    <path class="edge" d="M682 384 L598 437"/>
+    <path class="edge edge-blue" d="M503 452 L390 432"/>
+    <path class="edge" d="M390 432 L306 379"/>
+    <path class="edge" d="M306 379 L272 302"/>
+    <path class="edge edge-blue" d="M272 302 L322 208"/>
+    <path class="edge" d="M322 208 L410 158"/>
+    <path class="edge" d="M410 158 L496 148"/>
+    <!-- outer ring, broken in places -->
+    <path class="edge" d="M498 66 L622 84"/>
+    <path class="edge" d="M622 84 L716 128"/>
+    <path class="edge edge-blue" d="M716 128 L786 196"/>
+    <path class="edge" d="M786 196 L822 292"/>
+    <path class="edge" d="M822 292 L780 388"/>
+    <path class="edge" d="M780 388 L712 462"/>
+    <path class="edge edge-blue" d="M614 512 L498 534"/>
+    <path class="edge" d="M498 534 L382 514"/>
+    <path class="edge" d="M382 514 L294 458"/>
+    <path class="edge edge-blue" d="M294 458 L222 390"/>
+    <path class="edge" d="M222 390 L184 296"/>
+    <path class="edge" d="M184 296 L218 198"/>
+    <path class="edge edge-blue" d="M218 198 L292 126"/>
+    <path class="edge" d="M292 126 L390 80"/>
+    <path class="edge" d="M390 80 L498 66"/>
+    <!-- inner to middle -->
+    <path class="edge" d="M508 208 L496 148"/>
+    <path class="edge edge-blue" d="M592 236 L686 212"/>
+    <path class="edge" d="M626 306 L734 292"/>
+    <path class="edge" d="M580 372 L598 437"/>
+    <path class="edge edge-blue" d="M494 390 L503 452"/>
+    <path class="edge" d="M408 366 L390 432"/>
+    <path class="edge" d="M372 294 L272 302"/>
+    <path class="edge edge-blue" d="M420 226 L322 208"/>
+    <!-- middle to outer -->
+    <path class="edge" d="M496 148 L622 84"/>
+    <path class="edge edge-blue" id="e44" d="M612 170 L716 128"/>
+    <path class="edge" d="M734 292 L822 292"/>
+    <path class="edge edge-blue" d="M682 384 L712 462"/>
+    <path class="edge" id="e47" d="M503 452 L498 534"/>
+    <path class="edge edge-blue" d="M390 432 L382 514"/>
+    <path class="edge" d="M272 302 L222 390"/>
+    <path class="edge edge-blue" d="M322 208 L292 126"/>
+    <!-- distant satellites -->
+    <path class="edge edge-faint" id="e51" d="M112 92 L218 198"/>
+    <path class="edge edge-faint" id="e52" d="M888 104 L786 196"/>
+    <path class="edge edge-faint" id="e53" d="M884 512 L712 462"/>
+    <path class="edge edge-faint" id="e54" d="M118 506 L294 458"/>
+  </g>
+
+  <g class="nodes">
+    <!-- inner ring -->
+    <g class="node" transform="translate(508 208)" style="color:#67e8f9;animation-duration:6.4s;animation-delay:-1.2s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(592 236)" style="color:#5eead4;animation-duration:7.2s;animation-delay:-3.5s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(626 306)" style="color:#38bdf8;animation-duration:5.8s;animation-delay:-.6s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(580 372)" style="color:#5eead4;animation-duration:6.9s;animation-delay:-4.1s">
+      <circle r="13" fill="currentColor" opacity=".06"/><circle r="7.5" fill="currentColor" opacity=".16"/><circle r="5" fill="none" stroke="currentColor" stroke-opacity=".32" stroke-width=".7"/><circle r="2.8" fill="currentColor"/><circle r="1" fill="#eafffb" opacity=".9"/>
+    </g>
+    <g class="node" transform="translate(494 390)" style="color:#67e8f9;animation-duration:7.7s;animation-delay:-2.2s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(408 366)" style="color:#38bdf8;animation-duration:6.1s;animation-delay:-5s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(372 294)" style="color:#5eead4;animation-duration:8.2s;animation-delay:-1.8s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(420 226)" style="color:#67e8f9;animation-duration:5.5s;animation-delay:-3s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <!-- middle ring -->
+    <g class="node" transform="translate(496 148)" style="color:#5eead4;animation-duration:6.7s;animation-delay:-2.6s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(612 170)" style="color:#38bdf8;animation-duration:7.4s;animation-delay:-.9s">
+      <circle r="13" fill="currentColor" opacity=".06"/><circle r="7.5" fill="currentColor" opacity=".16"/><circle r="5" fill="none" stroke="currentColor" stroke-opacity=".32" stroke-width=".7"/><circle r="2.8" fill="currentColor"/><circle r="1" fill="#eafffb" opacity=".9"/>
+    </g>
+    <g class="node" transform="translate(686 212)" style="color:#67e8f9;animation-duration:6s;animation-delay:-4.4s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(734 292)" style="color:#5eead4;animation-duration:8s;animation-delay:-1.5s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(682 384)" style="color:#38bdf8;animation-duration:6.5s;animation-delay:-3.8s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(598 437)" style="color:#67e8f9;animation-duration:7s;animation-delay:-2s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(503 452)" style="color:#5eead4;animation-duration:5.9s;animation-delay:-4.9s">
+      <circle r="13" fill="currentColor" opacity=".06"/><circle r="7.5" fill="currentColor" opacity=".16"/><circle r="5" fill="none" stroke="currentColor" stroke-opacity=".32" stroke-width=".7"/><circle r="2.8" fill="currentColor"/><circle r="1" fill="#eafffb" opacity=".9"/>
+    </g>
+    <g class="node" transform="translate(390 432)" style="color:#6ee7b7;animation-duration:7.6s;animation-delay:-1.1s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(306 379)" style="color:#67e8f9;animation-duration:6.3s;animation-delay:-3.2s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(272 302)" style="color:#38bdf8;animation-duration:8.1s;animation-delay:-.5s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(322 208)" style="color:#5eead4;animation-duration:6.8s;animation-delay:-2.9s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+    <g class="node" transform="translate(410 158)" style="color:#67e8f9;animation-duration:7.3s;animation-delay:-4.6s">
+      <circle r="10" fill="currentColor" opacity=".05"/><circle r="5.5" fill="currentColor" opacity=".14"/><circle r="2.2" fill="currentColor"/><circle r=".8" fill="#eafffb" opacity=".85"/>
+    </g>
+  </g>
+
+  <!-- NODES_B_PLACEHOLDER -->
+
+  <!-- PULSES_PLACEHOLDER -->
+
+  <!-- CORE_PLACEHOLDER -->
+</svg>

@@ -4,6 +4,7 @@ The TUI is a full-screen `ratatui` front end over `Agent::run_turn`. It uses the
 tools, session store, memory, skills and learning reviewer as the CLI.
 
 ```bash
+d-agent                          # bare command starts the TUI on a terminal
 d-agent tui
 d-agent tui --continue           # resume the most recent session
 d-agent tui --resume <session-id>
@@ -13,7 +14,7 @@ d-agent --no-learning tui        # disable automatic review for this run
 ```
 
 If stdin or stdout is not a terminal, the TUI exits with a clear error instead of emitting escape
-codes into a pipe. Use `d-agent run` or `d-agent gateway` for automation.
+codes into a pipe. Use `d-agent chat`, `d-agent run` or `d-agent gateway` for automation.
 
 ## Layout
 

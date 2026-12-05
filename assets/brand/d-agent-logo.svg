@@ -1,63 +1,99 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
-  <title id="title">D Agent logo</title>
-  <desc id="desc">A geometric letter D inside a cyan and mint hexagonal orbit.</desc>
+  <title id="title">D Agent</title>
+  <desc id="desc">Animated app mark: a glass letter D orbited by two glowing rings and three satellites on a deep navy tile.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#071019"/>
-      <stop offset="1" stop-color="#0b2230"/>
+      <stop offset="0" stop-color="#050d16"/>
+      <stop offset="0.55" stop-color="#071a27"/>
+      <stop offset="1" stop-color="#0a2638"/>
     </linearGradient>
-    <linearGradient id="mark" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#8cf8e8"/>
-      <stop offset="0.55" stop-color="#35d6e8"/>
-      <stop offset="1" stop-color="#5b8cff"/>
+    <radialGradient id="aura" cx="0.5" cy="0.42" r="0.62">
+      <stop offset="0" stop-color="#35d6e8" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#35d6e8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aura2" cx="0.78" cy="0.18" r="0.5">
+      <stop offset="0" stop-color="#6f5bff" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#6f5bff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="face" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d9fff8"/>
+      <stop offset="0.35" stop-color="#8cf8e8"/>
+      <stop offset="0.7" stop-color="#35d6e8"/>
+      <stop offset="1" stop-color="#4f7dff"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4f7dff"/>
+      <stop offset="1" stop-color="#0e5f86"/>
     </linearGradient>
     <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#8cf8e8"/>
-      <stop offset="1" stop-color="#4f7dff"/>
+      <stop offset="0.5" stop-color="#35d6e8"/>
+      <stop offset="1" stop-color="#5b8cff"/>
     </linearGradient>
-    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="9" result="blur"/>
-      <feMerge>
-        <feMergeNode in="blur"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="10" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="shadow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="14"/>
     </filter>
     <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
-      <path d="M32 0H0V32" fill="none" stroke="#7de3d3" stroke-opacity="0.055" stroke-width="1"/>
+      <path d="M32 0H0V32" fill="none" stroke="#7de3d3" stroke-opacity="0.055"/>
     </pattern>
   </defs>
 
   <rect width="512" height="512" rx="112" fill="url(#bg)"/>
   <rect width="512" height="512" rx="112" fill="url(#grid)"/>
-  <rect x="18" y="18" width="476" height="476" rx="96" fill="none" stroke="#7de3d3" stroke-opacity="0.18" stroke-width="2"/>
+  <rect width="512" height="512" rx="112" fill="url(#aura)"/>
+  <rect width="512" height="512" rx="112" fill="url(#aura2)"/>
+  <rect x="14" y="14" width="484" height="484" rx="100" fill="none" stroke="#7de3d3" stroke-opacity="0.16" stroke-width="2"/>
 
-  <!-- orbit wings -->
-  <g stroke="url(#ring)" stroke-linecap="round" fill="none" opacity="0.85">
-    <path d="M94 256h52" stroke-width="5"/>
-    <path d="M74 226h44" stroke-width="3" opacity="0.55"/>
-    <path d="M74 286h44" stroke-width="3" opacity="0.55"/>
-    <path d="M366 256h52" stroke-width="5"/>
-    <path d="M394 226h44" stroke-width="3" opacity="0.55"/>
-    <path d="M394 286h44" stroke-width="3" opacity="0.55"/>
+  <!-- orbit rings -->
+  <g opacity="0.9">
+    <ellipse cx="256" cy="262" rx="176" ry="66" fill="none" stroke="url(#ring)" stroke-opacity="0.42" stroke-width="2" stroke-dasharray="7 12">
+      <animateTransform attributeName="transform" type="rotate" from="-12 256 262" to="348 256 262" dur="26s" repeatCount="indefinite"/>
+    </ellipse>
+    <ellipse cx="256" cy="262" rx="198" ry="82" fill="none" stroke="url(#ring)" stroke-opacity="0.16" stroke-width="1.2">
+      <animateTransform attributeName="transform" type="rotate" from="18 256 262" to="-342 256 262" dur="38s" repeatCount="indefinite"/>
+    </ellipse>
   </g>
 
-  <!-- hexagonal orbit -->
-  <path d="M256 74 414 166v180L256 438 98 346V166Z" fill="none" stroke="url(#ring)" stroke-width="3" opacity="0.5"/>
-  <path d="M256 102 390 180v152L256 410 122 332V180Z" fill="none" stroke="#7de3d3" stroke-width="1.2" opacity="0.22"/>
+  <!-- shadow -->
+  <ellipse cx="262" cy="424" rx="130" ry="22" fill="#000000" opacity="0.5" filter="url(#shadow)"/>
 
-  <!-- D monogram -->
-  <g filter="url(#glow)">
-    <path d="M168 142h82c82 0 130 44 130 114s-48 114-130 114h-82Z" fill="url(#mark)"/>
-    <path d="M212 186h38c45 0 72 24 72 70s-27 70-72 70h-38Z" fill="#081521"/>
+  <!-- 3D extruded D -->
+  <g>
+    <animateTransform attributeName="transform" type="translate" values="0 0; 0 -5; 0 0" dur="7s" repeatCount="indefinite"/>
+    <path d="M172 156h48c70 0 110 34 110 94s-40 94-110 94h-48Z" transform="translate(16 22)" fill="#0a3550" opacity="0.65"/>
+    <path d="M172 156h48c70 0 110 34 110 94s-40 94-110 94h-48Z" transform="translate(10 14)" fill="url(#edge)"/>
+    <path d="M172 156h48c70 0 110 34 110 94s-40 94-110 94h-48Z" transform="translate(4 7)" fill="#0b4b6d"/>
+    <g filter="url(#glow)">
+      <path d="M172 156h48c70 0 110 34 110 94s-40 94-110 94h-48Z" fill="url(#face)"/>
+    </g>
+    <path d="M210 196h10c38 0 60 20 60 54s-22 54-60 54h-10Z" fill="#06121c"/>
+    <path d="M210 196h6c38 0 60 20 60 54s-22 54-60 54h-6Z" fill="none" stroke="#bafff6" stroke-opacity="0.25" stroke-width="1"/>
+    <!-- glass highlight -->
+    <path d="M190 168h26c6 0 10 4 10 10v4c0 6-4 10-10 10h-26Z" fill="#eafffb" opacity="0.5" filter="url(#glow)"/>
   </g>
 
-  <!-- circuit nodes -->
-  <circle cx="98" cy="166" r="7" fill="#8cf8e8"/>
-  <circle cx="414" cy="166" r="7" fill="#35d6e8"/>
-  <circle cx="256" cy="438" r="6" fill="#5b8cff"/>
-  <circle cx="256" cy="74" r="6" fill="#8cf8e8"/>
+  <!-- satellites -->
+  <g fill="#8cf8e8">
+    <circle r="5" filter="url(#glow)">
+      <animateMotion dur="9s" repeatCount="indefinite" path="M80 262a176 66 0 1 0 352 0a176 66 0 1 0 -352 0"/>
+    </circle>
+    <circle r="3.5" fill="#9db8ff">
+      <animateMotion dur="13s" begin="-4s" repeatCount="indefinite" path="M58 262a198 82 0 1 1 396 0a198 82 0 1 1 -396 0"/>
+    </circle>
+    <circle r="2.5" fill="#ffffff">
+      <animateMotion dur="17s" begin="-9s" repeatCount="indefinite" path="M80 262a176 66 0 1 1 352 0a176 66 0 1 1 -352 0"/>
+    </circle>
+  </g>
 
-  <!-- trajectory spark -->
-  <path d="M348 104c22 10 38 30 44 54" fill="none" stroke="#8cf8e8" stroke-width="3" stroke-linecap="round" stroke-dasharray="5 9" opacity="0.8"/>
-  <circle cx="394" cy="164" r="4" fill="#8cf8e8"/>
+  <!-- corner glints -->
+  <circle cx="424" cy="88" r="3" fill="#8cf8e8" opacity="0.8">
+    <animate attributeName="opacity" values="0.2;0.9;0.2" dur="3.4s" repeatCount="indefinite"/>
+  </circle>
+  <circle cx="92" cy="420" r="2" fill="#9db8ff" opacity="0.6">
+    <animate attributeName="opacity" values="0.1;0.8;0.1" dur="4.6s" begin="1s" repeatCount="indefinite"/>
+  </circle>
 </svg>

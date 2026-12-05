@@ -25,7 +25,7 @@ use std::sync::Arc;
     about = "D Agent — a self-improving terminal agent in Rust",
     long_about = "D Agent learns from every session: curated memory, progressive skills, full-text \
                   session history, and a post-turn learning review. Run without a subcommand for \
-                  interactive chat."
+                  the full-screen TUI; use `d-agent chat` for the line-based REPL."
 )]
 struct Cli {
     #[arg(long, global = true, value_name = "DIR", env = "D_AGENT_HOME")]
@@ -74,7 +74,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug, Clone)]
 enum Commands {
-    /// Interactive chat (default) or a one-shot prompt with -p.
+    /// Line-based interactive REPL, or a one-shot prompt with -p.
     Chat(ChatArgs),
     /// Send one prompt, print the answer, and exit.
     Run(RunArgs),
@@ -387,15 +387,20 @@ async fn run() -> Result<()> {
     }
 
     match cli.command.clone() {
-        None | Some(Commands::Chat(_)) => {
-            let args = match cli.command.clone() {
-                Some(Commands::Chat(args)) => args,
-                _ => ChatArgs {
-                    prompt: None,
-                    continue_session: false,
-                    session: None,
+        None => {
+            d_agent::tui::run(
+                cfg,
+                paths,
+                d_agent::tui::TuiOptions {
+                    resume: None,
+                    continue_latest: false,
+                    yolo: cli.yolo,
+                    no_learning: cli.no_learning,
                 },
-            };
+            )
+            .await
+        }
+        Some(Commands::Chat(args)) => {
             let choice = if let Some(session) = args.session {
                 SessionChoice::Id(session)
             } else if args.continue_session {

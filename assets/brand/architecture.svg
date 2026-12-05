@@ -1,0 +1,252 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" role="img" aria-labelledby="title desc">
+  <title id="title">D Agent architecture</title>
+  <desc id="desc">Animated diagram: the TUI, CLI, gateway and library all drive one agent core, which calls tools and a restricted learning reviewer that writes memory and skills into SQLite.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#04080f"/>
+      <stop offset="1" stop-color="#081724"/>
+    </linearGradient>
+    <radialGradient id="aura" cx="0.5" cy="0.4" r="0.55">
+      <stop offset="0" stop-color="#35d6e8" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#35d6e8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8cf8e8"/>
+      <stop offset="1" stop-color="#35d6e8"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#35d6e8"/>
+      <stop offset="1" stop-color="#5b8cff"/>
+    </linearGradient>
+    <linearGradient id="violet" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5b8cff"/>
+      <stop offset="1" stop-color="#9b7bff"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0c2231" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#071521" stop-opacity="0.97"/>
+    </linearGradient>
+    <linearGradient id="coreglass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d2c3c" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#081a26" stop-opacity="0.98"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8cf8e8" stop-opacity="0.7"/>
+      <stop offset="0.5" stop-color="#35d6e8" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#5b8cff" stop-opacity="0.55"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="8" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="24"/>
+    </filter>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#7de3d3" stroke-opacity="0.045"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="640" fill="url(#bg)"/>
+  <rect width="1200" height="640" fill="url(#grid)"/>
+  <rect width="1200" height="640" fill="url(#aura)"/>
+
+  <text x="52" y="58" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12" letter-spacing="2.4" fill="#5f8aa0">D AGENT / ARCHITECTURE</text>
+  <text x="52" y="88" font-family="Inter, 'DejaVu Sans', sans-serif" font-size="25" font-weight="700" fill="#e8f6fb">One engine. Four surfaces.</text>
+
+  <!-- connectors under cards -->
+  <g fill="none" stroke-width="1.6">
+    <path id="p1" d="M258 152 C320 152 330 196 388 206" stroke="#35d6e8" stroke-opacity="0.35" stroke-dasharray="4 7">
+      <animate attributeName="stroke-dashoffset" from="0" to="-110" dur="5s" repeatCount="indefinite"/>
+    </path>
+    <path id="p2" d="M258 226 C322 226 332 238 388 246" stroke="#35d6e8" stroke-opacity="0.35" stroke-dasharray="4 7">
+      <animate attributeName="stroke-dashoffset" from="0" to="-110" dur="6s" repeatCount="indefinite"/>
+    </path>
+    <path id="p3" d="M258 300 C322 300 332 280 388 286" stroke="#5b8cff" stroke-opacity="0.35" stroke-dasharray="4 7">
+      <animate attributeName="stroke-dashoffset" from="0" to="-110" dur="5.5s" repeatCount="indefinite"/>
+    </path>
+    <path id="p4" d="M258 374 C322 374 332 322 388 326" stroke="#5b8cff" stroke-opacity="0.35" stroke-dasharray="4 7">
+      <animate attributeName="stroke-dashoffset" from="0" to="-110" dur="6.5s" repeatCount="indefinite"/>
+    </path>
+    <path id="p5" d="M764 204 C806 204 812 172 846 172" stroke="#35d6e8" stroke-opacity="0.4" stroke-dasharray="4 7">
+      <animate attributeName="stroke-dashoffset" from="0" to="-110" dur="4.6s" repeatCount="indefinite"/>
+    </path>
+    <path id="p6" d="M764 342 C806 342 812 372 846 372" stroke="#9b7bff" stroke-opacity="0.35" stroke-dasharray="4 7">
+      <animate attributeName="stroke-dashoffset" from="0" to="-110" dur="5.8s" repeatCount="indefinite"/>
+    </path>
+    <path id="p7" d="M512 500 L512 548" stroke="#35d6e8" stroke-opacity="0.3" stroke-dasharray="3 6">
+      <animate attributeName="stroke-dashoffset" from="0" to="-90" dur="4s" repeatCount="indefinite"/>
+    </path>
+    <path id="p8" d="M744 500 L744 548" stroke="#35d6e8" stroke-opacity="0.3" stroke-dasharray="3 6">
+      <animate attributeName="stroke-dashoffset" from="0" to="-90" dur="4.8s" repeatCount="indefinite"/>
+    </path>
+  </g>
+
+  <!-- surface cards -->
+  <g font-family="Inter, 'DejaVu Sans', sans-serif">
+    <g>
+      <rect x="58" y="120" width="200" height="64" rx="14" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.1"/>
+      <rect x="76" y="138" width="28" height="28" rx="7" fill="#0b2c3b" stroke="#35d6e8" stroke-opacity="0.6"/>
+      <path d="M82 146l6 6-6 6M92 158h6" fill="none" stroke="#8cf8e8" stroke-width="1.6" stroke-linecap="round"/>
+      <text x="120" y="151" font-size="15" font-weight="650" fill="#e8f6fb">TUI</text>
+      <text x="120" y="170" font-size="11" fill="#6f97a8">full-screen ratatui</text>
+    </g>
+    <g>
+      <rect x="58" y="194" width="200" height="64" rx="14" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.1"/>
+      <rect x="76" y="212" width="28" height="28" rx="7" fill="#0b2c3b" stroke="#35d6e8" stroke-opacity="0.6"/>
+      <path d="M84 220l8 6-8 6M96 246h4" fill="none" stroke="#8cf8e8" stroke-width="1.6" stroke-linecap="round"/>
+      <text x="120" y="225" font-size="15" font-weight="650" fill="#e8f6fb">CLI / REPL</text>
+      <text x="120" y="244" font-size="11" fill="#6f97a8">scriptable + one-shot</text>
+    </g>
+    <g>
+      <rect x="58" y="268" width="200" height="64" rx="14" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.1"/>
+      <rect x="76" y="286" width="28" height="28" rx="7" fill="#0b2c3b" stroke="#5b8cff" stroke-opacity="0.6"/>
+      <circle cx="90" cy="300" r="9" fill="none" stroke="#9db8ff" stroke-width="1.4"/>
+      <circle cx="90" cy="300" r="3" fill="#9db8ff"/>
+      <path d="M90 291v-3M90 312v-3M81 300h-3M102 300h-3" stroke="#9db8ff" stroke-width="1.4"/>
+      <text x="132" y="299" font-size="15" font-weight="650" fill="#e8f6fb">GATEWAY</text>
+      <text x="132" y="318" font-size="11" fill="#6f97a8">HTTP + SSE, OpenAI API</text>
+    </g>
+    <g>
+      <rect x="58" y="342" width="200" height="64" rx="14" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.1"/>
+      <rect x="76" y="360" width="28" height="28" rx="7" fill="#0b2c3b" stroke="#5b8cff" stroke-opacity="0.6"/>
+      <path d="M83 368h14v10H83zM83 368l7 5 7-5" fill="none" stroke="#9db8ff" stroke-width="1.4"/>
+      <text x="128" y="373" font-size="15" font-weight="650" fill="#e8f6fb">LIBRARY</text>
+      <text x="128" y="392" font-size="11" fill="#6f97a8">embed d_agent</text>
+    </g>
+  </g>
+
+  <!-- core glow + ring -->
+  <ellipse cx="576" cy="310" rx="230" ry="200" fill="#35d6e8" opacity="0.09" filter="url(#soft)"/>
+  <g opacity="0.5" transform="translate(576 310)">
+    <circle r="196" fill="none" stroke="#35d6e8" stroke-opacity="0.18" stroke-width="1" stroke-dasharray="3 10">
+      <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="40s" repeatCount="indefinite"/>
+    </circle>
+    <circle r="214" fill="none" stroke="#5b8cff" stroke-opacity="0.10" stroke-width="1">
+      <animateTransform attributeName="transform" type="rotate" from="90" to="-270" dur="55s" repeatCount="indefinite"/>
+    </circle>
+  </g>
+
+  <!-- core panel -->
+  <g>
+    <rect x="388" y="118" width="376" height="382" rx="24" fill="url(#coreglass)" stroke="url(#rim)" stroke-width="1.5"/>
+    <rect x="402" y="132" width="348" height="354" rx="18" fill="none" stroke="#7de3d3" stroke-opacity="0.10"/>
+    <text x="424" y="164" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" letter-spacing="2" fill="#8cf8e8">AGENT CORE</text>
+    <circle cx="728" cy="158" r="4" fill="#63e6a9">
+      <animate attributeName="opacity" values="1;0.25;1" dur="2.4s" repeatCount="indefinite"/>
+    </circle>
+
+    <!-- internals -->
+    <g font-family="Inter, 'DejaVu Sans', sans-serif">
+      <rect x="420" y="182" width="312" height="48" rx="10" fill="#0a2331" stroke="#35d6e8" stroke-opacity="0.22"/>
+      <text x="438" y="203" font-size="13" font-weight="600" fill="#dff7f3">Turn loop</text>
+      <text x="438" y="220" font-size="10.5" fill="#6f97a8">tool calls → results → continue / finish</text>
+      <circle cx="708" cy="206" r="9" fill="none" stroke="#35d6e8" stroke-opacity="0.5">
+        <animate attributeName="r" values="7;10;7" dur="3s" repeatCount="indefinite"/>
+        <animate attributeName="stroke-opacity" values="0.7;0.2;0.7" dur="3s" repeatCount="indefinite"/>
+      </circle>
+      <circle cx="708" cy="206" r="3" fill="#8cf8e8"/>
+
+      <rect x="420" y="240" width="312" height="48" rx="10" fill="#0a2331" stroke="#35d6e8" stroke-opacity="0.22"/>
+      <text x="438" y="261" font-size="13" font-weight="600" fill="#dff7f3">Frozen system prompt</text>
+      <text x="438" y="278" font-size="10.5" fill="#6f97a8">memory + skills snapshot, prefix-cache friendly</text>
+      <path d="M700 256h16M700 264h10" stroke="#8cf8e8" stroke-width="1.6" stroke-linecap="round" opacity="0.7"/>
+
+      <rect x="420" y="298" width="312" height="48" rx="10" fill="#0a2331" stroke="#35d6e8" stroke-opacity="0.22"/>
+      <text x="438" y="319" font-size="13" font-weight="600" fill="#dff7f3">Tool registry</text>
+      <text x="438" y="336" font-size="10.5" fill="#6f97a8">parallel read-only tools · approval gates</text>
+      <circle cx="702" cy="322" r="4" fill="#5b8cff"/><circle cx="714" cy="316" r="4" fill="#8cf8e8"/><circle cx="714" cy="328" r="4" fill="#9b7bff"/>
+
+      <rect x="420" y="356" width="312" height="48" rx="10" fill="#0a2331" stroke="#35d6e8" stroke-opacity="0.22"/>
+      <text x="438" y="377" font-size="13" font-weight="600" fill="#dff7f3">Context compression</text>
+      <text x="438" y="394" font-size="10.5" fill="#6f97a8">summarize old turns, protect the recent tail</text>
+      <path d="M696 372h20M700 380h12M704 388h4" stroke="#8cf8e8" stroke-width="1.6" stroke-linecap="round" opacity="0.7"/>
+
+      <rect x="420" y="414" width="312" height="52" rx="10" fill="#0c2a1f" stroke="#63e6a9" stroke-opacity="0.35"/>
+      <text x="438" y="436" font-size="12.5" font-weight="650" fill="#b8ffd9">Post-turn learning review</text>
+      <text x="438" y="453" font-size="10.5" fill="#7fbf9e">restricted writer → memory + skills (next session)</text>
+      <path d="M700 440l7 7 12-14" fill="none" stroke="#63e6a9" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+
+  <!-- tools panel -->
+  <g font-family="Inter, 'DejaVu Sans', sans-serif">
+    <rect x="846" y="118" width="302" height="146" rx="18" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.1"/>
+    <text x="870" y="148" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" letter-spacing="2" fill="#8cf8e8">TOOLS</text>
+    <g font-size="11.5" fill="#b9d7e4">
+      <rect x="870" y="162" width="74" height="26" rx="8" fill="#0a2634" stroke="#35d6e8" stroke-opacity="0.25"/><text x="882" y="179">shell</text>
+      <rect x="952" y="162" width="74" height="26" rx="8" fill="#0a2634" stroke="#35d6e8" stroke-opacity="0.25"/><text x="964" y="179">files</text>
+      <rect x="1034" y="162" width="86" height="26" rx="8" fill="#0a2634" stroke="#35d6e8" stroke-opacity="0.25"/><text x="1046" y="179">patch</text>
+      <rect x="870" y="196" width="74" height="26" rx="8" fill="#0a2634" stroke="#5b8cff" stroke-opacity="0.25"/><text x="882" y="213">search</text>
+      <rect x="952" y="196" width="74" height="26" rx="8" fill="#0a2634" stroke="#5b8cff" stroke-opacity="0.25"/><text x="964" y="213">web</text>
+      <rect x="1034" y="196" width="86" height="26" rx="8" fill="#0a2634" stroke="#5b8cff" stroke-opacity="0.25"/><text x="1046" y="213">delegate</text>
+      <rect x="870" y="230" width="74" height="26" rx="8" fill="#0a2634" stroke="#8cf8e8" stroke-opacity="0.25"/><text x="882" y="247">memory</text>
+      <rect x="952" y="230" width="74" height="26" rx="8" fill="#0a2634" stroke="#8cf8e8" stroke-opacity="0.25"/><text x="964" y="247">skills</text>
+      <rect x="1034" y="230" width="86" height="26" rx="8" fill="#0a2634" stroke="#8cf8e8" stroke-opacity="0.25"/><text x="1046" y="247">sessions</text>
+    </g>
+  </g>
+
+  <!-- learning panel -->
+  <g font-family="Inter, 'DejaVu Sans', sans-serif">
+    <rect x="846" y="288" width="302" height="212" rx="18" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.1"/>
+    <text x="870" y="318" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" letter-spacing="2" fill="#c3b2ff">LEARNING</text>
+
+    <rect x="870" y="332" width="254" height="44" rx="10" fill="#161a38" stroke="#9b7bff" stroke-opacity="0.4"/>
+    <text x="886" y="351" font-size="12.5" font-weight="600" fill="#ded6ff">Restricted reviewer</text>
+    <text x="886" y="367" font-size="10" fill="#948bc4">no shell · no web · no delegation</text>
+    <path d="M1098 354h10M1102 348v12" stroke="#c3b2ff" stroke-width="1.6" stroke-linecap="round"/>
+
+    <path d="M997 376v16" stroke="#9b7bff" stroke-opacity="0.5" stroke-width="1.4" stroke-dasharray="3 4"/>
+    <path d="M900 392v10M900 402h194M1094 392v10" fill="none" stroke="#9b7bff" stroke-opacity="0.5" stroke-width="1.4"/>
+
+    <rect x="870" y="408" width="118" height="66" rx="10" fill="#0a2331" stroke="#35d6e8" stroke-opacity="0.35"/>
+    <text x="884" y="428" font-size="12" font-weight="650" fill="#8cf8e8">MEMORY.md</text>
+    <text x="884" y="444" font-size="9.5" fill="#6f97a8">durable facts</text>
+    <text x="884" y="459" font-size="9.5" fill="#6f97a8">2,200 chars</text>
+
+    <rect x="1006" y="408" width="118" height="66" rx="10" fill="#0a2331" stroke="#5b8cff" stroke-opacity="0.35"/>
+    <text x="1020" y="428" font-size="12" font-weight="650" fill="#9db8ff">SKILLS/</text>
+    <text x="1020" y="444" font-size="9.5" fill="#6f97a8">procedures</text>
+    <text x="1020" y="459" font-size="9.5" fill="#6f97a8">on demand</text>
+  </g>
+
+  <!-- state db -->
+  <g font-family="Inter, 'DejaVu Sans', sans-serif">
+    <rect x="460" y="548" width="336" height="56" rx="14" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.1"/>
+    <ellipse cx="494" cy="576" rx="10" ry="12" fill="none" stroke="#35d6e8" stroke-width="1.4"/>
+    <ellipse cx="494" cy="566" rx="10" ry="4" fill="none" stroke="#35d6e8" stroke-width="1.4"/>
+    <path d="M484 566v20c0 2 4 4 10 4s10-2 10-4v-20" fill="none" stroke="#35d6e8" stroke-width="1.2" opacity="0.7"/>
+    <text x="520" y="572" font-size="13" font-weight="650" fill="#e8f6fb">SQLite · state.db</text>
+    <text x="520" y="590" font-size="10.5" fill="#6f97a8">sessions · messages · FTS5 · metrics · learning events</text>
+  </g>
+
+  <!-- traveling packets -->
+  <g>
+    <circle r="4" fill="#8cf8e8" filter="url(#glow)">
+      <animateMotion dur="4.5s" repeatCount="indefinite"><mpath href="#p1"/></animateMotion>
+      <animate attributeName="opacity" values="0;1;1;0" dur="4.5s" repeatCount="indefinite"/>
+    </circle>
+    <circle r="3" fill="#9db8ff">
+      <animateMotion dur="5.4s" begin="-1.6s" repeatCount="indefinite"><mpath href="#p3"/></animateMotion>
+    </circle>
+    <circle r="3.5" fill="#8cf8e8">
+      <animateMotion dur="4.8s" begin="-2.1s" repeatCount="indefinite"><mpath href="#p5"/></animateMotion>
+    </circle>
+    <circle r="3" fill="#c3b2ff">
+      <animateMotion dur="5.6s" begin="-1.2s" repeatCount="indefinite"><mpath href="#p6"/></animateMotion>
+    </circle>
+    <circle r="3" fill="#63e6a9">
+      <animateMotion dur="4.2s" begin="-3s" repeatCount="indefinite"><mpath href="#p7"/></animateMotion>
+    </circle>
+    <circle r="2.5" fill="#35d6e8">
+      <animateMotion dur="4.8s" begin="-1s" repeatCount="indefinite"><mpath href="#p8"/></animateMotion>
+    </circle>
+  </g>
+
+  <!-- legend -->
+  <g font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" fill="#547d90">
+    <circle cx="864" cy="40" r="3" fill="#35d6e8"/><text x="874" y="44">surface → core</text>
+    <circle cx="990" cy="40" r="3" fill="#9b7bff"/><text x="1000" y="44">learning → disk</text>
+    <circle cx="1112" cy="40" r="3" fill="#63e6a9"/><text x="1122" y="44">persist</text>
+  </g>
+</svg>
