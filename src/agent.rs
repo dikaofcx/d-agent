@@ -586,6 +586,31 @@ impl Agent {
             }
         }
 
+        let duration_ms = started.elapsed().as_millis() as u64;
+        if self.cfg.hooks.enabled && !self.cfg.hooks.turn_end.is_empty() {
+            let payload = serde_json::json!({
+                "event": "turn_end",
+                "session_id": self.session.id,
+                "provider": last_provider,
+                "model": last_model,
+                "turns": turns,
+                "tool_calls": tool_calls_total,
+                "input_tokens": usage.prompt_tokens,
+                "output_tokens": usage.completion_tokens,
+                "duration_ms": duration_ms,
+                "timestamp": crate::util::now_rfc3339(),
+            });
+            let outcomes = crate::hooks::fire(
+                &self.cfg.hooks.turn_end,
+                "turn_end",
+                &payload,
+                std::time::Duration::from_secs(self.cfg.hooks.timeout_secs),
+            )
+            .await;
+            if let Err(err) = crate::hooks::summarize("turn_end", &outcomes) {
+                callbacks.on_learning(&format!("hook: {err:#}"));
+            }
+        }
         Ok(TurnResult {
             text: final_text,
             session_id: self.session.id.clone(),
@@ -594,7 +619,7 @@ impl Agent {
             usage,
             provider: last_provider,
             model: last_model,
-            duration_ms: started.elapsed().as_millis() as u64,
+            duration_ms,
             learning,
         })
     }

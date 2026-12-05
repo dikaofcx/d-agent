@@ -1,7 +1,10 @@
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use d_agent::agent::{Agent, AgentOptions, ConsoleCallbacks, NoopCallbacks};
+use d_agent::commands;
 use d_agent::config::{AuthStyle, Config};
+use d_agent::export;
+use d_agent::hooks as hook_api;
 use d_agent::memory::{MemoryStore, MemoryTarget};
 use d_agent::message::{ChatRequest, Message, Role};
 use d_agent::paths::Paths;
@@ -205,6 +208,16 @@ enum SessionCmd {
         query: String,
         #[arg(long, default_value_t = 10)]
         limit: usize,
+    },
+    /// Export a session to Markdown or JSON.
+    Export {
+        id: String,
+        /// Output format: md or json.
+        #[arg(long, default_value = "md")]
+        format: String,
+        /// Write to a file instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Delete a session and its messages.
     Delete {
@@ -557,12 +570,21 @@ async fn one_shot(
     choice: SessionChoice,
 ) -> Result<()> {
     let mut agent = create_agent(cfg, paths, cli, false, choice)?;
+    fire_session_event(
+        cfg,
+        "session_start",
+        agent.session_id(),
+        &agent.provider(),
+        &agent.model(),
+    )
+    .await;
     let callbacks = if cli.quiet {
         ConsoleCallbacks::quiet()
     } else {
         ConsoleCallbacks::new(cfg)
     };
-    let result = agent.run_turn(prompt, &callbacks).await?;
+    let prompt = commands::resolve_prompt(paths, prompt)?;
+    let result = agent.run_turn(&prompt, &callbacks).await?;
     if result.text.trim().is_empty() {
         bail!(
             "the model produced no final answer ({} turns, {} tool calls)",
@@ -570,12 +592,61 @@ async fn one_shot(
             result.tool_calls
         );
     }
+    fire_session_event(
+        cfg,
+        "session_end",
+        agent.session_id(),
+        &agent.provider(),
+        &agent.model(),
+    )
+    .await;
     Ok(())
+}
+
+/// Fire a session-level hook event. Failures are reported on stderr and never
+/// abort the run.
+async fn fire_session_event(
+    cfg: &Config,
+    event: &str,
+    session_id: &str,
+    provider: &str,
+    model: &str,
+) {
+    if !cfg.hooks.enabled {
+        return;
+    }
+    let commands: &[String] = match event {
+        "session_start" => &cfg.hooks.session_start,
+        "session_end" => &cfg.hooks.session_end,
+        _ => &[],
+    };
+    if commands.is_empty() {
+        return;
+    }
+    let payload = hook_api::payload(event, session_id, provider, model);
+    let outcomes = hook_api::fire(
+        commands,
+        event,
+        &payload,
+        std::time::Duration::from_secs(cfg.hooks.timeout_secs),
+    )
+    .await;
+    if let Err(err) = hook_api::summarize(event, &outcomes) {
+        eprintln!("warning: {err:#}");
+    }
 }
 
 async fn interactive(mut cfg: Config, paths: Paths, cli: Cli) -> Result<()> {
     let mut agent = create_agent(&cfg, &paths, &cli, true, SessionChoice::New)?;
     print_banner(&cfg, &agent, &paths);
+    fire_session_event(
+        &cfg,
+        "session_start",
+        agent.session_id(),
+        &agent.provider(),
+        &agent.model(),
+    )
+    .await;
     let mut editor = DefaultEditor::new().context("starting line editor")?;
     let _ = editor.set_max_history_size(cfg.ui.history_size.max(10));
     let history = paths.history_file();
@@ -615,6 +686,14 @@ async fn interactive(mut cfg: Config, paths: Paths, cli: Cli) -> Result<()> {
         }
     }
     let _ = editor.save_history(&history);
+    fire_session_event(
+        &cfg,
+        "session_end",
+        agent.session_id(),
+        &agent.provider(),
+        &agent.model(),
+    )
+    .await;
     println!("Goodbye.");
     Ok(())
 }
@@ -637,7 +716,21 @@ async fn handle_slash(
     let rest = parts.collect::<Vec<_>>().join(" ");
     match command.as_str() {
         "exit" | "quit" | "q" => return Ok(SlashAction::Quit),
-        "help" | "h" | "?" => print_help(cfg),
+        "help" | "h" | "?" => {
+            print_help(cfg);
+            let custom = commands::discover(paths);
+            if !custom.is_empty() {
+                println!();
+                println!(
+                    "{}",
+                    bold(cfg.ui.color && console::colors_enabled(), "Custom commands")
+                );
+                for cmd in &custom {
+                    let description = cmd.description.as_deref().unwrap_or("prompt template");
+                    println!("  /{:<16} {}", cmd.name, description);
+                }
+            }
+        }
         "new" => {
             *agent = create_agent(cfg, paths, cli, true, SessionChoice::New)?;
             print_banner(cfg, agent, paths);
@@ -719,10 +812,22 @@ async fn handle_slash(
         "clear" => {
             let _ = console::Term::stdout().clear_screen();
         }
-        other => match agent.inject_skill(other) {
-            Ok(name) => println!("Loaded skill '{name}' into this session's context."),
-            Err(_) => println!("Unknown command '/{other}'. Type /help."),
-        },
+        other => {
+            if let Some(cmd) = commands::find(paths, other) {
+                let expanded = cmd.expand(&rest);
+                let description = cmd.description.as_deref().unwrap_or("custom command");
+                println!("Running custom command /{} ({description})", cmd.name);
+                let callbacks = ConsoleCallbacks::new(cfg);
+                if let Err(err) = agent.run_turn(&expanded, &callbacks).await {
+                    eprintln!("error: {err:#}");
+                }
+            } else {
+                match agent.inject_skill(other) {
+                    Ok(name) => println!("Loaded skill '{name}' into this session's context."),
+                    Err(_) => println!("Unknown command '/{other}'. Type /help."),
+                }
+            }
+        }
     }
     Ok(SlashAction::Continue)
 }
@@ -900,6 +1005,38 @@ fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
                         );
                     }
                 }
+            }
+            Ok(())
+        }
+        SessionCmd::Export { id, format, out } => {
+            let session = store
+                .get_session(&id)?
+                .ok_or_else(|| anyhow!("session '{id}' not found"))?;
+            let messages = store.session_messages_all(&id)?;
+            let normalized = match format.as_str() {
+                "json" => "json",
+                "md" | "markdown" => "markdown",
+                other => bail!("unknown format '{other}' — use md or json"),
+            };
+            let content = match normalized {
+                "json" => export::to_json(&session, &messages)?,
+                _ => export::to_markdown(&session, &messages),
+            };
+            match out {
+                Some(path) => {
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent)
+                            .with_context(|| format!("creating {}", parent.display()))?;
+                    }
+                    std::fs::write(&path, content)
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    println!(
+                        "Exported {} messages from {id} to {}",
+                        messages.len(),
+                        path.display()
+                    );
+                }
+                None => print!("{content}"),
             }
             Ok(())
         }

@@ -132,6 +132,22 @@ fn empty_history_commands_succeed() {
 }
 
 #[test]
+fn sessions_export_rejects_unknown_session() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args(["sessions", "export", "ses_missing"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not found"));
+    cli(&home)
+        .args(["sessions", "export", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--format"))
+        .stdout(predicate::str::contains("--out"));
+}
+
+#[test]
 fn json_config_is_canonical() {
     let home = TempDir::new().unwrap();
     let output = cli(&home)

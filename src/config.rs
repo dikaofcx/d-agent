@@ -367,6 +367,45 @@ impl Default for SecurityConfig {
     }
 }
 
+/// Lifecycle hook commands. Each entry is a shell command; the event payload
+/// is written to stdin as JSON. Hooks are observational and never abort a turn.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HooksConfig {
+    pub enabled: bool,
+    /// Fired once when a new or resumed session is created.
+    pub session_start: Vec<String>,
+    /// Fired after every completed turn.
+    pub turn_end: Vec<String>,
+    /// Fired when a surface exits with a session.
+    pub session_end: Vec<String>,
+    pub timeout_secs: u64,
+}
+
+impl Default for HooksConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            session_start: Vec::new(),
+            turn_end: Vec::new(),
+            session_end: Vec::new(),
+            timeout_secs: 10,
+        }
+    }
+}
+
+impl HooksConfig {
+    pub fn valid(&self) -> bool {
+        (1..=120).contains(&self.timeout_secs)
+            && self
+                .session_start
+                .iter()
+                .chain(&self.turn_end)
+                .chain(&self.session_end)
+                .all(|command| command.len() <= 4_096)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
@@ -398,6 +437,7 @@ pub struct Config {
     pub skills: SkillsConfig,
     pub learning: LearningConfig,
     pub security: SecurityConfig,
+    pub hooks: HooksConfig,
     pub ui: UiConfig,
 }
 
@@ -495,6 +535,7 @@ impl Config {
             skills: SkillsConfig::default(),
             learning: LearningConfig::default(),
             security: SecurityConfig::default(),
+            hooks: HooksConfig::default(),
             ui: UiConfig::default(),
         }
     }
@@ -635,6 +676,9 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if !self.hooks.valid() {
+            bail!("hooks.timeout_secs must be 1-120 and each hook command at most 4096 chars");
+        }
         if self.agent.provider.trim().is_empty() {
             bail!("agent.provider must not be empty");
         }
@@ -880,6 +924,21 @@ mod tests {
         cfg.validate().unwrap();
         cfg.learning.review_provider = Some("missing".into());
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn hooks_validation_enforces_timeout_and_command_length() {
+        let mut cfg = Config::defaults();
+        cfg.validate().unwrap();
+        cfg.hooks.timeout_secs = 0;
+        assert!(cfg.validate().is_err());
+        cfg.hooks.timeout_secs = 10;
+        cfg.hooks.turn_end = vec!["x".repeat(4_097)];
+        assert!(cfg.validate().is_err());
+        cfg.hooks.turn_end = vec!["echo ok".into()];
+        cfg.validate().unwrap();
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains("\"timeout_secs\":10"));
     }
 
     #[test]

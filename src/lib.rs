@@ -6,8 +6,11 @@
 //! back into memory and skills.
 
 pub mod agent;
+pub mod commands;
 pub mod config;
+pub mod export;
 pub mod gateway;
+pub mod hooks;
 pub mod learning;
 pub mod memory;
 pub mod message;

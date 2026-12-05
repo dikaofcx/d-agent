@@ -10,6 +10,7 @@
 
 use crate::agent::{Agent, AgentOptions, NoopCallbacks};
 use crate::config::Config;
+use crate::hooks as hook_api;
 use crate::paths::Paths;
 use crate::session::SessionStore;
 use crate::util::new_id;
@@ -345,6 +346,22 @@ async fn agent_for(
         None => Agent::new((*state.cfg).clone(), state.paths.clone(), options)?,
     };
     let id = agent.session_id().to_string();
+    let provider = agent.provider();
+    let model = agent.model();
+    let cfg = state.cfg.clone();
+    let hook_id = id.clone();
+    tokio::spawn(async move {
+        if cfg.hooks.enabled {
+            let payload = hook_api::payload("session_start", &hook_id, &provider, &model);
+            hook_api::fire(
+                &cfg.hooks.session_start,
+                "session_start",
+                &payload,
+                std::time::Duration::from_secs(cfg.hooks.timeout_secs),
+            )
+            .await;
+        }
+    });
     let handle = Arc::new(AsyncMutex::new(agent));
     if agents.len() >= MAX_CACHED_AGENTS {
         if let Some(oldest) = agents

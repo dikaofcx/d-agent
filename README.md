@@ -266,12 +266,65 @@ completion and mouse scrolling.
 
 Slash commands: `/help`, `/new`, `/session <id>`, `/model [provider/model]`, `/memory`,
 `/skills`, `/skill <name>`, `/learn <topic>`, `/refine`, `/compact`, `/journey`, `/insights`,
-`/tools`, `/status`, `/exit`.
+`/tools`, `/commands`, `/status`, `/exit`.
 
 Approval-required commands are **denied** in the TUI by default. Use the CLI when you need an
 interactive approval, or start with `--yolo` in a trusted workspace. The TUI refuses to start
 when stdin/stdout are not a terminal, so piped automation should use `d-agent run` or the
 gateway. Details: [docs/TUI.md](docs/TUI.md).
+
+## Extending the harness
+
+### Lifecycle hooks
+
+Shell commands can run at `session_start`, `turn_end` and `session_end`. Each hook receives a
+JSON payload on stdin (`event`, `session_id`, `provider`, `model`, `timestamp`) and runs with the
+configured timeout. Hooks are fire-and-observe: a failing or slow hook is reported on stderr but
+never aborts the turn.
+
+```bash
+d-agent config set hooks.turn_end '["~/.d-agent/hooks/notify.sh"]'
+d-agent config set hooks.timeout_secs 10
+```
+
+```json
+"hooks": {
+  "enabled": true,
+  "session_start": [],
+  "turn_end": ["~/.d-agent/hooks/notify.sh"],
+  "session_end": [],
+  "timeout_secs": 10
+}
+```
+
+### Custom slash commands
+
+Markdown templates in `~/.d-agent/commands/*.md` and `<project>/.d-agent/commands/*.md` become
+slash commands. A project command overrides a user command with the same name. Optional
+frontmatter supplies the description; `{{args}}` is replaced with the text after the command.
+
+```markdown
+---
+description: review the current diff
+---
+Review this diff for correctness and regressions. Focus on: {{args}}
+```
+
+```bash
+d-agent run "/review the auth module"   # expands the template before sending
+```
+
+Inside the TUI, `/commands` lists every discovered command and `/<name>` runs it.
+
+### Session export
+
+```bash
+d-agent sessions export <session-id> --format md
+d-agent sessions export <session-id> --format json --out session.json
+```
+
+The Markdown export preserves messages, tool calls, reasoning and token usage; the JSON export is
+the versioned `d-agent.session.v1` document consumed by scripts.
 
 ## HTTP gateway
 
@@ -508,6 +561,7 @@ Commands:
 ```bash
 d-agent sessions search "migration"
 d-agent sessions show <session-id>
+d-agent sessions export <session-id> --format md
 d-agent memory add "This repo uses pnpm, not npm"
 d-agent memory add --user "User prefers terse answers"
 d-agent skills view systematic-debugging
@@ -551,13 +605,14 @@ d-agent doctor --network   # also sends one tiny paid completion
 
 Honest status — nothing on this list is claimed as shipped:
 
+Lifecycle hooks, custom slash commands and session export are shipped — see
+[Extending the harness](#extending-the-harness).
+
 | Item | Status |
 | --- | --- |
-| Lifecycle hooks (`session_start`, `pre_tool`, `post_tool`, `session_end`) | planned |
-| Custom slash commands from `~/.d-agent/commands/*.md` | planned |
 | Scheduled prompts (`d-agent cron`) | planned |
 | MCP client (stdio servers as tools) | planned |
-| Session export (`md` / `json`) and usage dashboard | planned |
+| Usage dashboard | planned |
 | Token-level gateway streaming | planned |
 | Browser automation, voice, multi-machine sync | out of scope for now |
 

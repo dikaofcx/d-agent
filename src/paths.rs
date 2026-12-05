@@ -128,6 +128,11 @@ impl Paths {
         self.skills_dir().join(".archive")
     }
 
+    /// User-defined slash commands (`<name>.md` prompt templates).
+    pub fn commands_dir(&self) -> PathBuf {
+        self.root.join("commands")
+    }
+
     /// Renders the profile root with `~` for human-facing output.
     pub fn display_root(&self) -> String {
         let home = crate::util::home_dir();

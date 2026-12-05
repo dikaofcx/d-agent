@@ -6,7 +6,9 @@
 //! TUI; use the CLI (or `--yolo`) when a dangerous command must be approved.
 
 use crate::agent::{Agent, AgentCallbacks, AgentOptions, TurnResult};
+use crate::commands;
 use crate::config::{ApprovalMode, Config};
+use crate::hooks as hook_api;
 use crate::memory::MemoryStore;
 use crate::paths::Paths;
 use crate::session::SessionStore;
@@ -294,6 +296,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/compact", "compress older context"),
     ("/journey", "show recent learning events"),
     ("/insights", "show usage and learning stats"),
+    ("/commands", "list custom slash commands"),
     ("/tools", "list available tools"),
     ("/status", "show session status"),
     ("/exit", "quit"),
@@ -352,11 +355,59 @@ impl App {
     }
 
     fn set_agent(&mut self, agent: Agent) {
-        self.session_id = agent.session_id().to_string();
-        self.model = agent.model();
-        self.provider = agent.provider();
+        let old = (
+            self.session_id.clone(),
+            self.provider.clone(),
+            self.model.clone(),
+        );
+        let new = (
+            agent.session_id().to_string(),
+            agent.provider(),
+            agent.model(),
+        );
+        self.session_id = new.0.clone();
+        self.model = new.2.clone();
+        self.provider = new.1.clone();
         self.cwd = agent.cwd().to_path_buf();
         self.agent = Arc::new(AsyncMutex::new(agent));
+        let cfg = self.cfg.clone();
+        tokio::spawn(async move {
+            fire_session_hooks(&cfg, "session_end", &old.0, &old.1, &old.2).await;
+            fire_session_hooks(&cfg, "session_start", &new.0, &new.1, &new.2).await;
+        });
+    }
+}
+
+/// Fire session-level hooks. Failures surface as transcript notices and never
+/// block the interface.
+async fn fire_session_hooks(
+    cfg: &Config,
+    event: &str,
+    session_id: &str,
+    provider: &str,
+    model: &str,
+) {
+    if !cfg.hooks.enabled {
+        return;
+    }
+    let commands: &[String] = match event {
+        "session_start" => &cfg.hooks.session_start,
+        "session_end" => &cfg.hooks.session_end,
+        _ => &[],
+    };
+    if commands.is_empty() {
+        return;
+    }
+    let payload = hook_api::payload(event, session_id, provider, model);
+    let outcomes = hook_api::fire(
+        commands,
+        event,
+        &payload,
+        std::time::Duration::from_secs(cfg.hooks.timeout_secs),
+    )
+    .await;
+    if let Err(err) = hook_api::summarize(event, &outcomes) {
+        eprintln!("warning: {err:#}");
     }
 }
 
@@ -409,6 +460,19 @@ pub async fn run(cfg: Config, paths: Paths, options: TuiOptions) -> Result<()> {
         EntryKind::Info,
         "D Agent TUI. Type a message, / for commands, Ctrl+C to quit. Dangerous commands are denied here; use the CLI with approval or --yolo.",
     );
+    let session = (
+        app.session_id.clone(),
+        app.provider.clone(),
+        app.model.clone(),
+    );
+    fire_session_hooks(
+        &app.cfg,
+        "session_start",
+        &session.0,
+        &session.1,
+        &session.2,
+    )
+    .await;
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut terminal = TerminalSession::enter()?;
@@ -434,6 +498,7 @@ pub async fn run(cfg: Config, paths: Paths, options: TuiOptions) -> Result<()> {
     }
 
     drop(terminal);
+    fire_session_hooks(&app.cfg, "session_end", &session.0, &session.1, &session.2).await;
     Ok(())
 }
 
@@ -904,6 +969,28 @@ impl App {
                 ),
                 Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
             },
+            "commands" => {
+                let custom = commands::discover(&self.paths);
+                if custom.is_empty() {
+                    self.push(
+                        EntryKind::Info,
+                        "No custom commands. Add markdown templates to ~/.d-agent/commands/<name>.md.",
+                    );
+                } else {
+                    let text = custom
+                        .iter()
+                        .map(|cmd| {
+                            format!(
+                                "/{} — {}",
+                                cmd.name,
+                                cmd.description.as_deref().unwrap_or("prompt template")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    self.push(EntryKind::Info, text);
+                }
+            }
             "tools" => {
                 let agent = self.agent.lock().await;
                 let names = agent
@@ -935,10 +1022,23 @@ impl App {
                     }
                     Err(_) => {
                         drop(agent);
-                        self.push(
-                            EntryKind::Info,
-                            format!("Unknown command '/{other}'. Type /help."),
-                        );
+                        if let Some(cmd) = commands::find(&self.paths, other) {
+                            let expanded = cmd.expand(args);
+                            self.push(
+                                EntryKind::Info,
+                                format!(
+                                    "Running custom command /{} ({})",
+                                    cmd.name,
+                                    cmd.description.as_deref().unwrap_or("custom command")
+                                ),
+                            );
+                            self.start_turn(expanded, tx);
+                        } else {
+                            self.push(
+                                EntryKind::Info,
+                                format!("Unknown command '/{other}'. Type /help."),
+                            );
+                        }
                     }
                 }
             }

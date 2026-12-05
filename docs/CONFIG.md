@@ -48,6 +48,7 @@ For the active provider, values are resolved in this order:
   "memory": {},
   "skills": {},
   "learning": {},
+  "hooks": {},
   "security": {},
   "ui": {}
 }
@@ -152,6 +153,37 @@ fresh `skill_view` in the same tool context.
 The reviewer sees only `memory`, `skills_list`, `skill_view`, `skill_manage`, `read_file` and
 `search_files`. It is synchronous with the parent turn by design: D Agent does not race a background
 writer against the next user message.
+
+### `hooks`
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `enabled` | `true` | master switch; disabled hooks are skipped |
+| `session_start` | `[]` | run when a new or resumed session is created |
+| `turn_end` | `[]` | run after every completed turn |
+| `session_end` | `[]` | run when a CLI, TUI or gateway session exits |
+| `timeout_secs` | `10` | per-hook timeout, 1-120 seconds |
+
+Each entry is a shell command executed with `sh -c` (or `cmd /C` on Windows). The event payload is
+written to stdin as JSON:
+
+```json
+{
+  "event": "turn_end",
+  "session_id": "ses_…",
+  "provider": "openai",
+  "model": "gpt-5",
+  "timestamp": "2026-12-05T15:24:44Z"
+}
+```
+
+Hooks are fire-and-observe. Non-zero exits and timeouts are reported on stderr and never abort the
+turn or the session. Commands are limited to 4,096 characters.
+
+```bash
+d-agent config set hooks.turn_end '["~/.d-agent/hooks/notify.sh"]'
+d-agent config set hooks.timeout_secs 10
+```
 
 ### `security`
 

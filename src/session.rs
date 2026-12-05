@@ -482,6 +482,12 @@ impl SessionStore {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Every message in order, oldest first. Uses SQLite's "negative LIMIT
+    /// means unlimited" behavior, so very long sessions export completely.
+    pub fn session_messages_all(&self, session_id: &str) -> Result<Vec<Message>> {
+        self.session_messages(session_id, usize::MAX)
+    }
+
     pub fn session_tail_messages(&self, session_id: &str, limit: usize) -> Result<Vec<Message>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(

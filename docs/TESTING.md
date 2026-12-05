@@ -49,6 +49,10 @@ cargo test --test cli    # compiled-binary behavior
 | Session persistence/search/resume | session unit tests, CLI tests |
 | FTS5 detection and LIKE fallback | session unit tests |
 | Context compression | agent unit tests |
+| Lifecycle hooks and timeout handling | `hooks` unit tests |
+| Hook config validation | config unit tests |
+| Custom slash command discovery/expansion | `commands` unit tests |
+| Session export Markdown/JSON | `export` unit tests, `sessions_export_rejects_unknown_session` |
 | CLI help/version/doctor | `tests/cli.rs` |
 | CLI memory and skill workflows | `tests/cli.rs` |
 | TUI non-TTY guard | `tui_requires_an_interactive_terminal` |
