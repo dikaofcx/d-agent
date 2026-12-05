@@ -1,0 +1,225 @@
+# Configuration
+
+D Agent uses a single JSON file:
+
+```text
+~/.d-agent/dagent.json
+```
+
+`D_AGENT_HOME` changes the home directory; `--profile name` (or `D_AGENT_PROFILE`) switches to
+`$D_AGENT_HOME/profiles/name/`. `d-agent config path` prints the active path.
+
+A legacy `config.toml` is still read when no `dagent.json` exists. It is converted to JSON on load
+and the TOML file is left in place; JSON becomes canonical. If both exist, JSON wins. Delete the
+old file after verifying the migration.
+
+`d-agent config show` prints the effective configuration recursively and redacts runtime keys and
+secret-like header values. `d-agent config get <dotted.key>` reads one value. `d-agent config set
+<dotted.key> <json>` accepts JSON scalars, arrays and objects:
+
+```bash
+d-agent config set learning.nudge_interval 4
+d-agent config set security.approval_mode '"never"'
+d-agent config set agent.toolsets '["files","terminal","web"]'
+d-agent config set providers.work.headers '{"X-Org":"research"}'
+```
+
+The value is validated after deserialization; invalid types or unknown providers are rejected and
+the file is not changed.
+
+## Precedence
+
+For the active provider, values are resolved in this order:
+
+1. CLI one-off flags (`--endpoint`, `--provider-kind`, `--auth-style`, `--key-env`,
+   `--window`, `--extra-header`, `--api-key`)
+2. Environment overrides (`D_AGENT_*`)
+3. `dagent.json`
+4. built-in defaults
+
+`--api-key` / `D_AGENT_API_KEY` are runtime-only and never serialized.
+
+## Top-level schema
+
+```json
+{
+  "agent": {},
+  "providers": {},
+  "memory": {},
+  "skills": {},
+  "learning": {},
+  "security": {},
+  "ui": {}
+}
+```
+
+Unknown fields are ignored by serde defaults; missing fields use the defaults below.
+
+### `agent`
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `name` | `"D Agent"` | display name |
+| `provider` | `"openai"` | must exist in `providers` |
+| `model` | `"gpt-4o-mini"` | model id sent to the provider |
+| `fallbacks` | `[]` | `[{ "provider": "...", "model": "..." }]` |
+| `max_turns` | `120` | model turns per user turn |
+| `max_tokens` | `4096` | completion budget |
+| `temperature` | `0.3` | omitted when `null` |
+| `context_window` | `128000` | ceiling for the provider window |
+| `compress_at` | `0.75` | compression threshold fraction |
+| `protect_last_n` | `12` | recent messages kept verbatim |
+| `platform` | `"cli"` | stored with sessions |
+| `system_message` | `null` | optional operator instructions in the stable tier |
+| `toolsets` | `[]` | empty = all; otherwise only these |
+| `disabled_tools` | `[]` | individual tool names to remove |
+
+The effective context window is:
+
+```text
+min(provider.context_window, max(agent.context_window, 8000))
+```
+
+Fallback providers are tried after retryable primary failures. A fallback that cannot be built is
+skipped; configuration validation rejects unknown fallback names.
+
+### `providers`
+
+See [PROVIDERS.md](PROVIDERS.md) for the full schema. Minimal example:
+
+```json
+{
+  "providers": {
+    "work": {
+      "kind": "openai",
+      "base_url": "https://llm.example.com/v1",
+      "model": "qwen3-coder",
+      "auth": "auto",
+      "api_key_env": "WORK_API_KEY",
+      "context_window": 128000,
+      "headers": {}
+    }
+  }
+}
+```
+
+### `memory`
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `memory_enabled` | `true` | expose/load `MEMORY.md` |
+| `user_profile_enabled` | `true` | expose/load `USER.md` |
+| `memory_char_limit` | `2200` | hard budget |
+| `user_char_limit` | `1375` | hard budget |
+| `write_approval` | `false` | require approval for memory writes |
+
+Budgets are enforced on the final joined entry set. A failed batch leaves memory and disk unchanged.
+
+### `skills`
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `enabled` | `true` | enable skills |
+| `write_approval` | `false` | require approval for skill writes |
+| `create_dir` | `null` | default creation root; otherwise the primary skills dir |
+| `external_dirs` | `[]` | additional read roots |
+| `project_discovery` | `true` | discover project-level skills |
+| `index_desc_limit` | `60` | description characters in the index |
+| `auto_seed` | `true` | seed bundled skills on first use |
+| `guard_agent_created` | `true` | protect agent-created skill metadata |
+
+Existing skill files are patched in place. `read-before-write` is enforced: a patch requires a
+fresh `skill_view` in the same tool context.
+
+### `learning`
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `enabled` | `true` | master switch |
+| `nudge_interval` | `6` | user turns between interval reviews |
+| `min_tool_calls` | `3` | “complex turn” threshold |
+| `min_turns_between_reviews` | `2` | cooldown |
+| `max_reviews_per_session` | `8` | hard cap |
+| `review_on_correction` | `true` | trigger on correction language |
+| `review_on_complex` | `true` | trigger on tool-heavy turns |
+| `review_on_skill_use` | `true` | trigger when a skill is loaded |
+| `review_provider` | `null` | optional alternate reviewer provider |
+| `review_model` | `null` | required with `review_provider` |
+| `max_review_turns` | `10` | reviewer model turns |
+| `transcript_chars` | `50000` | transcript cap |
+| `verbose` | `false` | verbose review notices |
+
+The reviewer sees only `memory`, `skills_list`, `skill_view`, `skill_manage`, `read_file` and
+`search_files`. It is synchronous with the parent turn by design: D Agent does not race a background
+writer against the next user message.
+
+### `security`
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `approval_mode` | `"dangerous"` | `never`, `dangerous`, `all` |
+| `terminal_timeout_secs` | `120` | shell command timeout |
+| `max_tool_output_chars` | `30000` | truncation for tool output |
+| `web_timeout_secs` | `30` | web fetch/search timeout |
+| `redact_secrets_in_logs` | `true` | redact secret-like values |
+
+### `ui`
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `color` | `true` | ANSI color in CLI |
+| `show_reasoning` | `false` | render provider reasoning |
+| `show_tool_args` | `true` | show tool arguments |
+| `show_learning` | `true` | show learning notices |
+| `history_size` | `500` | interactive history entries |
+
+## Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `D_AGENT_HOME` | home directory |
+| `D_AGENT_PROFILE` | profile name |
+| `D_AGENT_PROVIDER` | active provider |
+| `D_AGENT_MODEL` | active model |
+| `D_AGENT_PROVIDER_KIND` / `D_AGENT_API_KIND` | active provider kind |
+| `D_AGENT_BASE_URL` | active provider base URL |
+| `D_AGENT_AUTH` | active provider auth style |
+| `D_AGENT_API_KEY` | runtime key, never returned by `config show` |
+| `D_AGENT_API_KEY_ENV` | active provider key env name |
+| `D_AGENT_CONTEXT_WINDOW` | active provider window |
+| `D_AGENT_MAX_TURNS` | `agent.max_turns` |
+| `D_AGENT_LEARNING` | `1/true/yes/on` enables learning; anything else disables |
+| `D_AGENT_APPROVAL` | `never`, `all`, otherwise `dangerous` |
+| `NO_COLOR` | disable ANSI color |
+| `D_AGENT_GATEWAY_TOKEN` | default gateway bearer token |
+
+A `.env` file in the D Agent home is loaded at startup. Existing environment variables are never
+overwritten by `.env` values. The `.env` file is gitignored by the repository.
+
+## Secrets
+
+- The canonical file may contain a literal `providers.<name>.api_key` if you choose to put one
+  there. It is written to disk in plain text, like any local config. Prefer `api_key_env`.
+- `--api-key` and `D_AGENT_API_KEY` live in memory only and are skipped during serialization.
+- `config show` clears runtime keys and redacts secret-like header values.
+- Do not commit `dagent.json` if it contains literal keys. The project `.gitignore` excludes `.env`,
+  not the config file, because most configs contain no secrets.
+
+## Profiles
+
+```bash
+d-agent --profile work doctor
+d-agent --profile work tui
+D_AGENT_PROFILE=work d-agent run "release this"
+```
+
+Profiles isolate config, database, memory, skills, history and logs. They are independent agents
+sharing only the installed binary.
+
+## Migration checklist
+
+1. Run any command once with the new binary; watch for the JSON file to appear.
+2. `d-agent config show` and compare provider/model/learning settings.
+3. `d-agent doctor`.
+4. Keep the old `config.toml` until you have verified a session; then delete it.
+5. Move any literal API keys to environment variables or `.env`.

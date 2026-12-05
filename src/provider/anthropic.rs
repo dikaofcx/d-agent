@@ -323,6 +323,31 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_accepts_root_v1_and_full_paths() {
+        let mut cfg = ProviderConfig {
+            base_url: "https://anthropic.example.com".into(),
+            ..Default::default()
+        };
+        let provider = AnthropicProvider::new("a", "m", &cfg, None).unwrap();
+        assert_eq!(
+            provider.endpoint(),
+            "https://anthropic.example.com/v1/messages"
+        );
+        cfg.base_url = "https://anthropic.example.com/v1".into();
+        let provider = AnthropicProvider::new("a", "m", &cfg, None).unwrap();
+        assert_eq!(
+            provider.endpoint(),
+            "https://anthropic.example.com/v1/messages"
+        );
+        cfg.base_url = "https://anthropic.example.com/v1/messages".into();
+        let provider = AnthropicProvider::new("a", "m", &cfg, None).unwrap();
+        assert_eq!(
+            provider.endpoint(),
+            "https://anthropic.example.com/v1/messages"
+        );
+    }
+
+    #[test]
     fn parses_text_tool_use() {
         let value = json!({
             "content": [
@@ -336,5 +361,78 @@ mod tests {
         assert_eq!(out.content, "I'll read it.");
         assert_eq!(out.tool_calls[0].name, "read_file");
         assert_eq!(out.usage.prompt_tokens, 20);
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+    use crate::config::{AuthStyle, ProviderKind};
+    use crate::message::ChatRequest;
+    use axum::{http::HeaderMap, routing::post, Json, Router};
+    use std::sync::{Arc, Mutex};
+
+    type Seen = Arc<Mutex<Option<(HeaderMap, Value)>>>;
+
+    #[tokio::test]
+    async fn sends_messages_request_with_auth_headers() {
+        let seen: Seen = Arc::new(Mutex::new(None));
+        let state = seen.clone();
+        let app = Router::new()
+            .route(
+                "/v1/messages",
+                post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                    let state = state.clone();
+                    async move {
+                        *state.lock().unwrap() = Some((headers, body));
+                        Json(json!({
+                            "content": [{"type": "text", "text": "pong"}],
+                            "stop_reason": "end_turn",
+                            "usage": {"input_tokens": 7, "output_tokens": 2}
+                        }))
+                    }
+                }),
+            )
+            .with_state(());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let cfg = ProviderConfig {
+            kind: ProviderKind::Anthropic,
+            base_url: format!("http://{addr}"),
+            model: Some("claude-test".into()),
+            auth: AuthStyle::XApiKey,
+            headers: [("X-Org".to_string(), "demo".to_string())]
+                .into_iter()
+                .collect(),
+            context_window: 200_000,
+            ..Default::default()
+        };
+        let provider =
+            AnthropicProvider::new("mock", "claude-test", &cfg, Some("secret".into())).unwrap();
+        let request = ChatRequest {
+            model: "ignored".into(),
+            system: "be terse".into(),
+            messages: vec![Message::user("ping")],
+            tools: vec![],
+            max_tokens: 64,
+            temperature: Some(0.0),
+        };
+        let response = provider.complete(&request).await.unwrap();
+        assert_eq!(response.content, "pong");
+        assert_eq!(response.usage.prompt_tokens, 7);
+
+        let (headers, body) = seen.lock().unwrap().take().unwrap();
+        assert_eq!(headers["x-api-key"], "secret");
+        assert_eq!(headers["x-org"], "demo");
+        assert_eq!(headers["anthropic-version"], "2023-06-01");
+        assert_eq!(body["model"], "claude-test");
+        assert_eq!(body["system"], "be terse");
+        assert_eq!(body["max_tokens"], 64);
+        assert_eq!(body["messages"][0]["content"], "ping");
+        task.abort();
     }
 }

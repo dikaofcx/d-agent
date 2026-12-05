@@ -130,3 +130,103 @@ fn empty_history_commands_succeed() {
         .success()
         .stdout(predicate::str::contains("learning reviews"));
 }
+
+#[test]
+fn json_config_is_canonical() {
+    let home = TempDir::new().unwrap();
+    let output = cli(&home)
+        .args(["config", "path"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let path = String::from_utf8(output.stdout).unwrap();
+    assert!(path.trim().ends_with("dagent.json"));
+    let text = std::fs::read_to_string(path.trim()).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["agent"]["name"], "D Agent");
+    assert!(value["providers"]["openai"]["base_url"].is_string());
+    assert!(!home.path().join("config.toml").exists());
+}
+
+#[test]
+fn provider_add_list_and_remove() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args([
+            "provider",
+            "add",
+            "acme",
+            "--kind",
+            "anthropic",
+            "--base-url",
+            "https://gateway.example.com",
+            "--model",
+            "claude-sonnet-4-5",
+            "--api-key-env",
+            "ACME_API_KEY",
+            "--header",
+            "X-Org: demo",
+            "--set-default",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Added provider 'acme'"))
+        .stdout(predicate::str::contains(
+            "Active model: acme/claude-sonnet-4-5",
+        ));
+    cli(&home)
+        .args(["config", "get", "providers.acme.kind"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("anthropic"));
+    cli(&home)
+        .args(["config", "get", "providers.acme.headers.X-Org"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("demo"));
+    cli(&home)
+        .args(["provider", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("acme"))
+        .stdout(predicate::str::contains("MISSING"));
+    cli(&home)
+        .args(["provider", "remove", "acme", "--yes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "cannot remove the active provider",
+        ));
+    cli(&home)
+        .args(["model", "openai/gpt-4o-mini"])
+        .assert()
+        .success();
+    cli(&home)
+        .args(["provider", "remove", "acme", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Removed provider 'acme'"));
+}
+
+#[test]
+fn tui_requires_an_interactive_terminal() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .arg("tui")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("requires an interactive terminal"));
+}
+
+#[test]
+fn gateway_help_documents_transport_options() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args(["gateway", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("token-env"))
+        .stdout(predicate::str::contains("cors"))
+        .stdout(predicate::str::contains("ephemeral port"));
+}

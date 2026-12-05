@@ -250,3 +250,68 @@ fn http_client(timeout_secs: u64) -> Result<reqwest::Client> {
 pub(crate) fn truncate_error_body(body: &str) -> String {
     crate::util::truncate_chars(body.trim(), 2_000)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_auth_follows_effective_style() {
+        let bearer = build_headers(
+            Some("secret"),
+            AuthStyle::Auto.effective(ProviderKind::Openai),
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(bearer["authorization"], "Bearer secret");
+        assert!(bearer.get("x-api-key").is_none());
+
+        let xkey = build_headers(
+            Some("secret"),
+            AuthStyle::Auto.effective(ProviderKind::Anthropic),
+            &[],
+            &[("anthropic-version", "2023-06-01")],
+        )
+        .unwrap();
+        assert_eq!(xkey["x-api-key"], "secret");
+        assert_eq!(xkey["anthropic-version"], "2023-06-01");
+        assert!(xkey.get("authorization").is_none());
+    }
+
+    #[test]
+    fn api_key_style_and_user_headers_win() {
+        let headers = vec![
+            ("api-key".to_string(), "user-key".to_string()),
+            ("X-Org".to_string(), "demo".to_string()),
+        ];
+        let map = build_headers(
+            Some("generated"),
+            AuthStyle::ApiKey,
+            &headers,
+            &[("X-Default", "yes")],
+        )
+        .unwrap();
+        assert_eq!(map["api-key"], "user-key");
+        assert_eq!(map["x-org"], "demo");
+        assert_eq!(map["x-default"], "yes");
+    }
+
+    #[test]
+    fn none_style_omits_generated_auth() {
+        let map = build_headers(Some("ignored"), AuthStyle::None, &[], &[]).unwrap();
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn invalid_header_is_reported() {
+        let err = build_headers(
+            None,
+            AuthStyle::None,
+            &[("bad header".to_string(), "x".to_string())],
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("invalid header name"));
+    }
+}

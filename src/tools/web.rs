@@ -17,7 +17,7 @@ fn client(timeout_secs: u64) -> Result<reqwest::Client> {
         .connect_timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::limited(10))
         .user_agent(format!(
-            "Mozilla/5.0 (compatible; d-agent/{}; +https://github.com/d-agent/d-agent)",
+            "Mozilla/5.0 (compatible; d-agent/{}; +https://github.com/dikaofcx/d-agent)",
             crate::VERSION
         ))
         .build()

@@ -9,20 +9,24 @@ runtime dependencies are:
 | --- | --- |
 | anyhow | MIT OR Apache-2.0 |
 | async-trait | MIT OR Apache-2.0 |
+| axum | MIT |
 | chrono | MIT OR Apache-2.0 |
 | clap | MIT OR Apache-2.0 |
 | console | MIT |
+| crossterm | MIT |
 | dirs | MIT OR Apache-2.0 |
 | futures | MIT OR Apache-2.0 |
 | globset / ignore | MIT OR Apache-2.0 |
 | libc (Unix) | MIT OR Apache-2.0 |
 | regex | MIT OR Apache-2.0 |
+| ratatui | MIT |
 | reqwest | MIT OR Apache-2.0 |
 | rusqlite (bundled SQLite) | MIT; SQLite is public domain |
 | rustyline | MIT |
 | serde / serde_json / serde_yaml | MIT OR Apache-2.0 |
 | thiserror | MIT OR Apache-2.0 |
 | tokio | MIT |
+| tower-http | MIT |
 | toml | MIT OR Apache-2.0 |
 | uuid | Apache-2.0 OR MIT |
 | walkdir | MIT OR Apache-2.0 |

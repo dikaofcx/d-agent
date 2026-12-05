@@ -359,6 +359,25 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_appends_chat_completions_once() {
+        let mut cfg = ProviderConfig {
+            base_url: "https://llm.example.com/v1".into(),
+            ..Default::default()
+        };
+        let provider = OpenAiProvider::new("o", "m", &cfg, None).unwrap();
+        assert_eq!(
+            provider.endpoint(),
+            "https://llm.example.com/v1/chat/completions"
+        );
+        cfg.base_url = "https://llm.example.com/v1/chat/completions".into();
+        let provider = OpenAiProvider::new("o", "m", &cfg, None).unwrap();
+        assert_eq!(
+            provider.endpoint(),
+            "https://llm.example.com/v1/chat/completions"
+        );
+    }
+
+    #[test]
     fn parses_content_parts() {
         let value = json!({
             "choices": [{"message": {"content": [{"type":"text","text":"a"},{"type":"text","text":"b"}]}}]

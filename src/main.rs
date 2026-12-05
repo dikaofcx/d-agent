@@ -39,25 +39,25 @@ struct Cli {
     #[arg(long, global = true, value_name = "NAME")]
     provider: Option<String>,
     /// Custom endpoint base URL (OpenAI- or Anthropic-compatible).
-    #[arg(long, global = true, value_name = "URL")]
+    #[arg(long = "endpoint", global = true, value_name = "URL")]
     base_url: Option<String>,
     /// Wire format for a custom endpoint: openai or anthropic.
-    #[arg(long = "api-kind", global = true, value_name = "KIND")]
+    #[arg(long = "provider-kind", global = true, value_name = "KIND")]
     api_kind: Option<String>,
     /// Auth header style: auto, bearer, x-api-key, api-key, none.
-    #[arg(long, global = true, value_name = "STYLE")]
+    #[arg(long = "auth-style", global = true, value_name = "STYLE")]
     auth: Option<String>,
     /// Runtime API key. Prefer D_AGENT_API_KEY or an env var; never saved.
     #[arg(long = "api-key", global = true, value_name = "KEY")]
     api_key: Option<String>,
     /// Environment variable holding the API key (stored in config).
-    #[arg(long = "api-key-env", global = true, value_name = "VAR")]
+    #[arg(long = "key-env", global = true, value_name = "VAR")]
     api_key_env: Option<String>,
     /// Context window for a custom endpoint.
-    #[arg(long = "context-window", global = true, value_name = "TOKENS")]
+    #[arg(long = "window", global = true, value_name = "TOKENS")]
     context_window: Option<usize>,
-    /// Extra header, repeatable: --header "X-Key: value".
-    #[arg(long = "header", global = true, value_name = "NAME: VALUE")]
+    /// Extra header, repeatable: --extra-header "X-Key: value".
+    #[arg(long = "extra-header", global = true, value_name = "NAME: VALUE")]
     headers: Vec<String>,
     /// Skip approval prompts for dangerous commands (this run only).
     #[arg(long, global = true)]
@@ -102,6 +102,33 @@ enum Commands {
     Provider {
         #[command(subcommand)]
         cmd: ProviderCmd,
+    },
+    /// Start the HTTP/SSE gateway (OpenAI-compatible API).
+    Gateway {
+        /// Bind address.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Bind port (0 picks an ephemeral port).
+        #[arg(long, default_value_t = 8642)]
+        port: u16,
+        /// Bearer token for /v1 routes. Prefer --token-env.
+        #[arg(long)]
+        token: Option<String>,
+        /// Environment variable containing the bearer token.
+        #[arg(long = "token-env", default_value = "D_AGENT_GATEWAY_TOKEN")]
+        token_env: String,
+        /// Allow cross-origin browser clients.
+        #[arg(long)]
+        cors: bool,
+    },
+    /// Launch the full-screen terminal interface.
+    Tui {
+        /// Resume a specific session id.
+        #[arg(long)]
+        resume: Option<String>,
+        /// Resume the most recent session.
+        #[arg(short = 'c', long = "continue")]
+        continue_session: bool,
     },
     /// Show or set the provider/model.
     Model {
@@ -323,14 +350,17 @@ async fn run() -> Result<()> {
         ensure_env_example(&paths)?;
     }
 
-    apply_cli_provider_overrides(&mut cfg, &cli)?;
+    let provider_cmd = matches!(&cli.command, Some(Commands::Provider { .. }));
+    if !provider_cmd {
+        apply_cli_provider_overrides(&mut cfg, &cli)?;
+    }
 
     if let Some(provider) = &cli.provider {
         if !cfg.providers.contains_key(provider) {
             bail!(
                 "unknown provider '{provider}'. Known providers: {}. Add one with \
                  `d-agent provider add {provider} --kind openai --base-url <URL> --model <MODEL>`, \
-                 or pass --base-url/--api-kind for a one-off run.",
+                 or pass --endpoint/--provider-kind for a one-off run.",
                 known_providers(&cfg)
             );
         }
@@ -345,7 +375,7 @@ async fn run() -> Result<()> {
         }
         cfg.agent.provider = provider.clone();
     }
-    if let Some(model) = &cli.model {
+    if let Some(model) = cli.model.as_ref().filter(|_| !provider_cmd) {
         if cli.provider.is_some() {
             cfg.agent.model = model.clone();
         } else {
@@ -391,6 +421,44 @@ async fn run() -> Result<()> {
         Some(Commands::Skills { cmd }) => cmd_skills(&cfg, &paths, cmd),
         Some(Commands::Config { cmd }) => cmd_config(&cfg, &paths, cmd),
         Some(Commands::Provider { cmd }) => cmd_provider(&cfg, &paths, cmd).await,
+        Some(Commands::Gateway {
+            host,
+            port,
+            token,
+            token_env,
+            cors,
+        }) => {
+            let token = token
+                .or_else(|| std::env::var(token_env).ok())
+                .filter(|t| !t.trim().is_empty());
+            d_agent::gateway::serve(
+                cfg,
+                paths,
+                d_agent::gateway::GatewayOptions {
+                    host,
+                    port,
+                    token,
+                    cors,
+                },
+            )
+            .await
+        }
+        Some(Commands::Tui {
+            resume,
+            continue_session,
+        }) => {
+            d_agent::tui::run(
+                cfg,
+                paths,
+                d_agent::tui::TuiOptions {
+                    resume,
+                    continue_latest: continue_session,
+                    yolo: cli.yolo,
+                    no_learning: cli.no_learning,
+                },
+            )
+            .await
+        }
         Some(Commands::Model { reference }) => {
             match reference {
                 None => println!("{}/{}", cfg.agent.provider, cfg.agent.model),
@@ -1253,7 +1321,7 @@ async fn doctor(cfg: &Config, paths: &Paths, network: bool) -> Result<()> {
                     system: "You are a health check. Reply with exactly: OK".into(),
                     messages: vec![Message::user("Reply with exactly: OK")],
                     tools: vec![],
-                    max_tokens: 8,
+                    max_tokens: 512,
                     temperature: None,
                 };
                 let started = std::time::Instant::now();
@@ -1390,8 +1458,8 @@ async fn cmd_provider(cfg: &Config, paths: &Paths, cmd: ProviderCmd) -> Result<(
     match cmd {
         ProviderCmd::List => {
             println!(
-                "{:<18} {:<10} {:<12} {:<8} {}",
-                "NAME", "KIND", "AUTH", "KEY", "MODEL / BASE URL"
+                "{:<18} {:<10} {:<12} {:<8} MODEL / BASE URL",
+                "NAME", "KIND", "AUTH", "KEY"
             );
             for (name, provider) in &cfg.providers {
                 let key = provider.resolved_api_key(name);
@@ -1519,7 +1587,7 @@ async fn cmd_provider(cfg: &Config, paths: &Paths, cmd: ProviderCmd) -> Result<(
                 system: "You are a health check. Reply with exactly: OK".into(),
                 messages: vec![Message::user("Reply with exactly: OK")],
                 tools: vec![],
-                max_tokens: 8,
+                max_tokens: 512,
                 temperature: None,
             };
             let started = std::time::Instant::now();

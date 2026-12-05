@@ -426,7 +426,7 @@ impl Config {
                 headers: BTreeMap::from([
                     (
                         "HTTP-Referer".to_string(),
-                        "https://github.com/d-agent/d-agent".to_string(),
+                        "https://github.com/dikaofcx/d-agent".to_string(),
                     ),
                     ("X-Title".to_string(), "D Agent".to_string()),
                 ]),
@@ -880,6 +880,43 @@ mod tests {
         cfg.validate().unwrap();
         cfg.learning.review_provider = Some("missing".into());
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn legacy_toml_migrates_to_json_and_json_wins() {
+        use crate::paths::Paths;
+        use tempfile::TempDir;
+
+        let home = TempDir::new().unwrap();
+        let paths =
+            Paths::discover(Some(home.path().to_path_buf()), Some("migrate".into())).unwrap();
+        let legacy = r#"
+[agent]
+provider = "deepseek"
+model = "deepseek-chat"
+max_turns = 11
+
+[providers.deepseek]
+kind = "openai"
+base_url = "https://api.deepseek.com/v1"
+model = "deepseek-chat"
+api_key_env = "DEEPSEEK_API_KEY"
+"#;
+        std::fs::write(paths.legacy_config_file(), legacy).unwrap();
+        let loaded = Config::load(&paths).unwrap();
+        assert_eq!(loaded.agent.provider, "deepseek");
+        assert_eq!(loaded.agent.max_turns, 11);
+        assert!(paths.config_file().exists());
+        assert!(paths.legacy_config_file().exists());
+        let raw = std::fs::read_to_string(paths.config_file()).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(json["agent"]["provider"], "deepseek");
+
+        let mut newer: Config = serde_json::from_str(&raw).unwrap();
+        newer.agent.max_turns = 77;
+        newer.save(&paths).unwrap();
+        let loaded = Config::load(&paths).unwrap();
+        assert_eq!(loaded.agent.max_turns, 77);
     }
 
     #[test]

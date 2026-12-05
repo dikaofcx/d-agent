@@ -7,6 +7,7 @@
 
 pub mod agent;
 pub mod config;
+pub mod gateway;
 pub mod learning;
 pub mod memory;
 pub mod message;
@@ -16,6 +17,7 @@ pub mod provider;
 pub mod session;
 pub mod skills;
 pub mod tools;
+pub mod tui;
 pub mod util;
 
 pub use agent::{Agent, AgentCallbacks, AgentOptions, ConsoleCallbacks, TurnResult};

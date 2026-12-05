@@ -1,14 +1,14 @@
 # Architecture
 
-D Agent is one Rust crate with a library (`d_agent`) and a CLI (`d-agent`). Everything that is not
-the terminal UI lives in the library so the agent loop is testable and embeddable.
+D Agent is one Rust crate with a library (`d_agent`) and a CLI (`d-agent`). The agent loop, storage,
+providers, TUI and gateway all live in the library so every surface is testable and embeddable.
 
 ## Modules
 
 | Module | Responsibility |
 | --- | --- |
 | `paths` | Per-profile home, config/memory/skills/db/history paths, `.env` loading |
-| `config` | Typed TOML config, defaults, validation, dotted get/set, env overrides |
+| `config` | Typed JSON config (`dagent.json`), legacy TOML migration, defaults, validation, dotted get/set, env overrides |
 | `message` | Provider-neutral messages, tool calls, requests/responses, API normalization, token estimates |
 | `provider` | `Provider` trait, retry/fallback chain, OpenAI and native Anthropic adapters |
 | `session` | SQLite schema, message persistence, FTS5 + fallback search, metrics, todos, learning events, skill stats |
@@ -19,7 +19,9 @@ the terminal UI lives in the library so the agent loop is testable and embeddabl
 | `tools::*` | Shell, files, search, web, memory, skills, sessions, todos, delegation |
 | `learning` | Trigger classification, review prompts, restricted tool loop, outcome journal |
 | `agent` | Session lifecycle, turn loop, compression, callbacks, subagents, manual review |
-| `main` | Clap CLI, REPL, slash commands, diagnostics |
+| `tui` | Full-screen `ratatui` front end over the same `Agent`, editor and command palette |
+| `gateway` | OpenAI-compatible HTTP/SSE server, auth, session routing, LRU agent cache |
+| `main` | Clap CLI, REPL, slash commands, diagnostics, surface wiring |
 
 ## One turn
 
@@ -131,13 +133,38 @@ async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, Provider
 
 `ProviderChain` holds the primary plus configured fallbacks, retries retryable failures with short
 backoff, and returns the provider/model that actually answered. `build_chain` requires a credential
-for non-local providers and constructs either `OpenAiProvider` or `AnthropicProvider`.
+for non-local providers and constructs either `OpenAiProvider` or `AnthropicProvider` from the
+provider's `kind`, `base_url`, `auth`, `api_key_env`, `context_window` and `headers`. Endpoints are
+universal: no OpenAI account or OpenAI base URL is assumed.
+
+Header precedence is deterministic: protocol defaults, generated auth (`bearer`, `x-api-key`,
+`api-key` or none), then user headers, which win. Runtime keys from `--api-key` / `D_AGENT_API_KEY`
+exist only in memory; `ProviderConfig::runtime_api_key` is skipped by serde.
 
 The OpenAI adapter supports both `max_tokens` and `max_completion_tokens` models, content arrays,
 `reasoning_content`, streaming-free JSON tool calls, and provider-specific headers. The Anthropic
 adapter translates the neutral messages/tools into Messages API blocks, including tool_use and
 tool_result blocks, and normalized usage. Both normalize the response back into the same
 `ChatResponse`.
+
+## Surfaces
+
+All three user surfaces share one `Agent` API; none re-implements the turn loop.
+
+**CLI / REPL (`main.rs`)** owns argument parsing, provider overrides, the rustyline loop, console
+callbacks and slash commands. One-shot `run` and `chat -p` use the same `Agent::run_turn`.
+
+**TUI (`tui.rs`)** keeps the `Agent` behind a `tokio::sync::Mutex`, serializes turns, and receives
+progress through an `mpsc` channel from an `AgentCallbacks` implementation. Input, transcript
+scrolling, command completion and rendering run on the UI loop. Approval-required actions are denied
+because a blocking prompt would deadlock the full-screen interface; `--yolo` removes the gate.
+
+**Gateway (`gateway.rs`)** maps OpenAI chat requests to agent turns. It stores per-session agent
+handles behind async mutexes so requests for one session serialize while different sessions run
+concurrently. The cache is LRU-bounded at 64 agents; eviction is safe because history is durable in
+SQLite. Stateless requests fold the supplied user/assistant turns into one prompt; requests with
+`x-session-id` send only the newest user turn. SSE is transport-level while the provider adapter
+remains non-streaming.
 
 ## Tools
 
@@ -172,7 +199,14 @@ requests and pops canned responses; they cover:
 - an automatic correction-triggered review that writes memory, journals events, and reports changes.
 
 `tests/cli.rs` exercises the compiled binary with isolated `D_AGENT_HOME`: help/version, offline
-`doctor`, memory round-trip, seeded skills, config get/set, tool listing, and empty-history commands.
+`doctor`, memory round-trip, seeded skills, JSON config get/set, provider add/list/remove, TUI
+non-TTY behavior, gateway help, tool listing, and empty-history commands.
+
+`gateway` tests bind a real HTTP server on port 0 and a mock OpenAI-compatible upstream. They cover
+health, bearer auth, `/v1/models`, non-streaming chat, session reuse, session listing and SSE
+`[DONE]`. `tui` tests cover Unicode cursor editing, multiline navigation, history, command-prefix
+matching and the non-TTY guard.
+
 No test requires network access.
 
 ## Extension points
@@ -183,5 +217,7 @@ No test requires network access.
   `for_review` if it is safe and read-only.
 - **New learning signal** — extend `ReviewSignals` and `review_trigger`; keep the reviewer's tool
   whitelist narrow.
-- **Embedding** — use `Agent::new` / `resume` with an `AgentCallbacks` implementation. The CLI is
-  only one consumer of the library.
+- **Embedding** — use `Agent::new` / `resume` with an `AgentCallbacks` implementation. The CLI,
+  TUI and gateway are consumers of the same library API.
+- **New surface** — call `Agent::run_turn` with an `AgentCallbacks` implementation. Do not duplicate
+  tool execution, approvals or learning outside the agent.

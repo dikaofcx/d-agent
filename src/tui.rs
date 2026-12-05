@@ -1,0 +1,1281 @@
+//! Full-screen terminal UI.
+//!
+//! The TUI is a thin front end over `Agent::run_turn`. Turns run on a tokio
+//! task and report progress through `AgentCallbacks`, so the interface stays
+//! responsive while tools execute. Approval-required actions are denied in the
+//! TUI; use the CLI (or `--yolo`) when a dangerous command must be approved.
+
+use crate::agent::{Agent, AgentCallbacks, AgentOptions, TurnResult};
+use crate::config::{ApprovalMode, Config};
+use crate::memory::MemoryStore;
+use crate::paths::Paths;
+use crate::session::SessionStore;
+use crate::skills::SkillsStore;
+use crate::tools::Approver;
+use crate::util::truncate_chars;
+use anyhow::{bail, Context, Result};
+use crossterm::{
+    event::{
+        DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent,
+        KeyEventKind, KeyModifiers, MouseEventKind,
+    },
+    execute,
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use futures::StreamExt;
+use ratatui::{
+    backend::CrosstermBackend,
+    layout::{Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap},
+    Frame, Terminal,
+};
+use std::{
+    io::{stdout, IsTerminal, Stdout},
+    path::PathBuf,
+    sync::Arc,
+};
+use tokio::sync::{mpsc, Mutex as AsyncMutex};
+
+#[derive(Debug, Clone, Default)]
+pub struct TuiOptions {
+    pub resume: Option<String>,
+    pub continue_latest: bool,
+    pub yolo: bool,
+    pub no_learning: bool,
+}
+
+#[derive(Clone)]
+enum StartChoice {
+    New,
+    Latest,
+    Id(String),
+}
+
+struct DenyApprover;
+
+impl Approver for DenyApprover {
+    fn approve(&self, _prompt: &str) -> bool {
+        false
+    }
+}
+
+#[derive(Debug, Clone)]
+struct TurnSummary {
+    session_id: String,
+    model: String,
+    provider: String,
+    empty: bool,
+}
+
+enum TuiEvent {
+    Assistant(String),
+    Reasoning(String),
+    ToolStart {
+        name: String,
+        args: String,
+    },
+    ToolResult {
+        name: String,
+        output: String,
+        is_error: bool,
+    },
+    Status(String),
+    Learning(String),
+    Notice(String),
+    TurnDone(Result<TurnSummary, String>),
+}
+
+#[derive(Clone)]
+struct TuiCallbacks {
+    tx: mpsc::UnboundedSender<TuiEvent>,
+}
+
+impl AgentCallbacks for TuiCallbacks {
+    fn on_assistant_text(&self, text: &str) {
+        let _ = self.tx.send(TuiEvent::Assistant(text.to_string()));
+    }
+
+    fn on_reasoning(&self, text: &str) {
+        let _ = self.tx.send(TuiEvent::Reasoning(text.to_string()));
+    }
+
+    fn on_tool_start(&self, name: &str, args: &str) {
+        let _ = self.tx.send(TuiEvent::ToolStart {
+            name: name.to_string(),
+            args: args.to_string(),
+        });
+    }
+
+    fn on_tool_result(&self, name: &str, output: &str, is_error: bool) {
+        let _ = self.tx.send(TuiEvent::ToolResult {
+            name: name.to_string(),
+            output: output.to_string(),
+            is_error,
+        });
+    }
+
+    fn on_status(&self, text: &str) {
+        let _ = self.tx.send(TuiEvent::Status(text.to_string()));
+    }
+
+    fn on_learning(&self, text: &str) {
+        let _ = self.tx.send(TuiEvent::Learning(text.to_string()));
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+    User,
+    Assistant,
+    Reasoning,
+    Tool,
+    ToolOk,
+    ToolError,
+    Learning,
+    Info,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+struct TranscriptEntry {
+    kind: EntryKind,
+    text: String,
+}
+
+#[derive(Debug, Default)]
+struct InputState {
+    text: String,
+    cursor: usize,
+    history: Vec<String>,
+    history_pos: Option<usize>,
+    draft: String,
+}
+
+impl InputState {
+    fn byte_index(&self, char_index: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(char_index)
+            .map(|(i, _)| i)
+            .unwrap_or(self.text.len())
+    }
+
+    fn insert_char(&mut self, ch: char) {
+        let at = self.byte_index(self.cursor);
+        self.text.insert(at, ch);
+        self.cursor += 1;
+        self.history_pos = None;
+    }
+
+    fn insert_newline(&mut self) {
+        self.insert_char('\n');
+    }
+
+    fn backspace(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let end = self.byte_index(self.cursor);
+        let start = self.byte_index(self.cursor - 1);
+        self.text.replace_range(start..end, "");
+        self.cursor -= 1;
+        self.history_pos = None;
+    }
+
+    fn delete(&mut self) {
+        if self.cursor >= self.text.chars().count() {
+            return;
+        }
+        let start = self.byte_index(self.cursor);
+        let end = self.byte_index(self.cursor + 1);
+        self.text.replace_range(start..end, "");
+        self.history_pos = None;
+    }
+
+    fn left(&mut self) {
+        self.cursor = self.cursor.saturating_sub(1);
+    }
+
+    fn right(&mut self) {
+        self.cursor = (self.cursor + 1).min(self.text.chars().count());
+    }
+
+    fn home(&mut self) {
+        let before = self.text[..self.byte_index(self.cursor)].to_string();
+        self.cursor = before
+            .rfind('\n')
+            .map(|i| before[..i].chars().count() + 1)
+            .unwrap_or(0);
+    }
+
+    fn end(&mut self) {
+        let after = &self.text[self.byte_index(self.cursor)..];
+        self.cursor = match after.find('\n') {
+            Some(offset) => self.cursor + after[..offset].chars().count(),
+            None => self.text.chars().count(),
+        };
+    }
+
+    fn line_and_column(&self) -> (usize, usize) {
+        let before = &self.text[..self.byte_index(self.cursor)];
+        let line = before.matches('\n').count();
+        let column = before.rsplit('\n').next().unwrap_or("").chars().count();
+        (line, column)
+    }
+
+    fn take(&mut self) -> String {
+        let text = std::mem::take(&mut self.text);
+        self.cursor = 0;
+        self.history_pos = None;
+        self.draft.clear();
+        text
+    }
+
+    fn set_text(&mut self, text: impl Into<String>) {
+        self.text = text.into();
+        self.cursor = self.text.chars().count();
+        self.history_pos = None;
+    }
+
+    fn remember(&mut self, text: String) {
+        if !text.trim().is_empty() {
+            self.history.push(text);
+        }
+    }
+
+    fn history_prev(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let pos = match self.history_pos {
+            Some(pos) => pos.saturating_sub(1),
+            None => {
+                self.draft = self.text.clone();
+                self.history.len() - 1
+            }
+        };
+        self.history_pos = Some(pos);
+        self.set_history_text(self.history[pos].clone());
+    }
+
+    fn history_next(&mut self) {
+        let Some(pos) = self.history_pos else {
+            return;
+        };
+        if pos + 1 >= self.history.len() {
+            self.history_pos = None;
+            let draft = std::mem::take(&mut self.draft);
+            self.set_text(draft);
+        } else {
+            self.history_pos = Some(pos + 1);
+            self.set_history_text(self.history[pos + 1].clone());
+        }
+    }
+
+    fn set_history_text(&mut self, text: String) {
+        self.text = text;
+        self.cursor = self.text.chars().count();
+    }
+}
+
+const COMMANDS: &[(&str, &str)] = &[
+    ("/help", "show commands"),
+    ("/new", "start a fresh session"),
+    ("/session", "resume a session: /session <id>"),
+    ("/sessions", "list recent sessions"),
+    ("/model", "show or switch model: /model <provider>/<model>"),
+    ("/memory", "show curated memory"),
+    ("/skills", "list installed skills"),
+    ("/skill", "load a skill: /skill <name>"),
+    ("/learn", "author a skill: /learn <topic>"),
+    ("/refine", "run a learning review now"),
+    ("/compact", "compress older context"),
+    ("/journey", "show recent learning events"),
+    ("/insights", "show usage and learning stats"),
+    ("/tools", "list available tools"),
+    ("/status", "show session status"),
+    ("/exit", "quit"),
+];
+
+fn command_matches(input: &str) -> Vec<&'static (&'static str, &'static str)> {
+    if !input.starts_with('/') || input.contains('\n') {
+        return Vec::new();
+    }
+    let prefix = input.trim_start_matches('/');
+    if prefix.contains(' ') {
+        return Vec::new();
+    }
+    COMMANDS
+        .iter()
+        .filter(|(command, _)| {
+            command
+                .trim_start_matches('/')
+                .starts_with(prefix.to_ascii_lowercase().as_str())
+        })
+        .collect()
+}
+
+struct App {
+    cfg: Config,
+    paths: Paths,
+    agent_options: AgentOptions,
+    agent: Arc<AsyncMutex<Agent>>,
+    session_id: String,
+    model: String,
+    provider: String,
+    cwd: PathBuf,
+    entries: Vec<TranscriptEntry>,
+    input: InputState,
+    scroll: usize,
+    follow: bool,
+    busy: bool,
+    quit: bool,
+    popup_index: usize,
+    popup_dismissed: bool,
+    status: String,
+}
+
+impl App {
+    fn push(&mut self, kind: EntryKind, text: impl Into<String>) {
+        self.entries.push(TranscriptEntry {
+            kind,
+            text: text.into(),
+        });
+        if self.entries.len() > 2_000 {
+            self.entries.drain(0..500);
+        }
+        if self.follow {
+            self.scroll = usize::MAX;
+        }
+    }
+
+    fn set_agent(&mut self, agent: Agent) {
+        self.session_id = agent.session_id().to_string();
+        self.model = agent.model();
+        self.provider = agent.provider();
+        self.cwd = agent.cwd().to_path_buf();
+        self.agent = Arc::new(AsyncMutex::new(agent));
+    }
+}
+
+pub async fn run(cfg: Config, paths: Paths, options: TuiOptions) -> Result<()> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        bail!("the TUI requires an interactive terminal; use `d-agent chat` instead");
+    }
+
+    let mut cfg = cfg;
+    if options.yolo {
+        cfg.security.approval_mode = ApprovalMode::Never;
+    }
+    let agent_options = AgentOptions {
+        interactive: true,
+        automatic_learning: !options.no_learning,
+        approver: Some(Arc::new(DenyApprover)),
+        delegate_depth: 0,
+        cwd: None,
+        title: Some("TUI session".into()),
+        quiet: true,
+    };
+    let choice = if let Some(id) = &options.resume {
+        StartChoice::Id(id.clone())
+    } else if options.continue_latest {
+        StartChoice::Latest
+    } else {
+        StartChoice::New
+    };
+    let agent = make_agent(&cfg, &paths, &agent_options, choice)?;
+    let mut app = App {
+        cfg,
+        paths,
+        agent_options,
+        session_id: agent.session_id().to_string(),
+        model: agent.model(),
+        provider: agent.provider(),
+        cwd: agent.cwd().to_path_buf(),
+        agent: Arc::new(AsyncMutex::new(agent)),
+        entries: Vec::new(),
+        input: InputState::default(),
+        scroll: 0,
+        follow: true,
+        busy: false,
+        quit: false,
+        popup_index: 0,
+        popup_dismissed: false,
+        status: "ready".into(),
+    };
+    app.push(
+        EntryKind::Info,
+        "D Agent TUI. Type a message, / for commands, Ctrl+C to quit. Dangerous commands are denied here; use the CLI with approval or --yolo.",
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut terminal = TerminalSession::enter()?;
+    let mut events = EventStream::new();
+
+    loop {
+        terminal.terminal.draw(|frame| app.render(frame))?;
+        if app.quit {
+            break;
+        }
+        tokio::select! {
+            maybe = events.next() => {
+                match maybe {
+                    Some(Ok(event)) => app.handle_event(event, &tx).await,
+                    Some(Err(err)) => app.push(EntryKind::Error, format!("input error: {err}")),
+                    None => break,
+                }
+            }
+            Some(event) = rx.recv() => {
+                app.handle_agent_event(event);
+            }
+        }
+    }
+
+    drop(terminal);
+    Ok(())
+}
+
+fn make_agent(
+    cfg: &Config,
+    paths: &Paths,
+    options: &AgentOptions,
+    choice: StartChoice,
+) -> Result<Agent> {
+    match choice {
+        StartChoice::New => Agent::new(cfg.clone(), paths.clone(), options.clone()),
+        StartChoice::Latest => Agent::resume_latest(cfg.clone(), paths.clone(), options.clone())
+            .context("could not resume the latest session"),
+        StartChoice::Id(id) => Agent::resume(cfg.clone(), paths.clone(), options.clone(), &id),
+    }
+}
+
+struct TerminalSession {
+    terminal: Terminal<CrosstermBackend<Stdout>>,
+}
+
+impl TerminalSession {
+    fn enter() -> Result<Self> {
+        enable_raw_mode().context("enabling raw mode")?;
+        let mut out = stdout();
+        execute!(out, EnterAlternateScreen, EnableMouseCapture)
+            .context("entering alternate screen")?;
+        let backend = CrosstermBackend::new(out);
+        let terminal = Terminal::new(backend).context("creating terminal")?;
+        Ok(Self { terminal })
+    }
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(
+            self.terminal.backend_mut(),
+            LeaveAlternateScreen,
+            DisableMouseCapture
+        );
+        let _ = self.terminal.show_cursor();
+    }
+}
+
+impl App {
+    async fn handle_event(&mut self, event: Event, tx: &mpsc::UnboundedSender<TuiEvent>) {
+        match event {
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                self.handle_key(key, tx).await;
+            }
+            Event::Mouse(mouse) => match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    self.follow = false;
+                    self.scroll = self.scroll.min(self.entries.len()).saturating_sub(3);
+                }
+                MouseEventKind::ScrollDown => {
+                    self.scroll = self.scroll.saturating_add(3);
+                    if self.scroll >= self.max_scroll_estimate() {
+                        self.follow = true;
+                    }
+                }
+                _ => {}
+            },
+            Event::Resize(_, _) => {}
+            _ => {}
+        }
+    }
+
+    fn max_scroll_estimate(&self) -> usize {
+        self.entries.len().saturating_sub(1)
+    }
+
+    async fn handle_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<TuiEvent>) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('c') => {
+                    if self.busy {
+                        self.push(
+                            EntryKind::Info,
+                            "A turn is running. Wait for it to finish before quitting.",
+                        );
+                    } else {
+                        self.quit = true;
+                    }
+                    return;
+                }
+                KeyCode::Char('d') => {
+                    if self.busy {
+                        self.push(
+                            EntryKind::Info,
+                            "A turn is running. Wait for it to finish before quitting.",
+                        );
+                    } else {
+                        self.quit = true;
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        let matches = command_matches(&self.input.text);
+        let popup_open = !matches.is_empty() && !self.popup_dismissed;
+
+        if popup_open {
+            match key.code {
+                KeyCode::Up => {
+                    self.popup_index = self.popup_index.saturating_sub(1);
+                    return;
+                }
+                KeyCode::Down => {
+                    self.popup_index = (self.popup_index + 1).min(matches.len().saturating_sub(1));
+                    return;
+                }
+                KeyCode::Tab => {
+                    if let Some((command, _)) = matches.get(self.popup_index) {
+                        self.input.set_text(format!("{command} "));
+                        self.popup_dismissed = true;
+                    }
+                    return;
+                }
+                KeyCode::Enter => {
+                    let index = self.popup_index.min(matches.len().saturating_sub(1));
+                    if let Some((command, _)) = matches.get(index) {
+                        if self.input.text.trim_end() == *command {
+                            self.submit(tx).await;
+                        } else {
+                            self.input.set_text(format!("{command} "));
+                            self.popup_dismissed = true;
+                        }
+                    }
+                    return;
+                }
+                KeyCode::Esc => {
+                    self.popup_dismissed = true;
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        match key.code {
+            KeyCode::Enter => {
+                if key.modifiers.contains(KeyModifiers::SHIFT)
+                    || key.modifiers.contains(KeyModifiers::ALT)
+                {
+                    self.input.insert_newline();
+                    self.popup_dismissed = false;
+                } else {
+                    self.submit(tx).await;
+                }
+            }
+            KeyCode::Char(ch) => {
+                self.input.insert_char(ch);
+                self.popup_index = 0;
+                self.popup_dismissed = false;
+            }
+            KeyCode::Backspace => {
+                self.input.backspace();
+                self.popup_index = 0;
+                self.popup_dismissed = false;
+            }
+            KeyCode::Delete => self.input.delete(),
+            KeyCode::Left => self.input.left(),
+            KeyCode::Right => self.input.right(),
+            KeyCode::Home => self.input.home(),
+            KeyCode::End => self.input.end(),
+            KeyCode::Up => self.input.history_prev(),
+            KeyCode::Down => self.input.history_next(),
+            KeyCode::PageUp => {
+                self.follow = false;
+                self.scroll = self.scroll.saturating_sub(10);
+            }
+            KeyCode::PageDown => {
+                self.scroll = self.scroll.saturating_add(10);
+                if self.scroll >= self.max_scroll_estimate() {
+                    self.follow = true;
+                }
+            }
+            KeyCode::Esc => {
+                self.popup_dismissed = true;
+            }
+            _ => {}
+        }
+    }
+
+    async fn submit(&mut self, tx: &mpsc::UnboundedSender<TuiEvent>) {
+        let line = self.input.take();
+        let line = line.trim_end().to_string();
+        if line.trim().is_empty() {
+            return;
+        }
+        self.input.remember(line.clone());
+        if line.starts_with('/') {
+            self.run_slash(&line, tx).await;
+        } else {
+            self.start_turn(line, tx);
+        }
+    }
+
+    fn start_turn(&mut self, prompt: String, tx: &mpsc::UnboundedSender<TuiEvent>) {
+        if self.busy {
+            self.push(EntryKind::Info, "A turn is already running.");
+            return;
+        }
+        self.push(EntryKind::User, prompt.clone());
+        self.busy = true;
+        self.status = "working…".into();
+        let agent = self.agent.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let mut guard = agent.lock().await;
+            let callbacks = TuiCallbacks { tx: tx.clone() };
+            let result = guard.run_turn(&prompt, &callbacks).await;
+            let summary = result
+                .map(|result| summarize(&guard, result))
+                .map_err(|err| format!("{err:#}"));
+            let _ = tx.send(TuiEvent::TurnDone(summary));
+        });
+    }
+
+    fn handle_agent_event(&mut self, event: TuiEvent) {
+        match event {
+            TuiEvent::Assistant(text) => {
+                if !text.trim().is_empty() {
+                    self.push(EntryKind::Assistant, text);
+                }
+            }
+            TuiEvent::Reasoning(text) => {
+                if !text.trim().is_empty() {
+                    self.push(EntryKind::Reasoning, truncate_chars(&text, 2_000));
+                }
+            }
+            TuiEvent::ToolStart { name, args } => {
+                let first = args.lines().next().unwrap_or("");
+                self.push(
+                    EntryKind::Tool,
+                    format!("→ {name} {}", truncate_chars(first, 200)),
+                );
+            }
+            TuiEvent::ToolResult {
+                name,
+                output,
+                is_error,
+            } => {
+                let first = output
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or("(no output)");
+                self.push(
+                    if is_error {
+                        EntryKind::ToolError
+                    } else {
+                        EntryKind::ToolOk
+                    },
+                    format!("{name}: {}", truncate_chars(first.trim(), 600)),
+                );
+            }
+            TuiEvent::Status(text) => {
+                self.status = text;
+            }
+            TuiEvent::Learning(text) => self.push(EntryKind::Learning, text),
+            TuiEvent::Notice(text) => self.push(EntryKind::Info, text),
+            TuiEvent::TurnDone(result) => {
+                self.busy = false;
+                self.status = "ready".into();
+                match result {
+                    Ok(summary) => {
+                        self.session_id = summary.session_id;
+                        self.model = summary.model;
+                        self.provider = summary.provider;
+                        if summary.empty {
+                            self.push(EntryKind::Error, "The model produced no final answer.");
+                        }
+                    }
+                    Err(err) => self.push(EntryKind::Error, err),
+                }
+            }
+        }
+    }
+}
+
+fn summarize(agent: &Agent, result: TurnResult) -> TurnSummary {
+    TurnSummary {
+        session_id: agent.session_id().to_string(),
+        model: agent.model(),
+        provider: agent.provider(),
+        empty: result.text.trim().is_empty(),
+    }
+}
+
+impl App {
+    async fn run_slash(&mut self, line: &str, tx: &mpsc::UnboundedSender<TuiEvent>) {
+        let body = line.trim_start_matches('/');
+        let (command, args) = body.split_once(char::is_whitespace).unwrap_or((body, ""));
+        let args = args.trim();
+        match command {
+            "exit" | "quit" => self.quit = true,
+            "help" => {
+                let help = COMMANDS
+                    .iter()
+                    .map(|(command, description)| format!("{command:<12} {description}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.push(EntryKind::Info, help);
+            }
+            "new" => match make_agent(&self.cfg, &self.paths, &self.agent_options, StartChoice::New) {
+                Ok(agent) => {
+                    self.set_agent(agent);
+                    self.push(EntryKind::Info, "Started a new session.");
+                }
+                Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+            },
+            "session" => {
+                if args.is_empty() {
+                    self.push(EntryKind::Info, format!("Current session: {}", self.session_id));
+                } else {
+                    match make_agent(
+                        &self.cfg,
+                        &self.paths,
+                        &self.agent_options,
+                        StartChoice::Id(args.to_string()),
+                    ) {
+                        Ok(agent) => {
+                            self.set_agent(agent);
+                            self.push(EntryKind::Info, format!("Resumed session {}.", self.session_id));
+                        }
+                        Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+                    }
+                }
+            }
+            "sessions" => {
+                match SessionStore::open(&self.paths.state_db())
+                    .and_then(|store| store.list_sessions(15, false))
+                {
+                    Ok(sessions) if !sessions.is_empty() => {
+                        let text = sessions
+                            .iter()
+                            .map(|session| {
+                                format!(
+                                    "{}  {}  {}",
+                                    session.id,
+                                    session.updated_at.replace('T', " "),
+                                    session.title
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.push(EntryKind::Info, text);
+                    }
+                    Ok(_) => self.push(EntryKind::Info, "No sessions yet."),
+                    Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+                }
+            }
+            "model" => {
+                if args.is_empty() {
+                    self.push(
+                        EntryKind::Info,
+                        format!("Current model: {}/{}", self.provider, self.model),
+                    );
+                } else {
+                    match self.apply_model(args) {
+                        Ok(()) => self.push(
+                            EntryKind::Info,
+                            format!("Model set to {}/{}. New session started.", self.provider, self.model),
+                        ),
+                        Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+                    }
+                }
+            }
+            "memory" => {
+                let memory = MemoryStore::load(self.paths.clone(), self.cfg.memory.clone());
+                let (used, limit) = memory.usage(crate::memory::MemoryTarget::Memory);
+                let (user_used, user_limit) = memory.usage(crate::memory::MemoryTarget::User);
+                self.push(
+                    EntryKind::Info,
+                    format!(
+                        "Memory {used}/{limit} chars, user {user_used}/{user_limit} chars.\n{}",
+                        memory.render_prompt()
+                    ),
+                );
+            }
+            "skills" => {
+                let store = SkillsStore::new(self.paths.clone(), self.cfg.skills.clone());
+                let _ = store.seed_bundled();
+                let skills = store.list(&self.cwd);
+                let names = skills
+                    .iter()
+                    .map(|skill| format!("{} — {}", skill.name, skill.description))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.push(EntryKind::Info, format!("{} skills:\n{names}", skills.len()));
+            }
+            "skill" => {
+                if args.is_empty() {
+                    self.push(EntryKind::Info, "Usage: /skill <name>");
+                } else {
+                    let mut agent = self.agent.lock().await;
+                    match agent.inject_skill(args) {
+                        Ok(name) => {
+                            drop(agent);
+                            self.push(EntryKind::Info, format!("Loaded skill '{name}'."));
+                        }
+                        Err(err) => {
+                            drop(agent);
+                            self.push(EntryKind::Error, format!("{err:#}"));
+                        }
+                    }
+                }
+            }
+            "learn" => {
+                if args.is_empty() {
+                    self.push(EntryKind::Info, "Usage: /learn <topic>");
+                } else {
+                    self.start_turn(
+                        format!(
+                            "The user wants to capture reusable procedural knowledge about: {args}\n\n\
+                             Inspect the workspace, check skills_list, then patch an existing skill or \
+                             create a class-level skill. Put depth in references/ and tell the user what you saved."
+                        ),
+                        tx,
+                    );
+                }
+            }
+            "refine" => self.spawn_review(tx),
+            "compact" => self.spawn_compact(tx),
+            "journey" => {
+                match SessionStore::open(&self.paths.state_db())
+                    .and_then(|store| store.learning_events(15, None))
+                {
+                    Ok(events) if !events.is_empty() => {
+                        let text = events
+                            .iter()
+                            .rev()
+                            .map(|event| {
+                                format!(
+                                    "{}  {:<18} {}",
+                                    event.created_at.replace('T', " "),
+                                    event.kind,
+                                    event.summary
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.push(EntryKind::Info, text);
+                    }
+                    Ok(_) => self.push(EntryKind::Info, "No learning events yet."),
+                    Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+                }
+            }
+            "insights" => match SessionStore::open(&self.paths.state_db())
+                .and_then(|store| store.insights())
+            {
+                Ok(i) => self.push(
+                    EntryKind::Info,
+                    format!(
+                        "Sessions {} · messages {} · turns {} · tool calls {} · reviews {} · facts saved {} · skills created {} · patched {}",
+                        i.sessions,
+                        i.messages,
+                        i.turns,
+                        i.tool_calls,
+                        i.reviews,
+                        i.facts_saved,
+                        i.skills_created,
+                        i.skills_patched
+                    ),
+                ),
+                Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+            },
+            "tools" => {
+                let agent = self.agent.lock().await;
+                let names = agent
+                    .tool_registry()
+                    .tools()
+                    .map(|(name, tool)| format!("{name} [{}]", tool.toolset()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                drop(agent);
+                self.push(EntryKind::Info, names);
+            }
+            "status" => self.push(
+                EntryKind::Info,
+                format!(
+                    "{}/{} · session {} · cwd {} · {}",
+                    self.provider,
+                    self.model,
+                    self.session_id,
+                    self.cwd.display(),
+                    self.status
+                ),
+            ),
+            other => {
+                let mut agent = self.agent.lock().await;
+                match agent.inject_skill(other) {
+                    Ok(name) => {
+                        drop(agent);
+                        self.push(EntryKind::Info, format!("Loaded skill '{name}'."));
+                    }
+                    Err(_) => {
+                        drop(agent);
+                        self.push(
+                            EntryKind::Info,
+                            format!("Unknown command '/{other}'. Type /help."),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_model(&mut self, reference: &str) -> Result<()> {
+        let reference = reference.trim();
+        if let Some((provider, model)) = reference.split_once('/') {
+            if !self.cfg.providers.contains_key(provider) {
+                bail!("provider '{provider}' is not configured");
+            }
+            self.cfg.agent.provider = provider.to_string();
+            self.cfg.agent.model = model.to_string();
+        } else {
+            self.cfg.agent.model = reference.to_string();
+        }
+        self.cfg.validate()?;
+        let agent = make_agent(
+            &self.cfg,
+            &self.paths,
+            &self.agent_options,
+            StartChoice::New,
+        )?;
+        self.set_agent(agent);
+        Ok(())
+    }
+
+    fn spawn_compact(&mut self, tx: &mpsc::UnboundedSender<TuiEvent>) {
+        if self.busy {
+            self.push(EntryKind::Info, "A turn is already running.");
+            return;
+        }
+        self.busy = true;
+        self.status = "compacting…".into();
+        let agent = self.agent.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let mut guard = agent.lock().await;
+            let callbacks = TuiCallbacks { tx: tx.clone() };
+            let result = guard.compact(&callbacks).await;
+            let text = match result {
+                Ok(true) => "Context compacted.".to_string(),
+                Ok(false) => "Nothing to compact yet.".to_string(),
+                Err(err) => format!("Compact failed: {err:#}"),
+            };
+            let summary = TurnSummary {
+                session_id: guard.session_id().to_string(),
+                model: guard.model(),
+                provider: guard.provider(),
+                empty: false,
+            };
+            let _ = tx.send(TuiEvent::Notice(text));
+            let _ = tx.send(TuiEvent::TurnDone(Ok(summary)));
+        });
+    }
+
+    fn spawn_review(&mut self, tx: &mpsc::UnboundedSender<TuiEvent>) {
+        if self.busy {
+            self.push(EntryKind::Info, "A turn is already running.");
+            return;
+        }
+        self.busy = true;
+        self.status = "reviewing…".into();
+        let agent = self.agent.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let mut guard = agent.lock().await;
+            let callbacks = TuiCallbacks { tx: tx.clone() };
+            let result = guard.manual_review(&callbacks).await;
+            let text = match result {
+                Ok(outcome) => outcome.notice(),
+                Err(err) => format!("Review failed: {err:#}"),
+            };
+            let summary = TurnSummary {
+                session_id: guard.session_id().to_string(),
+                model: guard.model(),
+                provider: guard.provider(),
+                empty: false,
+            };
+            let _ = tx.send(TuiEvent::Notice(text));
+            let _ = tx.send(TuiEvent::TurnDone(Ok(summary)));
+        });
+    }
+}
+
+impl App {
+    fn render(&mut self, frame: &mut Frame) {
+        let matches = command_matches(&self.input.text);
+        let popup_open = !matches.is_empty() && !self.popup_dismissed;
+        let input_lines = self.input.text.lines().count().max(1);
+        let input_height = (input_lines as u16 + 2).clamp(3, 8);
+        let popup_height = if popup_open {
+            (matches.len() as u16 + 2).clamp(3, 12)
+        } else {
+            0
+        };
+        let area = frame.area();
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(3),
+                Constraint::Min(3),
+                Constraint::Length(popup_height),
+                Constraint::Length(input_height),
+                Constraint::Length(1),
+            ])
+            .split(area);
+
+        self.render_header(frame, chunks[0]);
+        self.render_transcript(frame, chunks[1]);
+        if popup_open {
+            self.render_popup(frame, chunks[2], &matches);
+        }
+        self.render_input(frame, chunks[3]);
+        self.render_footer(frame, chunks[4]);
+    }
+
+    fn render_header(&self, frame: &mut Frame, area: Rect) {
+        let title = Line::from(vec![
+            Span::styled(
+                " D AGENT ",
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(format!("  {}/{}", self.provider, self.model)),
+        ]);
+        let session = Line::from(format!(
+            " {}  ·  {}  ·  {}",
+            self.session_id,
+            truncate_chars(&self.cwd.display().to_string(), 70),
+            self.status
+        ));
+        let block = Block::default().borders(Borders::ALL).title(" D Agent ");
+        let paragraph = Paragraph::new(vec![title, session]).block(block);
+        frame.render_widget(paragraph, area);
+    }
+
+    fn render_transcript(&mut self, frame: &mut Frame, area: Rect) {
+        let mut lines: Vec<Line> = Vec::new();
+        for entry in &self.entries {
+            let (prefix, style) = match entry.kind {
+                EntryKind::User => (
+                    "you › ",
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                EntryKind::Assistant => ("agent › ", Style::default().fg(Color::Green)),
+                EntryKind::Reasoning => ("thinking › ", Style::default().fg(Color::DarkGray)),
+                EntryKind::Tool => ("  → ", Style::default().fg(Color::Blue)),
+                EntryKind::ToolOk => ("  ✓ ", Style::default().fg(Color::DarkGray)),
+                EntryKind::ToolError => ("  ✗ ", Style::default().fg(Color::Red)),
+                EntryKind::Learning => ("✦ ", Style::default().fg(Color::Magenta)),
+                EntryKind::Info => ("i ", Style::default().fg(Color::Yellow)),
+                EntryKind::Error => ("error › ", Style::default().fg(Color::Red)),
+            };
+            let mut first = true;
+            for line in entry.text.lines() {
+                let lead = if first { prefix } else { "  " };
+                lines.push(Line::from(vec![
+                    Span::styled(lead, style),
+                    Span::styled(line.to_string(), style),
+                ]));
+                first = false;
+            }
+            if entry.text.is_empty() {
+                lines.push(Line::from(Span::styled(prefix, style)));
+            }
+            lines.push(Line::default());
+        }
+        let paragraph = Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Conversation "),
+            )
+            .wrap(Wrap { trim: false });
+        let inner_width = area.width.saturating_sub(2);
+        let inner_height = area.height.saturating_sub(2) as usize;
+        let total = paragraph.line_count(inner_width);
+        let max = total.saturating_sub(inner_height);
+        if self.follow {
+            self.scroll = max;
+        } else {
+            self.scroll = self.scroll.min(max);
+        }
+        let scroll = self.scroll.min(u16::MAX as usize) as u16;
+        frame.render_widget(paragraph.scroll((scroll, 0)), area);
+    }
+
+    fn render_popup(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        matches: &[&'static (&'static str, &'static str)],
+    ) {
+        if area.height == 0 || area.width == 0 {
+            return;
+        }
+        let items = matches
+            .iter()
+            .map(|(command, description)| {
+                ListItem::new(Line::from(vec![
+                    Span::styled(format!("{command:<12}"), Style::default().fg(Color::Cyan)),
+                    Span::raw(*description),
+                ]))
+            })
+            .collect::<Vec<_>>();
+        let list = List::new(items)
+            .block(Block::default().borders(Borders::ALL).title(" Commands "))
+            .highlight_style(
+                Style::default()
+                    .bg(Color::DarkGray)
+                    .add_modifier(Modifier::BOLD),
+            );
+        let mut state = ratatui::widgets::ListState::default();
+        state.select(Some(self.popup_index.min(matches.len().saturating_sub(1))));
+        frame.render_widget(Clear, area);
+        frame.render_stateful_widget(list, area, &mut state);
+    }
+
+    fn render_input(&self, frame: &mut Frame, area: Rect) {
+        let title = if self.busy {
+            " Message (turn running) "
+        } else {
+            " Message (Enter send · Shift+Enter newline · Tab complete) "
+        };
+        let block = Block::default().borders(Borders::ALL).title(title);
+        let inner = block.inner(area);
+        let inner_height = inner.height as usize;
+        let (line, column) = self.input.line_and_column();
+        let scroll = line.saturating_sub(inner_height.saturating_sub(1));
+        let paragraph = Paragraph::new(self.input.text.clone())
+            .block(block)
+            .wrap(Wrap { trim: false });
+        frame.render_widget(
+            paragraph.scroll((scroll.min(u16::MAX as usize) as u16, 0)),
+            area,
+        );
+
+        if inner.width > 0 && inner.height > 0 {
+            let row = line.saturating_sub(scroll) as u16;
+            let col = (column as u16).min(inner.width.saturating_sub(1));
+            if row < inner.height {
+                frame.set_cursor_position((inner.x + col, inner.y + row));
+            }
+        }
+    }
+
+    fn render_footer(&self, frame: &mut Frame, area: Rect) {
+        let hint = if self.busy {
+            "working… · Ctrl+C waits for the turn · PgUp/PgDn scroll"
+        } else if self.follow {
+            "Enter send · Shift+Enter newline · / commands · Ctrl+C quit · PgUp/PgDn scroll"
+        } else {
+            "scrolled up · PgDn to follow · Enter send · Ctrl+C quit"
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                hint,
+                Style::default().fg(Color::DarkGray),
+            ))),
+            area,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn input_editing_tracks_unicode_cursor() {
+        let mut input = InputState::default();
+        for ch in "héllo".chars() {
+            input.insert_char(ch);
+        }
+        assert_eq!(input.text, "héllo");
+        assert_eq!(input.cursor, 5);
+        input.left();
+        input.left();
+        input.backspace();
+        assert_eq!(input.text, "hélo");
+        assert_eq!(input.cursor, 2);
+        input.delete();
+        assert_eq!(input.text, "héo");
+        input.home();
+        assert_eq!(input.cursor, 0);
+        input.end();
+        assert_eq!(input.cursor, 3);
+    }
+
+    #[test]
+    fn input_multiline_navigation_and_history() {
+        let mut input = InputState::default();
+        input.set_text("first\nsecond");
+        input.home();
+        assert_eq!(input.cursor, 6);
+        input.left();
+        input.home();
+        assert_eq!(input.cursor, 0);
+        input.end();
+        assert_eq!(input.cursor, 5);
+        input.remember("first\nsecond".into());
+        input.remember("another".into());
+        input.set_text("draft");
+        input.history_prev();
+        assert_eq!(input.text, "another");
+        input.history_prev();
+        assert_eq!(input.text, "first\nsecond");
+        input.history_next();
+        assert_eq!(input.text, "another");
+        input.history_next();
+        assert_eq!(input.text, "draft");
+    }
+
+    #[test]
+    fn command_popup_matches_prefix_only() {
+        let matches = command_matches("/se");
+        assert!(matches.iter().any(|(command, _)| *command == "/session"));
+        assert!(!matches.iter().any(|(command, _)| *command == "/help"));
+        assert!(command_matches("hello").is_empty());
+        assert!(command_matches("/help me").is_empty());
+        assert!(command_matches("/help\nmore").is_empty());
+    }
+
+    #[tokio::test]
+    async fn tui_refuses_non_interactive_terminal() {
+        let home = TempDir::new().unwrap();
+        let paths = Paths::discover(Some(home.path().to_path_buf()), Some("tui".into())).unwrap();
+        let err = run(Config::defaults(), paths, TuiOptions::default())
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("interactive terminal"));
+    }
+}
