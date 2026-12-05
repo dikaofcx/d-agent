@@ -37,7 +37,8 @@ self-hosted inference servers and custom endpoints can all drive it. Configurati
 - **It is universal.** Any OpenAI-compatible endpoint or Anthropic-compatible endpoint works:
   custom auth headers, custom base URLs, extra headers, per-provider models and context windows.
 - **It has real surfaces.** The CLI, TUI and HTTP gateway all drive the same `Agent`, with the same
-  tools, approvals, persistence and learning loop. Nothing is a visual mock.
+  tools, persistence and learning loop. Approval policy is shared too; the gateway fails closed when
+  an action requires an interactive approval.
 - **It is one Rust binary.** No Python runtime, no virtualenv, no framework. SQLite is bundled.
 
 ## Feature overview

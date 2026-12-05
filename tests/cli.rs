@@ -230,3 +230,34 @@ fn gateway_help_documents_transport_options() {
         .stdout(predicate::str::contains("cors"))
         .stdout(predicate::str::contains("ephemeral port"));
 }
+
+#[test]
+fn config_show_redacts_literal_keys_and_auth_headers() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args([
+            "config",
+            "set",
+            "providers.openai.api_key",
+            r#""literal-secret-value""#,
+        ])
+        .assert()
+        .success();
+    cli(&home)
+        .args([
+            "config",
+            "set",
+            "providers.openai.headers.Authorization",
+            r#""Bearer header-secret-value""#,
+        ])
+        .assert()
+        .success();
+    cli(&home)
+        .arg("config")
+        .arg("show")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("literal-secret-value").not())
+        .stdout(predicate::str::contains("header-secret-value").not())
+        .stdout(predicate::str::contains("<redacted>"));
+}
