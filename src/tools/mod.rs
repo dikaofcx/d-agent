@@ -211,6 +211,12 @@ impl ToolRegistry {
         self.tools.insert(name, tool);
     }
 
+    /// Adds a tool discovered at runtime (MCP servers). Config filtering for
+    /// these is the caller's job, since tool names are not known in advance.
+    pub fn add_tool(&mut self, tool: Arc<dyn Tool>) {
+        self.add(tool);
+    }
+
     fn apply_config(&mut self, cfg: &Config) {
         if !cfg.agent.toolsets.is_empty() {
             let allowed: HashSet<&str> = cfg.agent.toolsets.iter().map(String::as_str).collect();

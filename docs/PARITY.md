@@ -39,6 +39,7 @@ differs. It is not a claim of 100% feature parity.
 | Custom slash commands | ✅ | `~/.d-agent/commands/*.md` and project templates with `{{args}}`; project overrides home |
 | Session export | ✅ | `sessions export --format md\|json`, versioned JSON document |
 | Library embedding | ✅ | `d_agent` lib with callbacks and provider injection |
+| MCP client | ✅ | stdio servers as `mcp__*` tools; `tools/list` + `tools/call` only, no HTTP transport |
 | Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ❌ | not implemented |
 | Web UI | ❌ | not implemented |
 | Image generation / editing | ❌ | not implemented |

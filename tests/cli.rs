@@ -335,6 +335,22 @@ fn report_writes_a_self_contained_dashboard() {
 }
 
 #[test]
+fn mcp_list_without_servers_explains_how_to_add_one() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args(["mcp", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No MCP servers configured"))
+        .stdout(predicate::str::contains("mcp"));
+    cli(&home)
+        .args(["mcp", "test"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no MCP servers configured"));
+}
+
+#[test]
 fn config_show_redacts_literal_keys_and_auth_headers() {
     let home = TempDir::new().unwrap();
     cli(&home)

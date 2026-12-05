@@ -7,6 +7,7 @@ use d_agent::config::{AuthStyle, Config};
 use d_agent::cron::{CronJob, CronSchedule, CronStore};
 use d_agent::export;
 use d_agent::hooks as hook_api;
+use d_agent::mcp::{exposed_name, McpManager};
 use d_agent::memory::{MemoryStore, MemoryTarget};
 use d_agent::message::{ChatRequest, Message, Role};
 use d_agent::paths::Paths;
@@ -140,6 +141,11 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect MCP (Model Context Protocol) stdio servers and their tools.
+    Mcp {
+        #[command(subcommand)]
+        cmd: McpCmd,
+    },
     /// Launch the full-screen terminal interface.
     Tui {
         /// Resume a specific session id.
@@ -178,6 +184,14 @@ enum Commands {
     },
     /// Print version information.
     Version,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum McpCmd {
+    /// List configured servers and the tools each one advertises.
+    List,
+    /// Start one server (or all of them) and report discovered tools.
+    Test { name: Option<String> },
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -516,6 +530,7 @@ async fn run() -> Result<()> {
             .await
         }
         Some(Commands::Cron { cmd }) => cmd_cron(&cfg, &paths, cmd).await,
+        Some(Commands::Mcp { cmd }) => cmd_mcp(&cfg, cmd),
         Some(Commands::Report { out, json }) => cmd_report(&cfg, &paths, out, json),
         Some(Commands::Tui {
             resume,
@@ -1339,6 +1354,80 @@ fn cmd_config(cfg: &Config, paths: &Paths, cmd: ConfigCmd) -> Result<()> {
     }
 }
 
+fn cmd_mcp(cfg: &Config, cmd: McpCmd) -> Result<()> {
+    let color = cfg.ui.color && console::colors_enabled();
+    match cmd {
+        McpCmd::List => {
+            if cfg.mcp.servers.is_empty() {
+                println!("No MCP servers configured.");
+                println!(
+                    "Add one to dagent.json: \"mcp\": {{\"servers\": [{{\"name\": \"fs\", \"command\": \"npx\", \
+                     \"args\": [\"-y\", \"@modelcontextprotocol/server-filesystem\", \"/tmp\"]}}]}}"
+                );
+                println!("Then list the tools with `d-agent mcp test fs`.");
+                return Ok(());
+            }
+            println!("{}", bold(color, "MCP servers"));
+            for server in &cfg.mcp.servers {
+                println!(
+                    "  {:<16} {:<9} {}",
+                    server.name,
+                    if server.enabled {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    },
+                    server.command
+                );
+            }
+            let manager = McpManager::discover(&cfg.mcp);
+            if !manager.tools().is_empty() {
+                println!("\n{}", bold(color, "Tools"));
+                for tool in manager.tools() {
+                    println!(
+                        "  {:<44} {}",
+                        exposed_name(&tool.server, &tool.name),
+                        truncate_chars(&tool.description.replace('\n', " "), 60)
+                    );
+                }
+            }
+            for error in manager.errors() {
+                println!("  {} {error}", red(color, "!"));
+            }
+            Ok(())
+        }
+        McpCmd::Test { name } => {
+            if cfg.mcp.servers.is_empty() {
+                bail!("no MCP servers configured");
+            }
+            let mut mcp = cfg.mcp.clone();
+            if let Some(name) = &name {
+                mcp.servers.retain(|server| server.name == *name);
+                if mcp.servers.is_empty() {
+                    bail!("mcp server '{name}' is not configured");
+                }
+            }
+            let manager = McpManager::discover(&mcp);
+            for tool in manager.tools() {
+                println!(
+                    "  {} {} → {}",
+                    green(color, "ok"),
+                    tool.server,
+                    exposed_name(&tool.server, &tool.name)
+                );
+            }
+            for error in manager.errors() {
+                println!("  {} {error}", red(color, "!"));
+            }
+            if manager.tools().is_empty() {
+                bail!("no MCP tools were discovered");
+            }
+            println!("{} tool(s) discovered", manager.tools().len());
+            Ok(())
+        }
+    }
+}
+
 async fn cmd_cron(cfg: &Config, paths: &Paths, cmd: CronCmd) -> Result<()> {
     let store = CronStore::new(paths.cron_file());
     let color = cfg.ui.color && console::colors_enabled();
@@ -1554,7 +1643,8 @@ fn cmd_report(cfg: &Config, paths: &Paths, out: PathBuf, json: bool) -> Result<(
 }
 
 fn cmd_tools(cfg: &Config) {
-    let registry = d_agent::tools::ToolRegistry::standard(cfg);
+    let mut registry = d_agent::tools::ToolRegistry::standard(cfg);
+    d_agent::mcp::attach(cfg, &mut registry);
     let color = cfg.ui.color && console::colors_enabled();
     println!("{}", bold(color, "Available tools"));
     for (name, tool) in registry.tools() {

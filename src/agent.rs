@@ -354,7 +354,10 @@ impl Agent {
             history.extend(active.messages);
         }
 
-        let tools = ToolRegistry::standard(&cfg);
+        let mut tools = ToolRegistry::standard(&cfg);
+        // MCP tools are discovered at runtime, so they are appended after the
+        // configured toolset/disabled-tool filtering has run.
+        crate::mcp::attach(&cfg, &mut tools);
         Ok(Self {
             cfg,
             paths,

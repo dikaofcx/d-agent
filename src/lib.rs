@@ -13,6 +13,7 @@ pub mod export;
 pub mod gateway;
 pub mod hooks;
 pub mod learning;
+pub mod mcp;
 pub mod memory;
 pub mod message;
 pub mod paths;

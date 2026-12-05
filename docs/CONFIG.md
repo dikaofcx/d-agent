@@ -185,6 +185,20 @@ d-agent config set hooks.turn_end '["~/.d-agent/hooks/notify.sh"]'
 d-agent config set hooks.timeout_secs 10
 ```
 
+### `mcp`
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `enabled` | `true` | master switch for MCP discovery |
+| `startup_timeout_secs` | `15` | handshake + `tools/list` per server |
+| `call_timeout_secs` | `60` | one `tools/call` round trip |
+| `max_tools_per_server` | `64` | cap on imported tools |
+| `servers` | `[]` | `[{ "name", "command", "args", "env", "enabled" }]` |
+
+Server names must be unique and commands non-empty; both are checked by
+`config set` and at load time. Tools are named `mcp__<server>__<tool>` and are
+never handed to the learning reviewer. Details: [MCP.md](MCP.md).
+
 ### `security`
 
 | Field | Default | Notes |

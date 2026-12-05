@@ -408,6 +408,62 @@ impl HooksConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct McpServerConfig {
+    /// Name used in tool names (`mcp__<name>__<tool>`) and in `d-agent mcp`.
+    pub name: String,
+    /// Executable to start; args and env are passed through unchanged.
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            command: String::new(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            enabled: true,
+        }
+    }
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// MCP (Model Context Protocol) stdio servers exposed as tools.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpConfig {
+    pub enabled: bool,
+    /// Seconds allowed for the discovery handshake per server.
+    pub startup_timeout_secs: u64,
+    /// Seconds allowed for one `tools/call` round trip.
+    pub call_timeout_secs: u64,
+    pub max_tools_per_server: usize,
+    pub servers: Vec<McpServerConfig>,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            startup_timeout_secs: 15,
+            call_timeout_secs: 60,
+            max_tools_per_server: 64,
+            servers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UiConfig {
     pub color: bool,
     pub show_reasoning: bool,
@@ -438,6 +494,7 @@ pub struct Config {
     pub learning: LearningConfig,
     pub security: SecurityConfig,
     pub hooks: HooksConfig,
+    pub mcp: McpConfig,
     pub ui: UiConfig,
 }
 
@@ -536,6 +593,7 @@ impl Config {
             learning: LearningConfig::default(),
             security: SecurityConfig::default(),
             hooks: HooksConfig::default(),
+            mcp: McpConfig::default(),
             ui: UiConfig::default(),
         }
     }
@@ -678,6 +736,21 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         if !self.hooks.valid() {
             bail!("hooks.timeout_secs must be 1-120 and each hook command at most 4096 chars");
+        }
+        if self.mcp.startup_timeout_secs == 0 || self.mcp.call_timeout_secs == 0 {
+            bail!("mcp.startup_timeout_secs and mcp.call_timeout_secs must be at least 1");
+        }
+        let mut server_names = std::collections::BTreeSet::new();
+        for server in &self.mcp.servers {
+            if server.name.trim().is_empty() {
+                bail!("mcp server names must not be empty");
+            }
+            if !server_names.insert(server.name.trim().to_string()) {
+                bail!("duplicate mcp server name '{}'", server.name);
+            }
+            if server.command.trim().is_empty() {
+                bail!("mcp server '{}' has an empty command", server.name);
+            }
         }
         if self.agent.provider.trim().is_empty() {
             bail!("agent.provider must not be empty");

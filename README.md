@@ -102,6 +102,7 @@ JSON (`dagent.json`) — not a Python file, not a pile of vendor-specific enviro
 | Providers | OpenAI-compatible + Anthropic Messages, generic auth styles, headers, env or literal keys |
 | Interfaces | TUI, CLI/REPL, OpenAI-compatible HTTP/SSE gateway, embeddable library |
 | Safety | Dangerous-command approval, reviewer whitelist, secret redaction, `.env` without overwrites |
+| MCP | stdio Model Context Protocol servers exposed as `mcp__<server>__<tool>` tools |
 | Automation | `d-agent cron`: interval or daily prompts, `tick` for system cron, `daemon` for a resident scheduler |
 | Streaming | Token-level deltas from OpenAI-compatible and Anthropic adapters, with automatic buffered fallback |
 | Reporting | `d-agent report`: one self-contained HTML dashboard of usage, skills, sessions and learning |
@@ -640,7 +641,7 @@ report and provider-level streaming ([Automation and reports](#automation-and-re
 | Scheduled prompts (`d-agent cron`) | shipped |
 | Usage dashboard (`d-agent report`) | shipped |
 | Token-level streaming from providers | shipped for CLI/TUI; gateway SSE stays transport-level |
-| MCP client (stdio servers as tools) | planned |
+| MCP client (stdio servers as tools) | shipped — [docs/MCP.md](docs/MCP.md) |
 | Multi-platform chat gateways (Telegram/Discord/Slack) | planned |
 | Web UI, browser automation, voice, multi-machine sync | out of scope for now |
 

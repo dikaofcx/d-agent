@@ -20,6 +20,7 @@ providers, TUI and gateway all live in the library so every surface is testable 
 | `learning` | Trigger classification, review prompts, restricted tool loop, outcome journal |
 | `agent` | Session lifecycle, turn loop, compression, callbacks, subagents, manual review |
 | `tui` | Full-screen `ratatui` front end over the same `Agent`, editor and command palette |
+| `mcp` | MCP stdio client: discovery handshake, `tools/call`, `mcp__*` tool wrappers |
 | `cron` | Scheduled prompt jobs: JSON store, due-time math, interval and daily schedules |
 | `report` | Self-contained HTML usage and learning dashboard |
 | `gateway` | OpenAI-compatible HTTP/SSE server, auth, session routing, LRU agent cache |
