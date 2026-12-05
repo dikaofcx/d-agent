@@ -1,0 +1,319 @@
+//! Tool registry and execution context.
+//!
+//! Every tool is a small, self-contained unit with a JSON schema and a single
+//! async method. Tools never own conversation state: they receive a shared
+//! [`ToolContext`] with the stores they are allowed to touch. That keeps the
+//! learning reviewer safely restricted to memory/skills/read tools without
+//! duplicating implementations.
+
+pub mod delegate;
+pub mod files;
+pub mod memory_tool;
+pub mod search;
+pub mod session_search;
+pub mod skills_tool;
+pub mod terminal;
+pub mod todo;
+pub mod web;
+
+use crate::config::{ApprovalMode, Config};
+use crate::memory::MemoryStore;
+use crate::message::{ToolCall, ToolSchema};
+use crate::paths::Paths;
+use crate::session::{SessionStore, TodoItem};
+use crate::skills::SkillsStore;
+use crate::util::truncate_chars;
+use anyhow::{anyhow, Result};
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolResult {
+    pub output: String,
+    pub is_error: bool,
+}
+
+impl ToolResult {
+    pub fn ok(output: impl Into<String>) -> Self {
+        Self {
+            output: output.into(),
+            is_error: false,
+        }
+    }
+
+    pub fn error(output: impl Into<String>) -> Self {
+        Self {
+            output: output.into(),
+            is_error: true,
+        }
+    }
+
+    pub fn to_message(&self) -> String {
+        if self.is_error {
+            format!("ERROR: {}", self.output)
+        } else {
+            self.output.clone()
+        }
+    }
+}
+
+/// Synchronous approval hook. Called only from tools that mutate the machine;
+/// the CLI implementation reads a line from the terminal. Test contexts leave
+/// it unset.
+pub trait Approver: Send + Sync {
+    fn approve(&self, prompt: &str) -> bool;
+}
+
+/// Lets the delegate tool start a child agent without making the tools crate
+/// module depend on the agent loop (the agent implements this trait).
+#[async_trait]
+pub trait DelegateRunner: Send + Sync {
+    async fn run(&self, goal: &str, context: Option<&str>, parent: &ToolContext) -> Result<String>;
+}
+
+pub struct ToolContext {
+    pub paths: Paths,
+    pub cwd: PathBuf,
+    pub session_id: String,
+    pub cfg: Arc<Config>,
+    /// Skill names viewed during this turn. `skill_manage` enforces that a
+    /// patch is based on a fresh `skill_view`.
+    pub viewed_skills: Arc<Mutex<HashSet<String>>>,
+    pub sessions: Arc<SessionStore>,
+    pub memory: Arc<Mutex<MemoryStore>>,
+    pub skills: Arc<SkillsStore>,
+    pub todos: Arc<Mutex<Vec<TodoItem>>>,
+    pub autonomous: bool,
+    pub interactive: bool,
+    pub approver: Option<Arc<dyn Approver>>,
+    pub delegate: Option<Arc<dyn DelegateRunner>>,
+}
+
+impl ToolContext {
+    pub fn approve(&self, prompt: &str) -> bool {
+        if self.cfg.security.approval_mode == ApprovalMode::Never {
+            return true;
+        }
+        if self.autonomous {
+            return false;
+        }
+        match &self.approver {
+            Some(approver) => approver.approve(prompt),
+            None => self.interactive,
+        }
+    }
+
+    pub fn approval_mode(&self) -> ApprovalMode {
+        self.cfg.security.approval_mode
+    }
+
+    pub fn record_learning_event(&self, kind: &str, summary: &str, detail: Option<&str>) {
+        let _ = self
+            .sessions
+            .record_learning_event(Some(&self.session_id), kind, summary, detail);
+    }
+
+    pub fn mark_viewed(&self, key: &str) {
+        lock(&self.viewed_skills).insert(key.to_string());
+    }
+
+    pub fn was_viewed(&self, key: &str) -> bool {
+        lock(&self.viewed_skills).contains(key)
+    }
+
+    pub fn add_todo_state(&self, todos: Vec<TodoItem>) {
+        *lock(&self.todos) = todos;
+    }
+}
+
+#[async_trait]
+pub trait Tool: Send + Sync {
+    fn schema(&self) -> ToolSchema;
+    fn toolset(&self) -> &'static str;
+    fn read_only(&self) -> bool {
+        false
+    }
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult;
+}
+
+#[derive(Default)]
+pub struct ToolRegistry {
+    tools: BTreeMap<String, Arc<dyn Tool>>,
+}
+
+impl ToolRegistry {
+    pub fn standard(cfg: &Config) -> Self {
+        let mut registry = Self::default();
+        // Machine and files.
+        registry.add(Arc::new(terminal::TerminalTool));
+        registry.add(Arc::new(files::ReadFileTool));
+        registry.add(Arc::new(files::WriteFileTool));
+        registry.add(Arc::new(files::PatchTool));
+        registry.add(Arc::new(search::SearchFilesTool));
+        // Web.
+        registry.add(Arc::new(web::WebFetchTool));
+        registry.add(Arc::new(web::WebSearchTool));
+        // Learning.
+        if cfg.memory.memory_enabled || cfg.memory.user_profile_enabled {
+            registry.add(Arc::new(memory_tool::MemoryTool));
+        }
+        if cfg.skills.enabled {
+            registry.add(Arc::new(skills_tool::SkillsListTool));
+            registry.add(Arc::new(skills_tool::SkillViewTool));
+            registry.add(Arc::new(skills_tool::SkillManageTool));
+        }
+        registry.add(Arc::new(session_search::SessionSearchTool));
+        registry.add(Arc::new(session_search::SessionReadTool));
+        registry.add(Arc::new(todo::TodoTool));
+        registry.add(Arc::new(delegate::DelegateTool));
+
+        registry.apply_config(cfg);
+        registry
+    }
+
+    /// Whitelist used by the post-turn reviewer. Read-only file access is
+    /// included so a skill patch can be grounded in the repository, but no
+    /// terminal, web, session or delegation tools are exposed.
+    pub fn for_review(cfg: &Config) -> Self {
+        let allowed: HashSet<&str> = [
+            "memory",
+            "skills_list",
+            "skill_view",
+            "skill_manage",
+            "read_file",
+            "search_files",
+        ]
+        .into_iter()
+        .collect();
+        let mut registry = Self::default();
+        let standard = Self::standard(cfg);
+        for (name, tool) in standard.tools {
+            if allowed.contains(name.as_str()) {
+                registry.tools.insert(name, tool);
+            }
+        }
+        registry
+    }
+
+    fn add(&mut self, tool: Arc<dyn Tool>) {
+        let name = tool.schema().name;
+        self.tools.insert(name, tool);
+    }
+
+    fn apply_config(&mut self, cfg: &Config) {
+        if !cfg.agent.toolsets.is_empty() {
+            let allowed: HashSet<&str> = cfg.agent.toolsets.iter().map(String::as_str).collect();
+            self.tools
+                .retain(|_, tool| allowed.contains(tool.toolset()));
+        }
+        for disabled in &cfg.agent.disabled_tools {
+            self.tools.remove(disabled);
+        }
+    }
+
+    pub fn schemas(&self) -> Vec<ToolSchema> {
+        self.tools.values().map(|tool| tool.schema()).collect()
+    }
+
+    pub fn schemas_without(&self, without: &[&str]) -> Vec<ToolSchema> {
+        self.tools
+            .iter()
+            .filter(|(name, _)| !without.contains(&name.as_str()))
+            .map(|(_, tool)| tool.schema())
+            .collect()
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.tools.keys().cloned().collect()
+    }
+
+    pub fn tools(&self) -> impl Iterator<Item = (&str, &Arc<dyn Tool>)> {
+        self.tools.iter().map(|(name, tool)| (name.as_str(), tool))
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.tools.contains_key(name)
+    }
+
+    pub fn is_read_only(&self, name: &str) -> bool {
+        self.tools
+            .get(name)
+            .map(|tool| tool.read_only())
+            .unwrap_or(false)
+    }
+
+    /// Executes one call with schema-level validation. Output is capped here so
+    /// a runaway command cannot flood the context window.
+    pub async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> ToolResult {
+        let Some(tool) = self.tools.get(&call.name) else {
+            return ToolResult::error(format!(
+                "unknown tool '{}'. Available tools: {}",
+                call.name,
+                self.tools.keys().cloned().collect::<Vec<_>>().join(", ")
+            ));
+        };
+        let args = match call.parsed_args() {
+            Ok(args) => args,
+            Err(err) => return ToolResult::error(err.to_string()),
+        };
+        let result = tool.execute(args, ctx).await;
+        let cap = ctx.cfg.security.max_tool_output_chars.max(1_000);
+        ToolResult {
+            output: truncate_chars(&result.output, cap),
+            is_error: result.is_error,
+        }
+    }
+
+    /// Executes every call from one assistant message. If all calls are
+    /// read-only they run concurrently (order preserved); otherwise the batch
+    /// is sequential so dependent edits stay deterministic.
+    pub async fn execute_all(&self, calls: &[ToolCall], ctx: &ToolContext) -> Vec<ToolResult> {
+        if calls.len() > 1 && calls.iter().all(|call| self.is_read_only(&call.name)) {
+            let futures = calls.iter().map(|call| self.execute(call, ctx));
+            futures::future::join_all(futures).await
+        } else {
+            let mut out = Vec::with_capacity(calls.len());
+            for call in calls {
+                out.push(self.execute(call, ctx).await);
+            }
+            out
+        }
+    }
+}
+
+/// Shared schema helpers.
+pub(crate) fn object_schema(properties: Value, required: &[&str]) -> Value {
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false
+    })
+}
+
+pub(crate) fn resolve_path(cwd: &std::path::Path, raw: &str) -> Result<PathBuf> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(anyhow!("path must not be empty"));
+    }
+    let path = std::path::Path::new(raw);
+    let expanded = if let Some(rest) = raw.strip_prefix("~/") {
+        crate::util::home_dir().join(rest)
+    } else {
+        path.to_path_buf()
+    };
+    Ok(if expanded.is_absolute() {
+        expanded
+    } else {
+        cwd.join(expanded)
+    })
+}

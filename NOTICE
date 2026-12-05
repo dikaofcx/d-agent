@@ -1,0 +1,17 @@
+D Agent
+Copyright (c) 2026 D Agent contributors
+
+This product includes design ideas and adapted prompt language from
+NousResearch/hermes-agent, Copyright (c) 2025 Nous Research, licensed under
+the MIT License. The implementation in this repository is independent Rust
+code; no Python source from that project is vendored.
+
+The Hermes Agent project:
+https://github.com/NousResearch/hermes-agent
+
+The full MIT license text for that project is reproduced in
+THIRD_PARTY_LICENSES.md.
+
+Bundled skills under assets/skills/ were written for D Agent. They are not
+copies of Hermes skills, though they follow the same progressive-disclosure
+format and learning philosophy.

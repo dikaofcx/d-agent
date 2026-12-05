@@ -1,0 +1,1077 @@
+//! The agent loop.
+//!
+//! One user turn is a tool-calling conversation against the provider chain.
+//! The system prompt is rendered once at session start and frozen; memory and
+//! skill changes reach disk immediately but never mutate the live prefix. After
+//! a meaningful turn the loop optionally forks a restricted learning review.
+
+use crate::config::Config;
+use crate::learning::{
+    review_transcript, review_trigger, run_review, ReviewJob, ReviewOutcome, ReviewSignals,
+};
+use crate::memory::MemoryStore;
+use crate::message::{estimate_request_tokens, ChatRequest, Message, Role, Usage};
+use crate::paths::Paths;
+use crate::prompt::{build_system_prompt, PromptInput};
+use crate::provider::{build_chain, ProviderChain};
+use crate::session::{LearningState, Session, SessionStore, TurnMetric};
+use crate::skills::SkillsStore;
+use crate::tools::{lock, Approver, DelegateRunner, ToolContext, ToolRegistry};
+use crate::util::{looks_like_correction, now_rfc3339, truncate_chars, truncate_head_tail};
+use anyhow::{anyhow, bail, Result};
+use async_trait::async_trait;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+pub trait AgentCallbacks: Send + Sync {
+    fn on_assistant_text(&self, _text: &str) {}
+    fn on_reasoning(&self, _text: &str) {}
+    fn on_tool_start(&self, _name: &str, _args: &str) {}
+    fn on_tool_result(&self, _name: &str, _output: &str, _is_error: bool) {}
+    fn on_status(&self, _text: &str) {}
+    fn on_learning(&self, _text: &str) {}
+}
+
+pub struct NoopCallbacks;
+
+impl AgentCallbacks for NoopCallbacks {}
+
+pub struct ConsoleCallbacks {
+    color: bool,
+    show_tool_args: bool,
+    show_reasoning: bool,
+    show_learning: bool,
+    quiet: bool,
+}
+
+impl ConsoleCallbacks {
+    pub fn new(cfg: &Config) -> Self {
+        Self {
+            color: cfg.ui.color && console::colors_enabled(),
+            show_tool_args: cfg.ui.show_tool_args,
+            show_reasoning: cfg.ui.show_reasoning,
+            show_learning: cfg.ui.show_learning,
+            quiet: false,
+        }
+    }
+
+    pub fn quiet() -> Self {
+        Self {
+            color: false,
+            show_tool_args: false,
+            show_reasoning: false,
+            show_learning: false,
+            quiet: true,
+        }
+    }
+
+    fn dim(&self, text: &str) -> String {
+        if self.color {
+            console::style(text).dim().to_string()
+        } else {
+            text.to_string()
+        }
+    }
+
+    fn red(&self, text: &str) -> String {
+        if self.color {
+            console::style(text).red().to_string()
+        } else {
+            text.to_string()
+        }
+    }
+
+    fn cyan(&self, text: &str) -> String {
+        if self.color {
+            console::style(text).cyan().to_string()
+        } else {
+            text.to_string()
+        }
+    }
+}
+
+impl AgentCallbacks for ConsoleCallbacks {
+    fn on_assistant_text(&self, text: &str) {
+        if !text.trim().is_empty() {
+            println!("\n{text}");
+        }
+    }
+
+    fn on_reasoning(&self, text: &str) {
+        if self.show_reasoning && !text.trim().is_empty() {
+            eprintln!(
+                "{}",
+                self.dim(&format!("[thinking] {}", truncate_chars(text, 800)))
+            );
+        }
+    }
+
+    fn on_tool_start(&self, name: &str, args: &str) {
+        if self.quiet {
+            return;
+        }
+        let preview = args.replace('\n', " ");
+        let preview = truncate_chars(&preview, 260);
+        if self.show_tool_args {
+            eprintln!(
+                "\n  {} {}{}",
+                self.dim("→"),
+                self.cyan(name),
+                self.dim(&format!(" {preview}"))
+            );
+        } else {
+            eprintln!("\n  {} {}", self.dim("→"), self.cyan(name));
+        }
+    }
+
+    fn on_tool_result(&self, name: &str, output: &str, is_error: bool) {
+        if self.quiet {
+            return;
+        }
+        let first = output
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("(no output)");
+        let line = truncate_chars(first.trim(), 220);
+        if is_error {
+            eprintln!("  {} {}: {}", self.red("✗"), name, self.red(&line));
+        } else {
+            eprintln!("  {} {}: {}", self.dim("✓"), name, self.dim(&line));
+        }
+    }
+
+    fn on_status(&self, text: &str) {
+        if !self.quiet {
+            eprintln!("{}", self.dim(&format!("  {text}")));
+        }
+    }
+
+    fn on_learning(&self, text: &str) {
+        if self.show_learning && !self.quiet {
+            eprintln!("\n{}", self.dim(text));
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AgentOptions {
+    pub interactive: bool,
+    pub automatic_learning: bool,
+    pub approver: Option<Arc<dyn Approver>>,
+    pub delegate_depth: usize,
+    pub cwd: Option<PathBuf>,
+    pub title: Option<String>,
+    pub quiet: bool,
+}
+
+impl Default for AgentOptions {
+    fn default() -> Self {
+        Self {
+            interactive: false,
+            automatic_learning: true,
+            approver: None,
+            delegate_depth: 0,
+            cwd: None,
+            title: None,
+            quiet: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TurnResult {
+    pub text: String,
+    pub session_id: String,
+    pub turns: usize,
+    pub tool_calls: usize,
+    pub usage: Usage,
+    pub provider: String,
+    pub model: String,
+    pub duration_ms: u64,
+    pub learning: Option<ReviewOutcome>,
+}
+
+pub struct Agent {
+    cfg: Arc<Config>,
+    paths: Paths,
+    sessions: Arc<SessionStore>,
+    memory: Arc<Mutex<MemoryStore>>,
+    skills: Arc<SkillsStore>,
+    providers: Arc<ProviderChain>,
+    tools: ToolRegistry,
+    session: Session,
+    cwd: PathBuf,
+    system_prompt: String,
+    history: Vec<Message>,
+    options: AgentOptions,
+    learning_state: LearningState,
+    /// Skills the user explicitly loaded with `/skill` or `/skill-name`.
+    /// Their content is injected into the transcript; they are seeded into the
+    /// next turn's viewed set so usage is counted and patching is allowed.
+    loaded_skills: HashSet<String>,
+}
+
+impl Agent {
+    pub fn new(cfg: Config, paths: Paths, options: AgentOptions) -> Result<Self> {
+        Self::new_inner(Arc::new(cfg), paths, options, None, None, None)
+    }
+
+    pub fn resume(
+        cfg: Config,
+        paths: Paths,
+        options: AgentOptions,
+        session_id: &str,
+    ) -> Result<Self> {
+        Self::new_inner(
+            Arc::new(cfg),
+            paths,
+            options,
+            Some(session_id.to_string()),
+            None,
+            None,
+        )
+    }
+
+    pub fn resume_latest(cfg: Config, paths: Paths, options: AgentOptions) -> Result<Self> {
+        let store = SessionStore::open(&paths.state_db())?;
+        let session = store
+            .latest_session()?
+            .ok_or_else(|| anyhow!("no previous session found"))?;
+        drop(store);
+        Self::resume(cfg, paths, options, &session.id)
+    }
+
+    fn new_inner(
+        cfg: Arc<Config>,
+        paths: Paths,
+        options: AgentOptions,
+        resume_id: Option<String>,
+        providers: Option<Arc<ProviderChain>>,
+        parent_id: Option<String>,
+    ) -> Result<Self> {
+        cfg.validate()?;
+        let sessions = Arc::new(SessionStore::open(&paths.state_db())?);
+        let memory = Arc::new(Mutex::new(MemoryStore::load(
+            paths.clone(),
+            cfg.memory.clone(),
+        )));
+        let skills = Arc::new(SkillsStore::new(paths.clone(), cfg.skills.clone()));
+        skills.seed_bundled().ok();
+        let providers = match providers {
+            Some(providers) => providers,
+            None => Arc::new(build_chain(&cfg, None)?),
+        };
+        let cwd = match resume_id.as_deref() {
+            Some(id) => {
+                let session = sessions
+                    .get_session(id)?
+                    .ok_or_else(|| anyhow!("session '{id}' not found"))?;
+                PathBuf::from(&session.cwd)
+            }
+            None => options
+                .cwd
+                .clone()
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from(".")),
+        };
+        let cwd = if cwd.exists() {
+            cwd.canonicalize().unwrap_or(cwd)
+        } else {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        };
+
+        let session = match resume_id.as_deref() {
+            Some(id) => sessions
+                .get_session(id)?
+                .ok_or_else(|| anyhow!("session '{id}' not found"))?,
+            None => sessions.create_session(
+                options.title.as_deref().unwrap_or("New session"),
+                &providers.primary_model(),
+                &providers.primary_provider(),
+                &cwd,
+                "cli",
+                parent_id.as_deref(),
+            )?,
+        };
+        let learning_state = sessions.learning_state(&session.id).unwrap_or_default();
+        let skills_index = skills.render_index(
+            &cwd,
+            &sessions
+                .all_skill_stats()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|stat| (stat.name.clone(), stat))
+                .collect::<HashMap<_, _>>(),
+        );
+        let memory_block = lock(&memory).render_prompt();
+        let system_prompt = build_system_prompt(
+            &cfg,
+            &paths,
+            &PromptInput {
+                session_id: session.id.clone(),
+                model: providers.primary_model(),
+                provider: providers.primary_provider(),
+                cwd: cwd.clone(),
+                memory_block,
+                skills_index,
+            },
+        );
+
+        let mut history = Vec::new();
+        if resume_id.is_some() {
+            let active = sessions.load_active_history(&session.id)?;
+            if let Some(summary) = active.summary {
+                history.push(summary_message(&summary));
+            }
+            history.extend(active.messages);
+        }
+
+        let tools = ToolRegistry::standard(&cfg);
+        Ok(Self {
+            cfg,
+            paths,
+            sessions,
+            memory,
+            skills,
+            providers,
+            tools,
+            session,
+            cwd,
+            system_prompt,
+            history,
+            options,
+            learning_state,
+            loaded_skills: HashSet::new(),
+        })
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session.id
+    }
+
+    pub fn system_prompt(&self) -> &str {
+        &self.system_prompt
+    }
+
+    pub fn cwd(&self) -> &std::path::Path {
+        &self.cwd
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+
+    pub fn paths(&self) -> &Paths {
+        &self.paths
+    }
+
+    pub fn history(&self) -> &[Message] {
+        &self.history
+    }
+
+    pub fn model(&self) -> String {
+        self.providers.primary_model()
+    }
+
+    pub fn provider(&self) -> String {
+        self.providers.primary_provider()
+    }
+
+    pub fn skills_count(&self) -> usize {
+        self.skills.list(&self.cwd).len()
+    }
+
+    pub fn tool_registry(&self) -> &ToolRegistry {
+        &self.tools
+    }
+
+    pub fn learning_state(&self) -> &LearningState {
+        &self.learning_state
+    }
+
+    /// Loads a skill into the live conversation at the user's request.
+    /// The system prompt's skill index stays frozen, but the full procedure is
+    /// now present for the next model turn and the load is counted in stats.
+    pub fn inject_skill(&mut self, name: &str) -> Result<String> {
+        let view = self.skills.view(name, None, &self.cwd)?;
+        let content = truncate_head_tail(&view.content, 40_000);
+        self.persist(Message::user(format!(
+            "[The user loaded skill '{}' into this conversation. Follow it when relevant.]\n\n{}",
+            view.meta.name, content
+        )))?;
+        let _ = self.sessions.bump_skill_view(&view.meta.name);
+        self.loaded_skills.insert(view.meta.name.clone());
+        Ok(view.meta.name)
+    }
+
+    fn make_tool_context(&mut self) -> Result<ToolContext> {
+        let preloaded = std::mem::take(&mut self.loaded_skills);
+        let todos = self.sessions.todos(&self.session.id).unwrap_or_default();
+        let delegate = if self.options.delegate_depth < 2 {
+            Some(Arc::new(SubagentRunner {
+                cfg: self.cfg.clone(),
+                paths: self.paths.clone(),
+                providers: self.providers.clone(),
+                depth: self.options.delegate_depth,
+            }) as Arc<dyn DelegateRunner>)
+        } else {
+            None
+        };
+        Ok(ToolContext {
+            paths: self.paths.clone(),
+            cwd: self.cwd.clone(),
+            session_id: self.session.id.clone(),
+            cfg: self.cfg.clone(),
+            viewed_skills: Arc::new(Mutex::new(preloaded)),
+            sessions: self.sessions.clone(),
+            memory: self.memory.clone(),
+            skills: self.skills.clone(),
+            todos: Arc::new(Mutex::new(todos)),
+            autonomous: false,
+            interactive: self.options.interactive,
+            approver: self.options.approver.clone(),
+            delegate,
+        })
+    }
+
+    fn persist(&mut self, message: Message) -> Result<()> {
+        self.sessions.append_message(&self.session.id, &message)?;
+        self.history.push(message);
+        Ok(())
+    }
+
+    pub async fn run_turn(
+        &mut self,
+        input: &str,
+        callbacks: &dyn AgentCallbacks,
+    ) -> Result<TurnResult> {
+        let started = Instant::now();
+        let input = input.trim();
+        if input.is_empty() {
+            bail!("empty input");
+        }
+        if self.session.title == "New session" {
+            let title =
+                truncate_chars(input.lines().next().unwrap_or(input), 72).replace('\n', " ");
+            self.sessions.set_title(&self.session.id, &title)?;
+            self.session.title = title;
+        }
+        self.persist(Message::user(input))?;
+
+        let ctx = self.make_tool_context()?;
+        let mut usage = Usage::default();
+        let mut turns = 0usize;
+        let mut tool_calls_total = 0usize;
+        let mut tool_errors = 0usize;
+        let final_text;
+        let mut last_provider;
+        let mut last_model;
+        let max_turns = self.cfg.agent.max_turns.max(1);
+
+        loop {
+            turns += 1;
+            if turns > max_turns {
+                return Err(anyhow!(
+                    "agent reached the maximum of {max_turns} tool turns without a final answer. \
+                     The session is saved; raise agent.max_turns or ask the agent to continue."
+                ));
+            }
+            self.maybe_compress(callbacks, false).await?;
+            let request = ChatRequest {
+                model: self.providers.primary_model(),
+                system: self.system_prompt.clone(),
+                messages: self.history.clone(),
+                tools: self.tools.schemas(),
+                max_tokens: self.cfg.agent.max_tokens,
+                temperature: self.cfg.agent.temperature,
+            };
+            let response = self.providers.complete(request).await?;
+            last_provider = response.provider.clone();
+            last_model = response.model.clone();
+            let assistant = response.response;
+            usage += assistant.usage.clone();
+            if let Some(reasoning) = &assistant.reasoning {
+                callbacks.on_reasoning(reasoning);
+            }
+            if !assistant.content.trim().is_empty() {
+                callbacks.on_assistant_text(&assistant.content);
+            }
+            let message = Message {
+                role: Role::Assistant,
+                content: assistant.content.clone(),
+                tool_calls: if assistant.tool_calls.is_empty() {
+                    None
+                } else {
+                    Some(assistant.tool_calls.clone())
+                },
+                tool_call_id: None,
+                name: None,
+                reasoning: assistant.reasoning.clone(),
+            };
+            self.persist(message)?;
+
+            if assistant.tool_calls.is_empty() {
+                final_text = assistant.content;
+                break;
+            }
+            tool_calls_total += assistant.tool_calls.len();
+            for call in &assistant.tool_calls {
+                callbacks.on_tool_start(&call.name, &call.arguments);
+            }
+            let results = self.tools.execute_all(&assistant.tool_calls, &ctx).await;
+            for (call, result) in assistant.tool_calls.iter().zip(results) {
+                if result.is_error {
+                    tool_errors += 1;
+                }
+                callbacks.on_tool_result(&call.name, &result.output, result.is_error);
+                self.persist(Message::tool(call, result.to_message()))?;
+            }
+        }
+
+        let viewed = {
+            let set = lock(&ctx.viewed_skills);
+            set.iter()
+                .filter(|key| !key.contains(':'))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        for name in &viewed {
+            let _ = self.sessions.record_skill_outcome(name, tool_errors == 0);
+        }
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let _ = self.sessions.record_turn(&TurnMetric {
+            session_id: self.session.id.clone(),
+            turn: turns,
+            prompt_tokens: usage.prompt_tokens,
+            completion_tokens: usage.completion_tokens,
+            tool_calls: tool_calls_total as u64,
+            duration_ms,
+            model: last_model.clone(),
+            created_at: now_rfc3339(),
+        });
+
+        let mut learning = None;
+        if self.options.automatic_learning && self.cfg.learning.enabled {
+            let user_turns = self
+                .sessions
+                .count_user_turns(&self.session.id)
+                .unwrap_or(1);
+            let signals = ReviewSignals {
+                correction: looks_like_correction(input),
+                tool_calls: tool_calls_total,
+                skills_used: !viewed.is_empty(),
+                user_turns,
+            };
+            if let Some(reason) = review_trigger(&self.cfg.learning, &self.learning_state, &signals)
+            {
+                if self.cfg.learning.verbose {
+                    callbacks.on_status(&format!("Learning review triggered ({reason})…"));
+                }
+                match self.run_review_with_reason(&reason).await {
+                    Ok(outcome) => {
+                        self.mark_review_done(user_turns);
+                        callbacks.on_learning(&outcome.notice());
+                        learning = Some(outcome);
+                    }
+                    Err(err) => {
+                        callbacks.on_status(&format!("Learning review failed: {err:#}"));
+                    }
+                }
+            }
+        }
+
+        Ok(TurnResult {
+            text: final_text,
+            session_id: self.session.id.clone(),
+            turns,
+            tool_calls: tool_calls_total,
+            usage,
+            provider: last_provider,
+            model: last_model,
+            duration_ms: started.elapsed().as_millis() as u64,
+            learning,
+        })
+    }
+
+    async fn run_review_with_reason(&self, reason: &str) -> Result<ReviewOutcome> {
+        let transcript = review_transcript(&self.history, self.cfg.learning.transcript_chars);
+        run_review(ReviewJob {
+            cfg: self.cfg.clone(),
+            paths: self.paths.clone(),
+            cwd: self.cwd.clone(),
+            sessions: self.sessions.clone(),
+            memory: self.memory.clone(),
+            skills: self.skills.clone(),
+            providers: self.providers.clone(),
+            parent_session: self.session.id.clone(),
+            transcript,
+            reason: reason.to_string(),
+            approver: self.options.approver.clone(),
+        })
+        .await
+    }
+
+    fn mark_review_done(&mut self, user_turns: usize) {
+        self.learning_state.last_review_turn = user_turns;
+        self.learning_state.reviews += 1;
+        let _ = self
+            .sessions
+            .set_learning_state(&self.session.id, &self.learning_state);
+    }
+
+    pub async fn manual_review(&mut self, callbacks: &dyn AgentCallbacks) -> Result<ReviewOutcome> {
+        if !self.cfg.memory.memory_enabled
+            && !self.cfg.memory.user_profile_enabled
+            && !self.cfg.skills.enabled
+        {
+            bail!("memory and skills are both disabled; nothing to review into");
+        }
+        callbacks.on_status("Running a learning review on the current session…");
+        let outcome = self.run_review_with_reason("manual /refine").await?;
+        let user_turns = self
+            .sessions
+            .count_user_turns(&self.session.id)
+            .unwrap_or(0);
+        self.mark_review_done(user_turns);
+        callbacks.on_learning(&outcome.notice());
+        Ok(outcome)
+    }
+
+    pub async fn compact(&mut self, callbacks: &dyn AgentCallbacks) -> Result<bool> {
+        self.maybe_compress(callbacks, true).await
+    }
+
+    async fn maybe_compress(
+        &mut self,
+        callbacks: &dyn AgentCallbacks,
+        force: bool,
+    ) -> Result<bool> {
+        let window = self
+            .providers
+            .context_window()
+            .min(self.cfg.agent.context_window)
+            .max(8_000);
+        let limit = (window as f64 * self.cfg.agent.compress_at).max(2_000.0) as usize;
+        let estimated = estimate_request_tokens(&self.system_prompt, &self.history);
+        if !force && estimated < limit {
+            return Ok(false);
+        }
+        let protect = self.cfg.agent.protect_last_n.max(4);
+        if self.history.len() <= protect + 1 {
+            return Ok(false);
+        }
+        let mut split = self.history.len().saturating_sub(protect);
+        while split > 0 && self.history[split].role == Role::Tool {
+            split -= 1;
+        }
+        if split == 0 {
+            return Ok(false);
+        }
+        if self.cfg.learning.verbose || force {
+            callbacks.on_status(&format!(
+                "Compacting {} earlier messages (context ~{} tokens)…",
+                split, estimated
+            ));
+        }
+        let transcript = review_transcript(&self.history[..split], (window * 3).max(12_000));
+        let summary = self.summarize_for_compaction(&transcript).await;
+        let Some(_cutoff) = self
+            .sessions
+            .commit_compaction(&self.session.id, &summary, protect)?
+        else {
+            return Ok(false);
+        };
+        let active = self.sessions.load_active_history(&self.session.id)?;
+        self.history.clear();
+        if let Some(summary) = active.summary {
+            self.history.push(summary_message(&summary));
+        }
+        self.history.extend(active.messages);
+        Ok(true)
+    }
+
+    async fn summarize_for_compaction(&self, transcript: &str) -> String {
+        let request = ChatRequest {
+            model: self.providers.primary_model(),
+            system: "You compress conversations for an AI agent. Write a dense, factual summary that \
+                     preserves: the user's requests and stated preferences, decisions and their reasons, \
+                     files and paths touched, commands run and their results, errors fixed, and any \
+                     unfinished work. No commentary, no markdown headings, no invented facts. Use short \
+                     labeled bullets."
+                .to_string(),
+            messages: vec![Message::user(format!(
+                "Summarize this conversation excerpt:\n\n{transcript}"
+            ))],
+            tools: vec![],
+            max_tokens: 2_000,
+            temperature: Some(0.2),
+        };
+        match self.providers.complete(request).await {
+            Ok(response) if !response.response.content.trim().is_empty() => {
+                response.response.content.trim().to_string()
+            }
+            Ok(_) => local_summary(transcript),
+            Err(_) => local_summary(transcript),
+        }
+    }
+}
+
+struct SubagentRunner {
+    cfg: Arc<Config>,
+    paths: Paths,
+    providers: Arc<ProviderChain>,
+    depth: usize,
+}
+
+#[async_trait]
+impl DelegateRunner for SubagentRunner {
+    async fn run(
+        &self,
+        goal: &str,
+        context: Option<&str>,
+        _parent: &ToolContext,
+    ) -> Result<String> {
+        if self.depth >= 2 {
+            bail!("delegation depth limit reached");
+        }
+        let mut prompt = format!(
+            "You are a child agent working on one self-contained subtask. Do not ask the user \
+             questions; make reasonable decisions and verify your work. When finished, return a \
+             concise report: what you did, what you found, and anything the parent must know.\n\n\
+             Goal:\n{goal}"
+        );
+        if let Some(context) = context.map(str::trim).filter(|c| !c.is_empty()) {
+            prompt.push_str(&format!("\n\nContext from the parent:\n{context}"));
+        }
+        let options = AgentOptions {
+            interactive: false,
+            automatic_learning: false,
+            approver: _parent.approver.clone(),
+            delegate_depth: self.depth + 1,
+            cwd: Some(_parent.cwd.clone()),
+            title: Some(format!("Subagent: {}", truncate_chars(goal, 60))),
+            quiet: true,
+        };
+        let mut agent = Agent::new_inner(
+            self.cfg.clone(),
+            self.paths.clone(),
+            options,
+            None,
+            Some(self.providers.clone()),
+            Some(_parent.session_id.clone()),
+        )?;
+        let result = agent.run_turn(&prompt, &NoopCallbacks).await?;
+        if result.text.trim().is_empty() {
+            bail!("child agent produced no report");
+        }
+        Ok(result.text)
+    }
+}
+
+fn summary_message(summary: &str) -> Message {
+    Message::user(format!(
+        "[Earlier conversation summary — older messages were compacted and remain searchable with \
+         session_search]\n\n{summary}"
+    ))
+}
+
+fn local_summary(transcript: &str) -> String {
+    let tail = transcript
+        .lines()
+        .rev()
+        .take(80)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "[Compaction summary generated locally because the provider was unavailable. Recent excerpt:]\n{}",
+        truncate_head_tail(&tail, 4_000)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::{ChatResponse, ToolCall, Usage};
+    use crate::provider::{Provider, ProviderError};
+    use crate::session::SessionStore;
+    use serde_json::Value;
+    use std::collections::VecDeque;
+    use tempfile::TempDir;
+
+    struct MockProvider {
+        script: Mutex<VecDeque<ChatResponse>>,
+        requests: Mutex<Vec<ChatRequest>>,
+    }
+
+    impl MockProvider {
+        fn new(script: Vec<ChatResponse>) -> Self {
+            Self {
+                script: Mutex::new(script.into()),
+                requests: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Provider for MockProvider {
+        fn name(&self) -> &str {
+            "mock"
+        }
+
+        fn model(&self) -> &str {
+            "mock-1"
+        }
+
+        fn context_window(&self) -> usize {
+            32_768
+        }
+
+        async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, ProviderError> {
+            self.requests.lock().unwrap().push(request.clone());
+            Ok(self
+                .script
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| text_response("(mock script exhausted)")))
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingCallbacks {
+        answers: Mutex<Vec<String>>,
+        tool_events: Mutex<Vec<(String, bool)>>,
+    }
+
+    impl AgentCallbacks for RecordingCallbacks {
+        fn on_assistant_text(&self, text: &str) {
+            self.answers.lock().unwrap().push(text.to_string());
+        }
+
+        fn on_tool_result(&self, name: &str, _output: &str, is_error: bool) {
+            self.tool_events
+                .lock()
+                .unwrap()
+                .push((name.to_string(), is_error));
+        }
+    }
+
+    fn text_response(content: impl Into<String>) -> ChatResponse {
+        ChatResponse {
+            content: content.into(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            usage: Usage {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                total_tokens: 15,
+            },
+            finish_reason: Some("stop".into()),
+        }
+    }
+
+    fn tool_response(name: &str, arguments: Value) -> ChatResponse {
+        ChatResponse {
+            content: String::new(),
+            reasoning: None,
+            tool_calls: vec![ToolCall {
+                id: format!("call_{name}"),
+                name: name.to_string(),
+                arguments: arguments.to_string(),
+            }],
+            usage: Usage {
+                prompt_tokens: 12,
+                completion_tokens: 4,
+                total_tokens: 16,
+            },
+            finish_reason: Some("tool_calls".into()),
+        }
+    }
+
+    fn setup(
+        script: Vec<ChatResponse>,
+    ) -> (TempDir, Arc<Config>, Paths, Arc<MockProvider>, PathBuf) {
+        let tmp = TempDir::new().unwrap();
+        let paths = Paths::discover(Some(tmp.path().to_path_buf()), Some("test".into())).unwrap();
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let cfg = Arc::new(Config::defaults());
+        let mock = Arc::new(MockProvider::new(script));
+        (tmp, cfg, paths, mock, work)
+    }
+
+    fn agent_with(
+        cfg: Arc<Config>,
+        paths: &Paths,
+        mock: &Arc<MockProvider>,
+        work: &std::path::Path,
+        learning: bool,
+    ) -> Agent {
+        let chain = Arc::new(ProviderChain::new(vec![mock.clone()]));
+        let options = AgentOptions {
+            interactive: false,
+            automatic_learning: learning,
+            approver: None,
+            delegate_depth: 0,
+            cwd: Some(work.to_path_buf()),
+            title: None,
+            quiet: true,
+        };
+        Agent::new_inner(cfg, paths.clone(), options, None, Some(chain), None).unwrap()
+    }
+
+    #[tokio::test]
+    async fn turn_persists_and_keeps_frozen_prompt() {
+        let (_tmp, cfg, paths, mock, work) = setup(vec![text_response("hello there")]);
+        let mut agent = agent_with(cfg.clone(), &paths, &mock, &work, false);
+        let frozen = agent.system_prompt().to_string();
+        assert!(!frozen.contains("User prefers Rust"));
+
+        // A memory write reaches disk but must not mutate the live prefix.
+        {
+            let mut memory = lock(&agent.memory);
+            assert!(
+                memory
+                    .add(crate::memory::MemoryTarget::User, "User prefers Rust")
+                    .success
+            );
+        }
+
+        let callbacks = RecordingCallbacks::default();
+        let result = agent.run_turn("Say hi", &callbacks).await.unwrap();
+        assert_eq!(result.text, "hello there");
+        assert_eq!(result.turns, 1);
+        assert_eq!(agent.system_prompt(), frozen);
+        assert!(!agent.system_prompt().contains("User prefers Rust"));
+
+        let requests = mock.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].system, frozen);
+        assert_eq!(requests[0].model, "mock-1");
+        assert!(requests[0]
+            .tools
+            .iter()
+            .any(|tool| tool.name == "read_file"));
+        assert_eq!(requests[0].messages.last().unwrap().role, Role::User);
+        drop(requests);
+
+        let store = SessionStore::open(&paths.state_db()).unwrap();
+        let messages = store.session_messages(agent.session_id(), 10).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, Role::User);
+        assert_eq!(messages[0].content, "Say hi");
+        assert_eq!(messages[1].role, Role::Assistant);
+        assert_eq!(messages[1].content, "hello there");
+        assert_eq!(store.count_user_turns(agent.session_id()).unwrap(), 1);
+
+        // A fresh session loads the new memory fact into its prompt.
+        let mock2 = Arc::new(MockProvider::new(vec![text_response("ok")]));
+        let fresh = agent_with(cfg, &paths, &mock2, &work, false);
+        assert!(fresh.system_prompt().contains("User prefers Rust"));
+    }
+
+    #[tokio::test]
+    async fn slash_loaded_skill_enters_context_and_stats() {
+        let (_tmp, cfg, paths, mock, work) = setup(vec![text_response("ready")]);
+        let mut agent = agent_with(cfg, &paths, &mock, &work, false);
+        let frozen = agent.system_prompt().to_string();
+        let name = agent.inject_skill("d-agent-help").unwrap();
+        assert_eq!(name, "d-agent-help");
+        assert_eq!(agent.system_prompt(), frozen);
+        assert!(agent
+            .history()
+            .iter()
+            .any(|m| m.role == Role::User && m.content.contains("d-agent-help")));
+        let callbacks = RecordingCallbacks::default();
+        agent.run_turn("Now use it", &callbacks).await.unwrap();
+        let requests = mock.requests.lock().unwrap();
+        assert!(requests[0]
+            .messages
+            .iter()
+            .any(|m| m.content.contains("When to Use")));
+        drop(requests);
+        let store = SessionStore::open(&paths.state_db()).unwrap();
+        let stats = store.all_skill_stats().unwrap();
+        assert!(stats
+            .iter()
+            .any(|s| s.name == "d-agent-help" && s.uses >= 1));
+    }
+
+    #[tokio::test]
+    async fn tool_call_roundtrip_is_persisted() {
+        let (_tmp, cfg, paths, mock, work) = setup(vec![
+            tool_response("read_file", serde_json::json!({"path": "note.txt"})),
+            text_response("The file says hello."),
+        ]);
+        std::fs::write(work.join("note.txt"), "hello\n").unwrap();
+        let mut agent = agent_with(cfg, &paths, &mock, &work, false);
+        let callbacks = RecordingCallbacks::default();
+        let result = agent.run_turn("Read note.txt", &callbacks).await.unwrap();
+        assert_eq!(result.text, "The file says hello.");
+        assert_eq!(result.tool_calls, 1);
+        assert_eq!(
+            callbacks.tool_events.lock().unwrap().as_slice(),
+            &[("read_file".to_string(), false)]
+        );
+
+        let requests = mock.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let second = &requests[1].messages;
+        assert!(second.iter().any(|m| m.role == Role::Tool
+            && m.name.as_deref() == Some("read_file")
+            && m.content.contains("hello")));
+        drop(requests);
+
+        let store = SessionStore::open(&paths.state_db()).unwrap();
+        let messages = store.session_messages(agent.session_id(), 20).unwrap();
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[1].role, Role::Assistant);
+        assert!(messages[1].tool_calls.is_some());
+        assert_eq!(messages[2].role, Role::Tool);
+    }
+
+    #[tokio::test]
+    async fn automatic_review_saves_memory_and_reports() {
+        let (_tmp, cfg, paths, mock, work) = setup(vec![
+            text_response("Done."),
+            tool_response(
+                "memory",
+                serde_json::json!({
+                    "target": "memory",
+                    "operations": [{"action": "add", "content": "Workspace uses pnpm"}]
+                }),
+            ),
+            text_response("Saved one environment fact."),
+        ]);
+        let mut agent = agent_with(cfg, &paths, &mock, &work, true);
+        let callbacks = RecordingCallbacks::default();
+        let result = agent
+            .run_turn("No, that is wrong. Please fix the build.", &callbacks)
+            .await
+            .unwrap();
+        let review = result.learning.expect("review should run on a correction");
+        assert!(!review.changes.is_empty(), "{review:#?}");
+        assert!(review.summary.contains("Saved"));
+        assert!(lock(&agent.memory)
+            .render_prompt()
+            .contains("Workspace uses pnpm"));
+        assert!(agent.learning_state().reviews >= 1);
+
+        let store = SessionStore::open(&paths.state_db()).unwrap();
+        let sessions = store.list_sessions(10, true).unwrap();
+        assert!(sessions.iter().any(|s| s.platform == "review"));
+        let events = store.learning_events(50, None).unwrap();
+        assert!(events.iter().any(|e| e.kind == "memory_add"));
+        assert!(events.iter().any(|e| e.kind == "review"));
+        assert_eq!(callbacks.answers.lock().unwrap()[0], "Done.");
+    }
+}

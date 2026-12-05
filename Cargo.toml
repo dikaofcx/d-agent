@@ -1,0 +1,59 @@
+[package]
+name = "d-agent"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "D Agent — a self-improving terminal agent in Rust. The agent that grows with you."
+license = "MIT"
+repository = "https://github.com/d-agent/d-agent"
+keywords = ["agent", "llm", "ai", "rust", "harness"]
+categories = ["command-line-utilities", "development-tools"]
+
+[[bin]]
+name = "d-agent"
+path = "src/main.rs"
+
+[lib]
+name = "d_agent"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+console = "0.15"
+dirs = "6"
+futures = "0.3"
+globset = "0.4"
+ignore = "0.4"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+rustyline = "14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+uuid = { version = "1", features = ["v4"] }
+walkdir = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev]
+opt-level = 1

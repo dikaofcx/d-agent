@@ -1,0 +1,1334 @@
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Args, Parser, Subcommand};
+use d_agent::agent::{Agent, AgentOptions, ConsoleCallbacks, NoopCallbacks};
+use d_agent::config::Config;
+use d_agent::memory::{MemoryStore, MemoryTarget};
+use d_agent::message::{ChatRequest, Message, Role};
+use d_agent::paths::Paths;
+use d_agent::session::SessionStore;
+use d_agent::skills::SkillsStore;
+use d_agent::tools::Approver;
+use d_agent::util::truncate_chars;
+use d_agent::VERSION;
+use rustyline::config::Configurer;
+use rustyline::error::ReadlineError;
+use rustyline::DefaultEditor;
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "d-agent",
+    version,
+    about = "D Agent — a self-improving terminal agent in Rust",
+    long_about = "D Agent learns from every session: curated memory, progressive skills, full-text \
+                  session history, and a post-turn learning review. Run without a subcommand for \
+                  interactive chat."
+)]
+struct Cli {
+    #[arg(long, global = true, value_name = "DIR", env = "D_AGENT_HOME")]
+    home: Option<PathBuf>,
+    #[arg(long, global = true, value_name = "NAME", env = "D_AGENT_PROFILE")]
+    profile: Option<String>,
+    /// provider/model for this run (e.g. openrouter/anthropic/claude-sonnet-4.5).
+    #[arg(long, global = true, value_name = "REF")]
+    model: Option<String>,
+    /// Provider name for this run.
+    #[arg(long, global = true, value_name = "NAME")]
+    provider: Option<String>,
+    /// Skip approval prompts for dangerous commands (this run only).
+    #[arg(long, global = true)]
+    yolo: bool,
+    /// Disable the automatic post-turn learning review for this run.
+    #[arg(long, global = true)]
+    no_learning: bool,
+    /// Hide tool activity; final answers still print.
+    #[arg(long, global = true)]
+    quiet: bool,
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum Commands {
+    /// Interactive chat (default) or a one-shot prompt with -p.
+    Chat(ChatArgs),
+    /// Send one prompt, print the answer, and exit.
+    Run(RunArgs),
+    /// List, inspect, search or delete sessions.
+    Sessions {
+        #[command(subcommand)]
+        cmd: SessionCmd,
+    },
+    /// Inspect or edit persistent memory.
+    Memory {
+        #[command(subcommand)]
+        cmd: MemoryCmd,
+    },
+    /// List, inspect or archive skills.
+    Skills {
+        #[command(subcommand)]
+        cmd: SkillsCmd,
+    },
+    /// Inspect or change configuration.
+    Config {
+        #[command(subcommand)]
+        cmd: ConfigCmd,
+    },
+    /// Show or set the provider/model.
+    Model {
+        /// provider/model reference. Omit to show the current model.
+        reference: Option<String>,
+    },
+    /// Show cumulative learning and usage statistics.
+    Insights,
+    /// Show the chronological learning journal.
+    Journey {
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+    },
+    /// Check configuration, database, credentials, skills and writability.
+    Doctor {
+        /// Send one tiny completion to verify the provider (costs tokens).
+        #[arg(long)]
+        network: bool,
+    },
+    /// List available tools and their toolsets.
+    Tools,
+    /// Author or update a skill for a topic.
+    Learn { topic: Vec<String> },
+    /// Force a learning review on a session (defaults to the latest).
+    Refine {
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// Print version information.
+    Version,
+}
+
+#[derive(Args, Debug, Clone)]
+struct ChatArgs {
+    /// One-shot prompt instead of interactive mode.
+    #[arg(short = 'p', long)]
+    prompt: Option<String>,
+    /// Resume the most recent session.
+    #[arg(short = 'c', long = "continue")]
+    continue_session: bool,
+    /// Resume a specific session id.
+    #[arg(long)]
+    session: Option<String>,
+}
+
+#[derive(Args, Debug, Clone)]
+struct RunArgs {
+    /// Prompt text.
+    #[arg(required = true)]
+    prompt: Vec<String>,
+    /// Resume a specific session instead of starting a new one.
+    #[arg(long)]
+    session: Option<String>,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum SessionCmd {
+    /// List recent sessions.
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Include internal learning-review sessions.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Show a session transcript.
+    Show {
+        id: String,
+        #[arg(long, default_value_t = 80)]
+        limit: usize,
+    },
+    /// Search messages across all sessions.
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Delete a session and its messages.
+    Delete {
+        id: String,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum MemoryCmd {
+    /// Show both memory stores with usage.
+    Show,
+    /// Add a fact (defaults to MEMORY.md).
+    Add {
+        #[arg(long)]
+        user: bool,
+        text: Vec<String>,
+    },
+    /// Remove an entry by unique substring (defaults to MEMORY.md).
+    Remove {
+        #[arg(long)]
+        user: bool,
+        text: Vec<String>,
+    },
+    /// Print the memory file paths.
+    Path,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum SkillsCmd {
+    /// List installed skills.
+    List,
+    /// Print a skill's SKILL.md and support files.
+    View { name: String },
+    /// Print the skills directory.
+    Path,
+    /// Archive a local skill (moves it to .archive).
+    Archive {
+        name: String,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum ConfigCmd {
+    /// Print the effective configuration (secrets redacted).
+    Show,
+    /// Read one dotted key.
+    Get { key: String },
+    /// Set one dotted key (TOML scalar or JSON array/object).
+    Set { key: String, value: String },
+    /// Print the config file path.
+    Path,
+}
+
+#[cfg(unix)]
+fn reset_sigpipe() {
+    // Rust ignores SIGPIPE by default, so `d-agent tools | head` would panic
+    // on a closed stdout. Restore the conventional Unix behavior instead.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+#[cfg(not(unix))]
+fn reset_sigpipe() {}
+
+#[tokio::main]
+async fn main() {
+    reset_sigpipe();
+    if let Err(err) = run().await {
+        eprintln!("d-agent: {err:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<()> {
+    let cli = Cli::parse();
+    let paths = Paths::discover(cli.home.clone(), cli.profile.clone())?;
+    let existed = paths.config_file().exists();
+    let mut cfg = Config::load(&paths)?;
+    if !existed {
+        // Persist detected defaults without any resolved secret.
+        let mut initial = Config::defaults();
+        initial.agent.provider = cfg.agent.provider.clone();
+        initial.agent.model = cfg.agent.model.clone();
+        initial.save(&paths)?;
+        ensure_env_example(&paths)?;
+    }
+
+    if let Some(provider) = &cli.provider {
+        if !cfg.providers.contains_key(provider) {
+            bail!(
+                "unknown provider '{provider}'. Known providers: {}",
+                known_providers(&cfg)
+            );
+        }
+        if cli.model.is_none() {
+            if let Some(default) = default_model_for(provider) {
+                cfg.agent.model = default.to_string();
+            }
+        }
+        cfg.agent.provider = provider.clone();
+    }
+    if let Some(model) = &cli.model {
+        if cli.provider.is_some() {
+            cfg.agent.model = model.clone();
+        } else {
+            apply_model_setting(&mut cfg, model)?;
+        }
+    }
+    if cli.yolo {
+        cfg.security.approval_mode = d_agent::config::ApprovalMode::Never;
+    }
+
+    match cli.command.clone() {
+        None | Some(Commands::Chat(_)) => {
+            let args = match cli.command.clone() {
+                Some(Commands::Chat(args)) => args,
+                _ => ChatArgs {
+                    prompt: None,
+                    continue_session: false,
+                    session: None,
+                },
+            };
+            let choice = if let Some(session) = args.session {
+                SessionChoice::Id(session)
+            } else if args.continue_session {
+                SessionChoice::Latest
+            } else {
+                SessionChoice::New
+            };
+            if let Some(prompt) = args.prompt {
+                one_shot(&cfg, &paths, &cli, &prompt, choice).await
+            } else {
+                interactive(cfg, paths, cli).await
+            }
+        }
+        Some(Commands::Run(args)) => {
+            let choice = args
+                .session
+                .map(SessionChoice::Id)
+                .unwrap_or(SessionChoice::New);
+            one_shot(&cfg, &paths, &cli, &args.prompt.join(" "), choice).await
+        }
+        Some(Commands::Sessions { cmd }) => cmd_sessions(&paths, cmd),
+        Some(Commands::Memory { cmd }) => cmd_memory(&cfg, &paths, cmd),
+        Some(Commands::Skills { cmd }) => cmd_skills(&cfg, &paths, cmd),
+        Some(Commands::Config { cmd }) => cmd_config(&cfg, &paths, cmd),
+        Some(Commands::Model { reference }) => {
+            match reference {
+                None => println!("{}/{}", cfg.agent.provider, cfg.agent.model),
+                Some(reference) => {
+                    apply_model_setting(&mut cfg, &reference)?;
+                    cfg.save(&paths)?;
+                    println!(
+                        "Model set to {}/{}. Start a new session (or run /new) to apply it.",
+                        cfg.agent.provider, cfg.agent.model
+                    );
+                }
+            }
+            Ok(())
+        }
+        Some(Commands::Insights) => {
+            let store = SessionStore::open(&paths.state_db())?;
+            print_insights(&cfg, &store)
+        }
+        Some(Commands::Journey { limit }) => {
+            let store = SessionStore::open(&paths.state_db())?;
+            print_journey(&cfg, &store, limit)
+        }
+        Some(Commands::Doctor { network }) => doctor(&cfg, &paths, network).await,
+        Some(Commands::Tools) => {
+            cmd_tools(&cfg);
+            Ok(())
+        }
+        Some(Commands::Learn { topic }) => {
+            if topic.is_empty() {
+                bail!("usage: d-agent learn <topic>");
+            }
+            let prompt = learn_prompt(&topic.join(" "));
+            one_shot(&cfg, &paths, &cli, &prompt, SessionChoice::New).await
+        }
+        Some(Commands::Refine { session }) => {
+            let choice = session
+                .map(SessionChoice::Id)
+                .unwrap_or(SessionChoice::Latest);
+            let mut agent = create_agent(&cfg, &paths, &cli, false, choice)?;
+            let outcome = agent.manual_review(&NoopCallbacks).await?;
+            println!("{}", outcome.notice());
+            Ok(())
+        }
+        Some(Commands::Version) => {
+            println!("D Agent {VERSION}");
+            Ok(())
+        }
+    }
+}
+
+#[derive(Clone)]
+enum SessionChoice {
+    New,
+    Latest,
+    Id(String),
+}
+
+fn create_agent(
+    cfg: &Config,
+    paths: &Paths,
+    cli: &Cli,
+    interactive: bool,
+    choice: SessionChoice,
+) -> Result<Agent> {
+    let options = AgentOptions {
+        interactive,
+        automatic_learning: !cli.no_learning,
+        approver: if interactive {
+            Some(Arc::new(StdinApprover) as Arc<dyn Approver>)
+        } else {
+            None
+        },
+        delegate_depth: 0,
+        cwd: None,
+        title: None,
+        quiet: cli.quiet,
+    };
+    match choice {
+        SessionChoice::New => Agent::new(cfg.clone(), paths.clone(), options),
+        SessionChoice::Latest => Agent::resume_latest(cfg.clone(), paths.clone(), options)
+            .with_context(|| "could not resume the latest session; start a new one instead"),
+        SessionChoice::Id(id) => Agent::resume(cfg.clone(), paths.clone(), options, &id),
+    }
+}
+
+async fn one_shot(
+    cfg: &Config,
+    paths: &Paths,
+    cli: &Cli,
+    prompt: &str,
+    choice: SessionChoice,
+) -> Result<()> {
+    let mut agent = create_agent(cfg, paths, cli, false, choice)?;
+    let callbacks = if cli.quiet {
+        ConsoleCallbacks::quiet()
+    } else {
+        ConsoleCallbacks::new(cfg)
+    };
+    let result = agent.run_turn(prompt, &callbacks).await?;
+    if result.text.trim().is_empty() {
+        bail!(
+            "the model produced no final answer ({} turns, {} tool calls)",
+            result.turns,
+            result.tool_calls
+        );
+    }
+    Ok(())
+}
+
+async fn interactive(mut cfg: Config, paths: Paths, cli: Cli) -> Result<()> {
+    let mut agent = create_agent(&cfg, &paths, &cli, true, SessionChoice::New)?;
+    print_banner(&cfg, &agent, &paths);
+    let mut editor = DefaultEditor::new().context("starting line editor")?;
+    let _ = editor.set_max_history_size(cfg.ui.history_size.max(10));
+    let history = paths.history_file();
+    let _ = editor.load_history(&history);
+
+    loop {
+        match editor.readline("d-agent> ") {
+            Ok(line) => {
+                let line = line.trim().to_string();
+                if line.is_empty() {
+                    continue;
+                }
+                let _ = editor.add_history_entry(line.as_str());
+                if line.starts_with('/') {
+                    if matches!(
+                        handle_slash(&line, &mut agent, &mut cfg, &paths, &cli).await?,
+                        SlashAction::Quit
+                    ) {
+                        break;
+                    }
+                    continue;
+                }
+                let callbacks = if cli.quiet {
+                    ConsoleCallbacks::quiet()
+                } else {
+                    ConsoleCallbacks::new(&agent.config().clone())
+                };
+                if let Err(err) = agent.run_turn(&line, &callbacks).await {
+                    eprintln!("error: {err:#}");
+                }
+            }
+            Err(ReadlineError::Interrupted) => {
+                eprintln!("(interrupted — /exit to quit)");
+            }
+            Err(ReadlineError::Eof) => break,
+            Err(err) => bail!("input error: {err}"),
+        }
+    }
+    let _ = editor.save_history(&history);
+    println!("Goodbye.");
+    Ok(())
+}
+
+#[derive(PartialEq, Eq)]
+enum SlashAction {
+    Continue,
+    Quit,
+}
+
+async fn handle_slash(
+    line: &str,
+    agent: &mut Agent,
+    cfg: &mut Config,
+    paths: &Paths,
+    cli: &Cli,
+) -> Result<SlashAction> {
+    let mut parts = line.trim_start_matches('/').split_whitespace();
+    let command = parts.next().unwrap_or("").to_ascii_lowercase();
+    let rest = parts.collect::<Vec<_>>().join(" ");
+    match command.as_str() {
+        "exit" | "quit" | "q" => return Ok(SlashAction::Quit),
+        "help" | "h" | "?" => print_help(cfg),
+        "new" => {
+            *agent = create_agent(cfg, paths, cli, true, SessionChoice::New)?;
+            print_banner(cfg, agent, paths);
+        }
+        "session" => {
+            if rest.is_empty() {
+                println!("Current session: {}", agent.session_id());
+            } else {
+                *agent = create_agent(cfg, paths, cli, true, SessionChoice::Id(rest))?;
+                print_banner(cfg, agent, paths);
+            }
+        }
+        "sessions" => print_sessions(&SessionStore::open(&paths.state_db())?, 20, false)?,
+        "status" => print_status(agent, paths)?,
+        "model" => {
+            if rest.is_empty() {
+                println!("Current model: {}/{}", agent.provider(), agent.model());
+                println!("Usage: /model <provider>/<model>");
+            } else {
+                apply_model_setting(cfg, &rest)?;
+                cfg.save(paths)?;
+                *agent = create_agent(cfg, paths, cli, true, SessionChoice::New)?;
+                println!(
+                    "Model set to {}/{}. New session started.",
+                    cfg.agent.provider, cfg.agent.model
+                );
+                print_banner(cfg, agent, paths);
+            }
+        }
+        "memory" => handle_memory_slash(&rest, paths, cfg)?,
+        "skills" => print_skills_list(cfg, paths, agent.cwd())?,
+        "skill" => {
+            if rest.is_empty() {
+                println!("Usage: /skill <name>");
+            } else {
+                match agent.inject_skill(&rest) {
+                    Ok(name) => {
+                        println!("Loaded skill '{name}' into this session's context.");
+                    }
+                    Err(err) => eprintln!("could not load skill: {err:#}"),
+                }
+            }
+        }
+        "journey" => {
+            let limit = rest.parse::<usize>().unwrap_or(25).clamp(1, 200);
+            print_journey(cfg, &SessionStore::open(&paths.state_db())?, limit)?;
+        }
+        "insights" => print_insights(cfg, &SessionStore::open(&paths.state_db())?)?,
+        "tools" => cmd_tools(cfg),
+        "config" => {
+            println!("Config: {}", paths.config_file().display());
+            println!("Use `d-agent config show` in a shell, or /model to change models.");
+        }
+        "learn" => {
+            if rest.is_empty() {
+                println!("Usage: /learn <topic>. The agent will inspect the workspace and author a skill.");
+            } else {
+                let prompt = learn_prompt(&rest);
+                let callbacks = ConsoleCallbacks::new(cfg);
+                if let Err(err) = agent.run_turn(&prompt, &callbacks).await {
+                    eprintln!("error: {err:#}");
+                }
+            }
+        }
+        "refine" => {
+            let callbacks = ConsoleCallbacks::new(cfg);
+            if let Err(err) = agent.manual_review(&callbacks).await {
+                eprintln!("review error: {err:#}");
+            }
+        }
+        "compact" => {
+            let callbacks = ConsoleCallbacks::new(cfg);
+            match agent.compact(&callbacks).await {
+                Ok(true) => println!("Context compacted."),
+                Ok(false) => println!("Nothing to compact."),
+                Err(err) => eprintln!("compact error: {err:#}"),
+            }
+        }
+        "clear" => {
+            let _ = console::Term::stdout().clear_screen();
+        }
+        other => match agent.inject_skill(other) {
+            Ok(name) => println!("Loaded skill '{name}' into this session's context."),
+            Err(_) => println!("Unknown command '/{other}'. Type /help."),
+        },
+    }
+    Ok(SlashAction::Continue)
+}
+
+struct StdinApprover;
+
+impl Approver for StdinApprover {
+    fn approve(&self, prompt: &str) -> bool {
+        eprintln!("\n{prompt}");
+        print!("> ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).is_err() {
+            return false;
+        }
+        matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    }
+}
+
+fn print_help(cfg: &Config) {
+    let color = cfg.ui.color && console::colors_enabled();
+    println!("{}", bold(color, "Commands"));
+    println!("  /help              this list");
+    println!("  /new               start a fresh session with the current config");
+    println!("  /session <id>      resume a session");
+    println!("  /sessions          list recent sessions");
+    println!("  /status            session, model and token usage");
+    println!("  /model [ref]       show or change provider/model (starts a new session)");
+    println!("  /memory            show both memory stores");
+    println!("  /memory add <text>        add a fact to MEMORY.md");
+    println!("  /memory add user <text>   add a fact to USER.md");
+    println!("  /memory remove [user] <text>");
+    println!("  /skills            list skills");
+    println!("  /skill <name>      load a skill into this session (or /<skill-name>)");
+    println!("  /learn <topic>     author or update a class-level skill");
+    println!("  /refine            force a learning review on this session");
+    println!("  /compact           summarize older context now");
+    println!("  /journey [n]       recent learning events");
+    println!("  /insights          cumulative learning statistics");
+    println!("  /tools             available tools");
+    println!("  /clear             clear the screen");
+    println!("  /exit              quit");
+    println!();
+    println!("Anything else is sent to the agent. The learning review runs automatically after");
+    println!(
+        "corrections, complex turns, skill use, or every {} user turns.",
+        cfg.learning.nudge_interval
+    );
+}
+
+fn print_banner(cfg: &Config, agent: &Agent, paths: &Paths) {
+    let color = cfg.ui.color && console::colors_enabled();
+    let memory = MemoryStore::load(paths.clone(), cfg.memory.clone());
+    let (mem_used, mem_limit) = memory.usage(MemoryTarget::Memory);
+    let (user_used, user_limit) = memory.usage(MemoryTarget::User);
+    println!();
+    println!(
+        "{} {}  {}",
+        bold(color, "D Agent"),
+        dim(color, VERSION),
+        dim(color, "the agent that grows with you")
+    );
+    println!(
+        "  profile {}   workspace {}",
+        dim(color, &paths.profile),
+        agent.cwd().display()
+    );
+    println!(
+        "  session {}  \"{}\"",
+        dim(color, agent.session_id()),
+        truncate_chars(&agent.session().title, 60)
+    );
+    println!("  model   {}/{}", agent.provider(), agent.model());
+    println!(
+        "  memory  {mem_used}/{mem_limit} chars · user {user_used}/{user_limit} · {} skills",
+        agent.skills_count()
+    );
+    println!(
+        "  {}",
+        dim(
+            color,
+            "Type /help for commands, /exit to quit. Ctrl-C interrupts a line."
+        )
+    );
+    println!();
+}
+
+fn print_status(agent: &Agent, paths: &Paths) -> Result<()> {
+    let store = SessionStore::open(&paths.state_db())?;
+    let usage = store.usage_totals(agent.session_id())?;
+    let turns = store.count_user_turns(agent.session_id())?;
+    let memory = MemoryStore::load(paths.clone(), agent.config().memory.clone());
+    println!(
+        "Session:  {} (\"{}\")",
+        agent.session_id(),
+        agent.session().title
+    );
+    println!("Model:    {}/{}", agent.provider(), agent.model());
+    println!("Workspace:{}", agent.cwd().display());
+    println!(
+        "Turns:    {turns} user turn(s), {} request turns",
+        usage.turns
+    );
+    println!(
+        "Tokens:   {} prompt + {} completion = {}",
+        usage.prompt_tokens,
+        usage.completion_tokens,
+        usage.prompt_tokens + usage.completion_tokens
+    );
+    println!("Tools:    {} recorded calls", usage.tool_calls);
+    let (mem_used, mem_limit) = memory.usage(MemoryTarget::Memory);
+    let (user_used, user_limit) = memory.usage(MemoryTarget::User);
+    println!("Memory:   memory {mem_used}/{mem_limit}, user {user_used}/{user_limit}");
+    println!(
+        "Learning: {} review(s) this session",
+        agent.learning_state().reviews
+    );
+    Ok(())
+}
+
+fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
+    let store = SessionStore::open(&paths.state_db())?;
+    match cmd {
+        SessionCmd::List { limit, all } => print_sessions(&store, limit, all),
+        SessionCmd::Search { query, limit } => {
+            let hits = store.search(&query, limit)?;
+            if hits.is_empty() {
+                println!("No matches for '{query}'.");
+            }
+            for hit in hits {
+                println!(
+                    "{}  {}  [{}]\n    {}",
+                    hit.session_id,
+                    short_time(&hit.updated_at),
+                    hit.title,
+                    truncate_chars(&hit.snippet.replace('\n', " "), 300)
+                );
+            }
+            Ok(())
+        }
+        SessionCmd::Show { id, limit } => {
+            let session = store
+                .get_session(&id)?
+                .ok_or_else(|| anyhow!("session '{id}' not found"))?;
+            println!(
+                "{}  \"{}\"  {}  {}/{}\ncreated {}  updated {}",
+                session.id,
+                session.title,
+                session.platform,
+                session.provider,
+                session.model,
+                short_time(&session.created_at),
+                short_time(&session.updated_at)
+            );
+            let messages = store.session_tail_messages(&id, limit)?;
+            for message in messages {
+                let role = match message.role {
+                    Role::User => "USER",
+                    Role::Assistant => "ASSISTANT",
+                    Role::Tool => "TOOL",
+                    Role::System => "SYSTEM",
+                };
+                if !message.content.trim().is_empty() {
+                    println!(
+                        "\n{role}: {}",
+                        truncate_chars(message.content.trim(), 3_000)
+                    );
+                }
+                if let Some(calls) = message.tool_calls {
+                    for call in calls {
+                        println!(
+                            "\n{role} TOOL CALL: {} {}",
+                            call.name,
+                            truncate_chars(&call.arguments, 500)
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
+        SessionCmd::Delete { id, yes } => {
+            if !yes {
+                bail!("refusing to delete without --yes");
+            }
+            store.delete_session(&id)?;
+            println!("Deleted session {id}.");
+            Ok(())
+        }
+    }
+}
+
+fn print_sessions(store: &SessionStore, limit: usize, all: bool) -> Result<()> {
+    let sessions = store.list_sessions(limit, all)?;
+    if sessions.is_empty() {
+        println!("No sessions yet.");
+        return Ok(());
+    }
+    println!(
+        "{:<28} {:<16} {:<10} TITLE",
+        "SESSION", "UPDATED", "MESSAGES"
+    );
+    for session in sessions {
+        let count = store.message_count(&session.id).unwrap_or(0);
+        println!(
+            "{:<28} {:<16} {:<10} {}",
+            session.id,
+            short_time(&session.updated_at),
+            count,
+            truncate_chars(&session.title, 64)
+        );
+    }
+    Ok(())
+}
+
+fn cmd_memory(cfg: &Config, paths: &Paths, cmd: MemoryCmd) -> Result<()> {
+    let mut store = MemoryStore::load(paths.clone(), cfg.memory.clone());
+    match cmd {
+        MemoryCmd::Show => {
+            print!("{}", store.render_target(MemoryTarget::Memory));
+            println!();
+            print!("{}", store.render_target(MemoryTarget::User));
+            println!(
+                "\nFiles: {} · {}",
+                paths.memory_file().display(),
+                paths.user_file().display()
+            );
+            Ok(())
+        }
+        MemoryCmd::Add { user, text } => {
+            let content = text.join(" ");
+            if content.trim().is_empty() {
+                bail!("nothing to add");
+            }
+            let target = if user {
+                MemoryTarget::User
+            } else {
+                MemoryTarget::Memory
+            };
+            let applied = store.add(target, &content);
+            if applied.success {
+                println!("Saved to {}. {}", target.as_str(), applied.usage);
+                if applied.changed {
+                    println!("The running session keeps its frozen prompt; start a new session to load it.");
+                }
+            } else {
+                println!("Not saved: {}", applied.message);
+                for entry in applied.current_entries {
+                    println!("  • {entry}");
+                }
+            }
+            Ok(())
+        }
+        MemoryCmd::Remove { user, text } => {
+            let content = text.join(" ");
+            let target = if user {
+                MemoryTarget::User
+            } else {
+                MemoryTarget::Memory
+            };
+            let applied = store.remove(target, &content);
+            if applied.success {
+                println!("Removed from {}. {}", target.as_str(), applied.usage);
+            } else {
+                println!("Not removed: {}", applied.message);
+                for entry in applied.current_entries {
+                    println!("  • {entry}");
+                }
+            }
+            Ok(())
+        }
+        MemoryCmd::Path => {
+            println!("memory: {}", paths.memory_file().display());
+            println!("user:   {}", paths.user_file().display());
+            Ok(())
+        }
+    }
+}
+
+fn handle_memory_slash(rest: &str, paths: &Paths, cfg: &Config) -> Result<()> {
+    let mut parts = rest.split_whitespace();
+    let sub = parts.next().unwrap_or("show").to_ascii_lowercase();
+    let mut text = parts.collect::<Vec<_>>().join(" ");
+    let mut target = MemoryTarget::Memory;
+    if text.starts_with("user ") {
+        target = MemoryTarget::User;
+        text = text.trim_start_matches("user ").to_string();
+    } else if text == "user" {
+        text.clear();
+        target = MemoryTarget::User;
+    } else if text.starts_with("memory ") {
+        text = text.trim_start_matches("memory ").to_string();
+    }
+    let mut store = MemoryStore::load(paths.clone(), cfg.memory.clone());
+    match sub.as_str() {
+        "show" | "" => {
+            print!("{}", store.render_target(MemoryTarget::Memory));
+            println!();
+            print!("{}", store.render_target(MemoryTarget::User));
+            println!();
+        }
+        "add" => {
+            if text.trim().is_empty() {
+                println!("Usage: /memory add [user] <text>");
+            } else {
+                let applied = store.add(target, &text);
+                println!("{}", applied.message);
+                if applied.success && applied.changed {
+                    println!("The running prompt keeps its snapshot; /new loads it.");
+                }
+            }
+        }
+        "remove" | "rm" => {
+            if text.trim().is_empty() {
+                println!("Usage: /memory remove [user] <text>");
+            } else {
+                let applied = store.remove(target, &text);
+                println!("{}", applied.message);
+            }
+        }
+        other => println!("Unknown memory action '{other}'. Use show, add or remove."),
+    }
+    Ok(())
+}
+
+fn cmd_skills(cfg: &Config, paths: &Paths, cmd: SkillsCmd) -> Result<()> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| paths.root.clone());
+    let store = SkillsStore::new(paths.clone(), cfg.skills.clone());
+    store.seed_bundled().ok();
+    match cmd {
+        SkillsCmd::List => print_skills_list(cfg, paths, &cwd),
+        SkillsCmd::View { name } => print_skill_view(cfg, paths, &cwd, &name),
+        SkillsCmd::Path => {
+            println!("{}", paths.skills_dir().display());
+            for dir in &cfg.skills.external_dirs {
+                println!("external: {}", dir.display());
+            }
+            Ok(())
+        }
+        SkillsCmd::Archive { name, yes } => {
+            if !yes {
+                bail!("refusing to archive a skill without --yes");
+            }
+            let dest = store.archive(&name, &cwd)?;
+            println!("Archived '{name}' to {}", dest.display());
+            Ok(())
+        }
+    }
+}
+
+fn print_skills_list(cfg: &Config, paths: &Paths, cwd: &std::path::Path) -> Result<()> {
+    let store = SkillsStore::new(paths.clone(), cfg.skills.clone());
+    store.seed_bundled().ok();
+    let skills = store.list(cwd);
+    if skills.is_empty() {
+        println!("No skills installed.");
+        return Ok(());
+    }
+    let stats: HashMap<String, _> = SessionStore::open(&paths.state_db())?
+        .all_skill_stats()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|stat| (stat.name.clone(), stat))
+        .collect();
+    println!("{}", store.skills_summary(cwd, &stats));
+    println!("\nLoad one with /skill <name> or skill_view(name).");
+    Ok(())
+}
+
+fn print_skill_view(cfg: &Config, paths: &Paths, cwd: &std::path::Path, name: &str) -> Result<()> {
+    let store = SkillsStore::new(paths.clone(), cfg.skills.clone());
+    store.seed_bundled().ok();
+    let view = store.view(name, None, cwd)?;
+    println!(
+        "{}  [{}]  v{}  ({})",
+        view.meta.name,
+        view.meta.category,
+        view.meta.version,
+        view.meta.source.as_str()
+    );
+    println!("{}", view.meta.description);
+    println!("{}\n", view.meta.skill_dir.display());
+    if !view.files.is_empty() {
+        println!("Support files:");
+        for file in &view.files {
+            println!("  {file}");
+        }
+        println!();
+    }
+    println!("{}", view.content);
+    Ok(())
+}
+
+fn cmd_config(cfg: &Config, paths: &Paths, cmd: ConfigCmd) -> Result<()> {
+    match cmd {
+        ConfigCmd::Show => {
+            println!("{}", redacted_config(cfg));
+            Ok(())
+        }
+        ConfigCmd::Get { key } => {
+            match cfg.get_dotted(&key)? {
+                Some(value) => println!("{value}"),
+                None => bail!("unknown config key '{key}'"),
+            }
+            Ok(())
+        }
+        ConfigCmd::Set { key, value } => {
+            let mut updated = cfg.clone();
+            updated.set_dotted(&key, &value)?;
+            updated.save(paths)?;
+            println!("{key} = {value}");
+            println!(
+                "Saved to {}. Running sessions keep their frozen prompt.",
+                paths.config_file().display()
+            );
+            Ok(())
+        }
+        ConfigCmd::Path => {
+            println!("{}", paths.config_file().display());
+            Ok(())
+        }
+    }
+}
+
+fn cmd_tools(cfg: &Config) {
+    let registry = d_agent::tools::ToolRegistry::standard(cfg);
+    let color = cfg.ui.color && console::colors_enabled();
+    println!("{}", bold(color, "Available tools"));
+    for (name, tool) in registry.tools() {
+        let schema = tool.schema();
+        println!(
+            "  {:<16} {:<12} {}{}",
+            name,
+            tool.toolset(),
+            truncate_chars(&schema.description.replace('\n', " "), 100),
+            if tool.read_only() {
+                dim(color, " [read-only]")
+            } else {
+                String::new()
+            }
+        );
+    }
+}
+
+fn print_journey(cfg: &Config, store: &SessionStore, limit: usize) -> Result<()> {
+    let events = store.learning_events(limit.clamp(1, 500), None)?;
+    let color = cfg.ui.color && console::colors_enabled();
+    if events.is_empty() {
+        println!("No learning events yet. They appear after reviews and memory/skill saves.");
+        return Ok(());
+    }
+    for event in events.iter().rev() {
+        let tag = if event.kind.starts_with("memory_") {
+            green(color, &event.kind)
+        } else if event.kind.starts_with("skill_") {
+            cyan(color, &event.kind)
+        } else if event.kind == "review" {
+            yellow(color, &event.kind)
+        } else {
+            red(color, &event.kind)
+        };
+        println!(
+            "{}  {:<18} {}",
+            dim(color, &short_time(&event.created_at)),
+            tag,
+            event.summary
+        );
+    }
+    Ok(())
+}
+
+fn print_insights(cfg: &Config, store: &SessionStore) -> Result<()> {
+    let insights = store.insights()?;
+    let color = cfg.ui.color && console::colors_enabled();
+    println!("{}", bold(color, "D Agent insights"));
+    println!("  sessions          {}", insights.sessions);
+    println!("  messages          {}", insights.messages);
+    println!("  request turns     {}", insights.turns);
+    println!("  tool calls        {}", insights.tool_calls);
+    println!(
+        "  tokens            {} prompt + {} completion",
+        insights.prompt_tokens, insights.completion_tokens
+    );
+    println!("  learning reviews  {}", insights.reviews);
+    println!("  facts saved       {}", insights.facts_saved);
+    println!("  skills created    {}", insights.skills_created);
+    println!("  skills patched    {}", insights.skills_patched);
+    println!("  skill loads       {}", insights.skill_uses);
+    let stats = store.all_skill_stats().unwrap_or_default();
+    if !stats.is_empty() {
+        println!("\n  most used skills:");
+        let mut stats = stats;
+        stats.sort_by(|a, b| b.uses.cmp(&a.uses).then_with(|| a.name.cmp(&b.name)));
+        for stat in stats.iter().take(8) {
+            println!(
+                "    {:<28} uses={:<4} ok={:<4} fail={:<4}",
+                stat.name, stat.uses, stat.successes, stat.failures
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn doctor(cfg: &Config, paths: &Paths, network: bool) -> Result<()> {
+    let color = cfg.ui.color && console::colors_enabled();
+    let mut failures = 0usize;
+    println!("{} {}", bold(color, "D Agent doctor"), VERSION);
+    println!("  home      {}", paths.display_root());
+    println!("  profile   {}", paths.profile);
+    println!("  config    {}", paths.config_file().display());
+    println!("  database  {}", paths.state_db().display());
+
+    match SessionStore::open(&paths.state_db()) {
+        Ok(store) => match store.insights() {
+            Ok(insights) => {
+                println!(
+                    "  database  ok — FTS5 {} — {} sessions, {} messages",
+                    if store.fts_enabled() {
+                        "enabled"
+                    } else {
+                        "fallback search"
+                    },
+                    insights.sessions,
+                    insights.messages
+                );
+            }
+            Err(err) => {
+                failures += 1;
+                println!("  database  ERROR: {err:#}");
+            }
+        },
+        Err(err) => {
+            failures += 1;
+            println!("  database  ERROR: {err:#}");
+        }
+    }
+
+    for (name, provider) in &cfg.providers {
+        let key = provider.resolved_api_key(name);
+        let is_active = *name == cfg.agent.provider;
+        if key.is_none() && !provider.is_local() {
+            println!(
+                "  provider  {}{}: no API key (set {} or add api_key)",
+                name,
+                if is_active { " (active)" } else { "" },
+                provider
+                    .api_key_env
+                    .clone()
+                    .unwrap_or_else(|| format!("{}_API_KEY", name.to_ascii_uppercase()))
+            );
+            if is_active {
+                failures += 1;
+            }
+        } else {
+            println!(
+                "  provider  {}{}: ok ({})",
+                name,
+                if is_active { " (active)" } else { "" },
+                if key.is_some() {
+                    "key detected"
+                } else {
+                    "local"
+                }
+            );
+        }
+    }
+
+    let memory = MemoryStore::load(paths.clone(), cfg.memory.clone());
+    let (mem_used, mem_limit) = memory.usage(MemoryTarget::Memory);
+    let (user_used, user_limit) = memory.usage(MemoryTarget::User);
+    println!("  memory    {mem_used}/{mem_limit} chars · user {user_used}/{user_limit}");
+
+    let skills = SkillsStore::new(paths.clone(), cfg.skills.clone());
+    if let Err(err) = skills.seed_bundled() {
+        failures += 1;
+        println!("  skills    ERROR: {err:#}");
+    } else {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| paths.root.clone());
+        println!("  skills    {} installed", skills.list(&cwd).len());
+    }
+
+    let probe = paths.root.join(".d-agent-doctor-write");
+    match std::fs::write(&probe, "ok") {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&probe);
+            println!("  writable  yes");
+        }
+        Err(err) => {
+            failures += 1;
+            println!("  writable  ERROR: {err}");
+        }
+    }
+
+    if network {
+        println!("\n  checking provider with one small completion…");
+        match d_agent::provider::build_chain(cfg, None) {
+            Ok(chain) => {
+                let request = ChatRequest {
+                    model: chain.primary_model(),
+                    system: "You are a health check. Reply with exactly: OK".into(),
+                    messages: vec![Message::user("Reply with exactly: OK")],
+                    tools: vec![],
+                    max_tokens: 8,
+                    temperature: None,
+                };
+                let started = std::time::Instant::now();
+                match chain.complete(request).await {
+                    Ok(response) => {
+                        println!(
+                            "  network   ok — {}/{} replied in {} ms",
+                            response.provider,
+                            response.model,
+                            started.elapsed().as_millis()
+                        );
+                    }
+                    Err(err) => {
+                        failures += 1;
+                        println!("  network   ERROR: {err:#}");
+                    }
+                }
+            }
+            Err(err) => {
+                failures += 1;
+                println!("  network   ERROR: {err:#}");
+            }
+        }
+    }
+
+    if failures == 0 {
+        println!("\nAll checks passed.");
+        Ok(())
+    } else {
+        bail!("{failures} check(s) failed");
+    }
+}
+
+fn apply_model_setting(cfg: &mut Config, reference: &str) -> Result<()> {
+    let reference = reference.trim();
+    if reference.is_empty() {
+        bail!("empty model reference");
+    }
+    if let Some((provider, model)) = reference.split_once('/') {
+        if cfg.providers.contains_key(provider) {
+            cfg.agent.provider = provider.to_string();
+            cfg.agent.model = model.to_string();
+            cfg.validate()?;
+            return Ok(());
+        }
+    }
+    cfg.agent.model = reference.to_string();
+    cfg.validate()?;
+    Ok(())
+}
+
+fn default_model_for(provider: &str) -> Option<&'static str> {
+    match provider {
+        "openai" => Some("gpt-4o-mini"),
+        "anthropic" => Some("claude-sonnet-4-5"),
+        "openrouter" => Some("anthropic/claude-sonnet-4.5"),
+        "deepseek" => Some("deepseek-chat"),
+        "nous" => Some("Hermes-4-405B"),
+        "ollama" => Some("llama3.2"),
+        "lmstudio" => Some("local-model"),
+        _ => None,
+    }
+}
+
+fn known_providers(cfg: &Config) -> String {
+    cfg.providers.keys().cloned().collect::<Vec<_>>().join(", ")
+}
+
+fn learn_prompt(topic: &str) -> String {
+    format!(
+        "The user wants to capture reusable procedural knowledge about: {topic}\n\n\
+         Treat this as a skill-authoring task. First inspect the workspace for the concrete commands, \
+         paths and conventions this skill needs. Then check skills_list and load any skill that already \
+         covers this class of work. Prefer patching that existing skill over creating a near-duplicate. \
+         If no umbrella exists, create a class-level skill with skill_manage using the required \
+         frontmatter and sections (When to Use, Procedure, Pitfalls, Verification). Put topical depth \
+         in references/ rather than bloating SKILL.md. Finally, tell the user exactly what you saved."
+    )
+}
+
+fn ensure_env_example(paths: &Paths) -> Result<()> {
+    let file = paths.env_file();
+    if file.exists() {
+        return Ok(());
+    }
+    let text = "# D Agent credentials. Uncomment and fill at least one.\n\
+                # Values here are loaded into the environment on startup.\n\
+                # OPENAI_API_KEY=\n\
+                # ANTHROPIC_API_KEY=\n\
+                # OPENROUTER_API_KEY=\n\
+                # DEEPSEEK_API_KEY=\n\
+                # NOUS_API_KEY=\n\
+                # TAVILY_API_KEY=\n\
+                # BRAVE_SEARCH_API_KEY=\n";
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&file, text).with_context(|| format!("writing {}", file.display()))?;
+    Ok(())
+}
+
+fn redacted_config(cfg: &Config) -> String {
+    let mut clone = cfg.clone();
+    for provider in clone.providers.values_mut() {
+        if provider.api_key.is_some() {
+            provider.api_key = Some("<redacted>".into());
+        }
+        for (key, value) in provider.headers.iter_mut() {
+            let lower = key.to_ascii_lowercase();
+            if lower.contains("auth") || lower.contains("key") || lower.contains("token") {
+                *value = "<redacted>".into();
+            }
+        }
+    }
+    toml::to_string_pretty(&clone).unwrap_or_else(|e| format!("# failed to serialize config: {e}"))
+}
+
+fn short_time(timestamp: &str) -> String {
+    timestamp.get(0..16).unwrap_or(timestamp).replace('T', " ")
+}
+
+fn bold(enabled: bool, text: &str) -> String {
+    if enabled {
+        console::style(text).bold().to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn dim(enabled: bool, text: &str) -> String {
+    if enabled {
+        console::style(text).dim().to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn cyan(enabled: bool, text: &str) -> String {
+    if enabled {
+        console::style(text).cyan().to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn green(enabled: bool, text: &str) -> String {
+    if enabled {
+        console::style(text).green().to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn yellow(enabled: bool, text: &str) -> String {
+    if enabled {
+        console::style(text).yellow().to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn red(enabled: bool, text: &str) -> String {
+    if enabled {
+        console::style(text).red().to_string()
+    } else {
+        text.to_string()
+    }
+}
