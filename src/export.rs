@@ -45,7 +45,7 @@ pub fn to_markdown(session: &Session, messages: &[Message]) -> String {
         }
         if !message.content.trim().is_empty() {
             out.push_str(message.content.trim());
-            out.push_str("\n");
+            out.push('\n');
         }
         if let Some(calls) = &message.tool_calls {
             for call in calls {
