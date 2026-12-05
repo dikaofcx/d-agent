@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use d_agent::agent::{Agent, AgentOptions, ConsoleCallbacks, NoopCallbacks};
-use d_agent::config::Config;
+use d_agent::config::{AuthStyle, Config};
 use d_agent::memory::{MemoryStore, MemoryTarget};
 use d_agent::message::{ChatRequest, Message, Role};
 use d_agent::paths::Paths;
@@ -35,9 +35,30 @@ struct Cli {
     /// provider/model for this run (e.g. openrouter/anthropic/claude-sonnet-4.5).
     #[arg(long, global = true, value_name = "REF")]
     model: Option<String>,
-    /// Provider name for this run.
+    /// Provider name for this run. Any configured name works.
     #[arg(long, global = true, value_name = "NAME")]
     provider: Option<String>,
+    /// Custom endpoint base URL (OpenAI- or Anthropic-compatible).
+    #[arg(long, global = true, value_name = "URL")]
+    base_url: Option<String>,
+    /// Wire format for a custom endpoint: openai or anthropic.
+    #[arg(long = "api-kind", global = true, value_name = "KIND")]
+    api_kind: Option<String>,
+    /// Auth header style: auto, bearer, x-api-key, api-key, none.
+    #[arg(long, global = true, value_name = "STYLE")]
+    auth: Option<String>,
+    /// Runtime API key. Prefer D_AGENT_API_KEY or an env var; never saved.
+    #[arg(long = "api-key", global = true, value_name = "KEY")]
+    api_key: Option<String>,
+    /// Environment variable holding the API key (stored in config).
+    #[arg(long = "api-key-env", global = true, value_name = "VAR")]
+    api_key_env: Option<String>,
+    /// Context window for a custom endpoint.
+    #[arg(long = "context-window", global = true, value_name = "TOKENS")]
+    context_window: Option<usize>,
+    /// Extra header, repeatable: --header "X-Key: value".
+    #[arg(long = "header", global = true, value_name = "NAME: VALUE")]
+    headers: Vec<String>,
     /// Skip approval prompts for dangerous commands (this run only).
     #[arg(long, global = true)]
     yolo: bool,
@@ -76,6 +97,11 @@ enum Commands {
     Config {
         #[command(subcommand)]
         cmd: ConfigCmd,
+    },
+    /// Manage OpenAI-compatible and Anthropic-compatible providers.
+    Provider {
+        #[command(subcommand)]
+        cmd: ProviderCmd,
     },
     /// Show or set the provider/model.
     Model {
@@ -203,10 +229,63 @@ enum ConfigCmd {
     Show,
     /// Read one dotted key.
     Get { key: String },
-    /// Set one dotted key (TOML scalar or JSON array/object).
+    /// Set one dotted key (JSON scalar, array or object).
     Set { key: String, value: String },
     /// Print the config file path.
     Path,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum ProviderCmd {
+    /// List configured providers and credential status.
+    List,
+    /// Add or replace an OpenAI-compatible or Anthropic-compatible provider.
+    Add(ProviderAddArgs),
+    /// Remove a provider that is not active.
+    Remove {
+        name: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Send one tiny completion through a provider (costs tokens).
+    Test {
+        name: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+    },
+}
+
+#[derive(Args, Debug, Clone)]
+struct ProviderAddArgs {
+    /// Provider name used by --provider (letters, digits, -, _).
+    name: String,
+    /// Wire format: openai or anthropic.
+    #[arg(long, default_value = "openai")]
+    kind: String,
+    /// API base URL, e.g. https://gateway.example.com/v1.
+    #[arg(long)]
+    base_url: String,
+    /// Default model for this provider.
+    #[arg(long)]
+    model: Option<String>,
+    /// Auth style: auto, bearer, x-api-key, api-key, none.
+    #[arg(long, default_value = "auto")]
+    auth: String,
+    /// Environment variable holding the API key.
+    #[arg(long)]
+    api_key_env: Option<String>,
+    /// Context window in tokens.
+    #[arg(long, default_value_t = 128_000)]
+    context_window: usize,
+    /// Extra header, repeatable: --header "X-Key: value".
+    #[arg(long = "header", value_name = "NAME: VALUE")]
+    headers: Vec<String>,
+    /// Replace an existing provider with the same name.
+    #[arg(long)]
+    force: bool,
+    /// Make this provider active after adding it.
+    #[arg(long)]
+    set_default: bool,
 }
 
 #[cfg(unix)]
@@ -233,7 +312,7 @@ async fn main() {
 async fn run() -> Result<()> {
     let cli = Cli::parse();
     let paths = Paths::discover(cli.home.clone(), cli.profile.clone())?;
-    let existed = paths.config_file().exists();
+    let existed = paths.config_file().exists() || paths.legacy_config_file().exists();
     let mut cfg = Config::load(&paths)?;
     if !existed {
         // Persist detected defaults without any resolved secret.
@@ -244,16 +323,24 @@ async fn run() -> Result<()> {
         ensure_env_example(&paths)?;
     }
 
+    apply_cli_provider_overrides(&mut cfg, &cli)?;
+
     if let Some(provider) = &cli.provider {
         if !cfg.providers.contains_key(provider) {
             bail!(
-                "unknown provider '{provider}'. Known providers: {}",
+                "unknown provider '{provider}'. Known providers: {}. Add one with \
+                 `d-agent provider add {provider} --kind openai --base-url <URL> --model <MODEL>`, \
+                 or pass --base-url/--api-kind for a one-off run.",
                 known_providers(&cfg)
             );
         }
         if cli.model.is_none() {
-            if let Some(default) = default_model_for(provider) {
-                cfg.agent.model = default.to_string();
+            if let Some(model) = cfg.providers[provider]
+                .model
+                .clone()
+                .or_else(|| default_model_for(provider).map(str::to_string))
+            {
+                cfg.agent.model = model;
             }
         }
         cfg.agent.provider = provider.clone();
@@ -303,6 +390,7 @@ async fn run() -> Result<()> {
         Some(Commands::Memory { cmd }) => cmd_memory(&cfg, &paths, cmd),
         Some(Commands::Skills { cmd }) => cmd_skills(&cfg, &paths, cmd),
         Some(Commands::Config { cmd }) => cmd_config(&cfg, &paths, cmd),
+        Some(Commands::Provider { cmd }) => cmd_provider(&cfg, &paths, cmd).await,
         Some(Commands::Model { reference }) => {
             match reference {
                 None => println!("{}/{}", cfg.agent.provider, cfg.agent.model),
@@ -1101,30 +1189,32 @@ async fn doctor(cfg: &Config, paths: &Paths, network: bool) -> Result<()> {
     for (name, provider) in &cfg.providers {
         let key = provider.resolved_api_key(name);
         let is_active = *name == cfg.agent.provider;
-        if key.is_none() && !provider.is_local() {
-            println!(
-                "  provider  {}{}: no API key (set {} or add api_key)",
-                name,
-                if is_active { " (active)" } else { "" },
+        let label = format!("{}{}", name, if is_active { " (active)" } else { "" });
+        let auth = if provider.auth_style() == AuthStyle::None {
+            "keyless".to_string()
+        } else if key.is_some() {
+            "key detected".to_string()
+        } else if provider.is_local() {
+            "local".to_string()
+        } else {
+            format!(
+                "no API key (set {} or run with --api-key)",
                 provider
                     .api_key_env
                     .clone()
                     .unwrap_or_else(|| format!("{}_API_KEY", name.to_ascii_uppercase()))
-            );
-            if is_active {
-                failures += 1;
-            }
-        } else {
-            println!(
-                "  provider  {}{}: ok ({})",
-                name,
-                if is_active { " (active)" } else { "" },
-                if key.is_some() {
-                    "key detected"
-                } else {
-                    "local"
-                }
-            );
+            )
+        };
+        println!(
+            "  provider  {:<22} {:<9} {:<11} {} — {}",
+            label,
+            provider.kind.to_string(),
+            provider.auth_style().to_string(),
+            auth,
+            provider.base_url
+        );
+        if key.is_none() && provider.needs_api_key() && is_active {
+            failures += 1;
         }
     }
 
@@ -1197,6 +1287,255 @@ async fn doctor(cfg: &Config, paths: &Paths, network: bool) -> Result<()> {
     }
 }
 
+/// Applies one-off provider flags. Custom providers are created in memory and
+/// are not persisted unless the user runs `d-agent provider add`; runtime keys
+/// are never written to `dagent.json`.
+fn apply_cli_provider_overrides(cfg: &mut Config, cli: &Cli) -> Result<()> {
+    let has_overrides = cli.base_url.is_some()
+        || cli.api_key.is_some()
+        || cli.api_key_env.is_some()
+        || cli.api_kind.is_some()
+        || cli.auth.is_some()
+        || cli.context_window.is_some()
+        || !cli.headers.is_empty();
+    if !has_overrides {
+        return Ok(());
+    }
+
+    let name = cli
+        .provider
+        .clone()
+        .unwrap_or_else(|| cfg.agent.provider.clone());
+    let kind = cli
+        .api_kind
+        .as_deref()
+        .map(str::parse::<d_agent::config::ProviderKind>)
+        .transpose()?;
+    let auth = cli
+        .auth
+        .as_deref()
+        .map(str::parse::<d_agent::config::AuthStyle>)
+        .transpose()?;
+    let headers = parse_header_list(&cli.headers)?;
+
+    if !cfg.providers.contains_key(&name) {
+        let base_url = cli.base_url.clone().ok_or_else(|| {
+            anyhow!(
+                "provider '{name}' is not configured; pass --base-url to create a one-off \
+                 provider, or run `d-agent provider add {name} --base-url <URL> --model <MODEL>`"
+            )
+        })?;
+        cfg.providers.insert(
+            name.clone(),
+            d_agent::config::ProviderConfig {
+                kind: kind.unwrap_or_default(),
+                base_url,
+                model: cli.model.clone(),
+                auth: auth.unwrap_or_default(),
+                api_key_env: cli.api_key_env.clone(),
+                context_window: cli.context_window.unwrap_or(128_000),
+                headers: headers.iter().cloned().collect(),
+                ..Default::default()
+            },
+        );
+    }
+    let provider = cfg
+        .providers
+        .get_mut(&name)
+        .ok_or_else(|| anyhow!("could not create provider '{name}'"))?;
+    if let Some(url) = &cli.base_url {
+        provider.base_url = url.clone();
+    }
+    if let Some(kind) = kind {
+        provider.kind = kind;
+    }
+    if let Some(auth) = auth {
+        provider.auth = auth;
+    }
+    if let Some(var) = &cli.api_key_env {
+        provider.api_key = None;
+        provider.api_key_env = Some(var.clone());
+    }
+    if let Some(window) = cli.context_window {
+        provider.context_window = window;
+    }
+    for (key, value) in headers {
+        provider.headers.insert(key, value);
+    }
+    if let Some(key) = &cli.api_key {
+        provider.runtime_api_key = Some(key.clone());
+    }
+    cfg.validate()?;
+    Ok(())
+}
+
+fn parse_header_list(raw: &[String]) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for item in raw {
+        let (key, value) = item
+            .split_once(':')
+            .or_else(|| item.split_once('='))
+            .ok_or_else(|| anyhow!("header '{item}' must be NAME: value"))?;
+        let key = key.trim();
+        let value = value.trim();
+        if key.is_empty() || value.is_empty() {
+            bail!("header '{item}' must be NAME: value");
+        }
+        out.push((key.to_string(), value.to_string()));
+    }
+    Ok(out)
+}
+
+async fn cmd_provider(cfg: &Config, paths: &Paths, cmd: ProviderCmd) -> Result<()> {
+    match cmd {
+        ProviderCmd::List => {
+            println!(
+                "{:<18} {:<10} {:<12} {:<8} {}",
+                "NAME", "KIND", "AUTH", "KEY", "MODEL / BASE URL"
+            );
+            for (name, provider) in &cfg.providers {
+                let key = provider.resolved_api_key(name);
+                let key_state = if key.is_some() {
+                    "yes"
+                } else if provider.is_local() || provider.auth_style() == AuthStyle::None {
+                    "none"
+                } else {
+                    "MISSING"
+                };
+                let model = provider
+                    .model
+                    .as_deref()
+                    .or_else(|| (*name == cfg.agent.provider).then_some(cfg.agent.model.as_str()))
+                    .unwrap_or("-");
+                println!(
+                    "{:<18} {:<10} {:<12} {:<8} {}  {}",
+                    name,
+                    provider.kind,
+                    provider.auth_style(),
+                    key_state,
+                    model,
+                    provider.base_url
+                );
+            }
+            Ok(())
+        }
+        ProviderCmd::Add(args) => {
+            if args.name.trim().is_empty()
+                || !args
+                    .name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                bail!("provider name may only contain letters, digits, '-' and '_'");
+            }
+            if cfg.providers.contains_key(&args.name) && !args.force {
+                bail!(
+                    "provider '{}' already exists; use --force to replace it",
+                    args.name
+                );
+            }
+            let kind: d_agent::config::ProviderKind = args.kind.parse()?;
+            let auth: d_agent::config::AuthStyle = args.auth.parse()?;
+            let headers = parse_header_list(&args.headers)?;
+            let key_env = if auth == AuthStyle::None {
+                None
+            } else {
+                args.api_key_env.clone().or_else(|| {
+                    Some(format!(
+                        "{}_API_KEY",
+                        args.name.to_ascii_uppercase().replace('-', "_")
+                    ))
+                })
+            };
+            let provider = d_agent::config::ProviderConfig {
+                kind,
+                base_url: args.base_url.trim().trim_end_matches('/').to_string(),
+                model: args.model.clone(),
+                auth,
+                api_key_env: key_env.clone(),
+                context_window: args.context_window,
+                headers: headers.into_iter().collect(),
+                ..Default::default()
+            };
+            let mut updated = cfg.clone();
+            updated.providers.insert(args.name.clone(), provider);
+            if args.set_default {
+                updated.agent.provider = args.name.clone();
+                if let Some(model) = &args.model {
+                    updated.agent.model = model.clone();
+                } else if let Some(model) = updated.providers[&args.name].model.clone() {
+                    updated.agent.model = model;
+                }
+            }
+            updated.validate()?;
+            updated.save(paths)?;
+            println!(
+                "Added provider '{}' ({}, {}) at {}",
+                args.name, kind, auth, args.base_url
+            );
+            if let Some(var) = key_env {
+                println!(
+                    "Set the credential in {var} (or {}/.env).",
+                    paths.home.display()
+                );
+            } else {
+                println!("Keyless provider (auth = none).");
+            }
+            if args.set_default {
+                println!(
+                    "Active model: {}/{}",
+                    updated.agent.provider, updated.agent.model
+                );
+            }
+            Ok(())
+        }
+        ProviderCmd::Remove { name, yes } => {
+            if name == cfg.agent.provider {
+                bail!("cannot remove the active provider; switch to another provider first");
+            }
+            if !yes {
+                bail!("refusing to remove provider '{name}' without --yes");
+            }
+            let mut updated = cfg.clone();
+            if updated.providers.remove(&name).is_none() {
+                bail!("provider '{name}' is not configured");
+            }
+            updated.save(paths)?;
+            println!("Removed provider '{name}'.");
+            Ok(())
+        }
+        ProviderCmd::Test { name, model } => {
+            let name = name.unwrap_or_else(|| cfg.agent.provider.clone());
+            let provider = cfg
+                .providers
+                .get(&name)
+                .ok_or_else(|| anyhow!("provider '{name}' is not configured"))?;
+            let model = model
+                .or_else(|| provider.model.clone())
+                .unwrap_or_else(|| cfg.agent.model.clone());
+            let chain = d_agent::provider::build_named_chain(cfg, &name, &model)?;
+            let request = ChatRequest {
+                model: model.clone(),
+                system: "You are a health check. Reply with exactly: OK".into(),
+                messages: vec![Message::user("Reply with exactly: OK")],
+                tools: vec![],
+                max_tokens: 8,
+                temperature: None,
+            };
+            let started = std::time::Instant::now();
+            let response = chain.complete(request).await?;
+            println!(
+                "{}/{} replied in {} ms: {}",
+                response.provider,
+                response.model,
+                started.elapsed().as_millis(),
+                response.response.content.trim()
+            );
+            Ok(())
+        }
+    }
+}
+
 fn apply_model_setting(cfg: &mut Config, reference: &str) -> Result<()> {
     let reference = reference.trim();
     if reference.is_empty() {
@@ -1249,13 +1588,15 @@ fn ensure_env_example(paths: &Paths) -> Result<()> {
     if file.exists() {
         return Ok(());
     }
-    let text = "# D Agent credentials. Uncomment and fill at least one.\n\
-                # Values here are loaded into the environment on startup.\n\
+    let text = "# D Agent credentials. Uncomment and fill what you use.\n\
+                # Any provider works: set the env var named in dagent.json, or use\n\
+                # D_AGENT_PROVIDER / D_AGENT_BASE_URL / D_AGENT_API_KEY for a custom endpoint.\n\
                 # OPENAI_API_KEY=\n\
                 # ANTHROPIC_API_KEY=\n\
                 # OPENROUTER_API_KEY=\n\
                 # DEEPSEEK_API_KEY=\n\
                 # NOUS_API_KEY=\n\
+                # MY_GATEWAY_API_KEY=\n\
                 # TAVILY_API_KEY=\n\
                 # BRAVE_SEARCH_API_KEY=\n";
     if let Some(parent) = file.parent() {
@@ -1271,6 +1612,7 @@ fn redacted_config(cfg: &Config) -> String {
         if provider.api_key.is_some() {
             provider.api_key = Some("<redacted>".into());
         }
+        provider.runtime_api_key = None;
         for (key, value) in provider.headers.iter_mut() {
             let lower = key.to_ascii_lowercase();
             if lower.contains("auth") || lower.contains("key") || lower.contains("token") {
@@ -1278,7 +1620,8 @@ fn redacted_config(cfg: &Config) -> String {
             }
         }
     }
-    toml::to_string_pretty(&clone).unwrap_or_else(|e| format!("# failed to serialize config: {e}"))
+    serde_json::to_string_pretty(&clone)
+        .unwrap_or_else(|e| format!("{{\"error\":\"failed to serialize config: {e}\"}}"))
 }
 
 fn short_time(timestamp: &str) -> String {

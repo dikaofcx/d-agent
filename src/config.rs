@@ -12,16 +12,108 @@ pub enum ProviderKind {
     Anthropic,
 }
 
+impl ProviderKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Openai => "openai",
+            Self::Anthropic => "anthropic",
+        }
+    }
+}
+
+impl std::str::FromStr for ProviderKind {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "openai" | "openai-compatible" | "openai-compat" | "oa" => Ok(Self::Openai),
+            "anthropic" | "anthropic-compatible" | "anthropic-compat" | "claude" => {
+                Ok(Self::Anthropic)
+            }
+            other => bail!("unknown provider kind '{other}' (use openai or anthropic)"),
+        }
+    }
+}
+
+impl std::fmt::Display for ProviderKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// How the API key is sent. `auto` follows the wire format: bearer for
+/// OpenAI-compatible endpoints and `x-api-key` for Anthropic-compatible ones.
+/// Explicit values cover gateways that use a different header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuthStyle {
+    #[default]
+    Auto,
+    Bearer,
+    XApiKey,
+    ApiKey,
+    None,
+}
+
+impl AuthStyle {
+    pub fn effective(self, kind: ProviderKind) -> Self {
+        match self {
+            Self::Auto => match kind {
+                ProviderKind::Openai => Self::Bearer,
+                ProviderKind::Anthropic => Self::XApiKey,
+            },
+            other => other,
+        }
+    }
+}
+
+impl std::str::FromStr for AuthStyle {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "auto" => Ok(Self::Auto),
+            "bearer" | "authorization" => Ok(Self::Bearer),
+            "x-api-key" | "xapikey" => Ok(Self::XApiKey),
+            "api-key" | "apikey" => Ok(Self::ApiKey),
+            "none" | "no-auth" | "off" => Ok(Self::None),
+            other => bail!("unknown auth style '{other}' (auto, bearer, x-api-key, api-key, none)"),
+        }
+    }
+}
+
+impl std::fmt::Display for AuthStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Self::Auto => "auto",
+            Self::Bearer => "bearer",
+            Self::XApiKey => "x-api-key",
+            Self::ApiKey => "api-key",
+            Self::None => "none",
+        };
+        f.write_str(name)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProviderConfig {
     pub kind: ProviderKind,
     pub base_url: String,
+    /// Default model for this provider. Used when `--provider` is selected
+    /// without an explicit model.
+    pub model: Option<String>,
+    /// How the credential is sent. See [`AuthStyle`].
+    pub auth: AuthStyle,
     /// Prefer `api_key_env`; a literal key is accepted for local-only setups.
     pub api_key: Option<String>,
     pub api_key_env: Option<String>,
     pub context_window: usize,
     pub headers: BTreeMap<String, String>,
+    /// Key injected at runtime by `D_AGENT_API_KEY` or `--api-key`.
+    /// Never serialized to disk.
+    #[serde(skip)]
+    pub runtime_api_key: Option<String>,
 }
 
 impl Default for ProviderConfig {
@@ -29,16 +121,27 @@ impl Default for ProviderConfig {
         Self {
             kind: ProviderKind::Openai,
             base_url: "https://api.openai.com/v1".into(),
+            model: None,
+            auth: AuthStyle::Auto,
             api_key: None,
             api_key_env: Some("OPENAI_API_KEY".into()),
             context_window: 128_000,
             headers: BTreeMap::new(),
+            runtime_api_key: None,
         }
     }
 }
 
 impl ProviderConfig {
     pub fn resolved_api_key(&self, provider_name: &str) -> Option<String> {
+        if let Some(key) = self
+            .runtime_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            return Some(key.to_string());
+        }
         if let Some(key) = self
             .api_key
             .as_deref()
@@ -77,7 +180,19 @@ impl ProviderConfig {
 
     pub fn is_local(&self) -> bool {
         let url = self.base_url.to_ascii_lowercase();
-        url.contains("localhost") || url.contains("127.0.0.1") || url.contains("0.0.0.0")
+        url.contains("localhost")
+            || url.contains("127.0.0.1")
+            || url.contains("0.0.0.0")
+            || url.contains("[::1]")
+            || url.contains("host.docker.internal")
+    }
+
+    pub fn auth_style(&self) -> AuthStyle {
+        self.auth.effective(self.kind)
+    }
+
+    pub fn needs_api_key(&self) -> bool {
+        self.auth_style() != AuthStyle::None && !self.is_local()
     }
 }
 
@@ -294,6 +409,7 @@ impl Config {
             ProviderConfig {
                 kind: ProviderKind::Openai,
                 base_url: "https://api.openai.com/v1".into(),
+                model: Some("gpt-4o-mini".into()),
                 api_key_env: Some("OPENAI_API_KEY".into()),
                 context_window: 128_000,
                 ..Default::default()
@@ -304,6 +420,7 @@ impl Config {
             ProviderConfig {
                 kind: ProviderKind::Openai,
                 base_url: "https://openrouter.ai/api/v1".into(),
+                model: Some("anthropic/claude-sonnet-4.5".into()),
                 api_key_env: Some("OPENROUTER_API_KEY".into()),
                 context_window: 200_000,
                 headers: BTreeMap::from([
@@ -321,6 +438,7 @@ impl Config {
             ProviderConfig {
                 kind: ProviderKind::Anthropic,
                 base_url: "https://api.anthropic.com".into(),
+                model: Some("claude-sonnet-4-5".into()),
                 api_key_env: Some("ANTHROPIC_API_KEY".into()),
                 context_window: 200_000,
                 ..Default::default()
@@ -331,6 +449,7 @@ impl Config {
             ProviderConfig {
                 kind: ProviderKind::Openai,
                 base_url: "https://api.deepseek.com/v1".into(),
+                model: Some("deepseek-chat".into()),
                 api_key_env: Some("DEEPSEEK_API_KEY".into()),
                 context_window: 128_000,
                 ..Default::default()
@@ -341,6 +460,7 @@ impl Config {
             ProviderConfig {
                 kind: ProviderKind::Openai,
                 base_url: "https://inference-api.nousresearch.com/v1".into(),
+                model: Some("Hermes-4-405B".into()),
                 api_key_env: Some("NOUS_API_KEY".into()),
                 context_window: 128_000,
                 ..Default::default()
@@ -351,6 +471,7 @@ impl Config {
             ProviderConfig {
                 kind: ProviderKind::Openai,
                 base_url: "http://localhost:11434/v1".into(),
+                model: Some("llama3.2".into()),
                 api_key_env: None,
                 context_window: 32_000,
                 ..Default::default()
@@ -361,6 +482,7 @@ impl Config {
             ProviderConfig {
                 kind: ProviderKind::Openai,
                 base_url: "http://localhost:1234/v1".into(),
+                model: Some("local-model".into()),
                 api_key_env: None,
                 context_window: 32_000,
                 ..Default::default()
@@ -379,11 +501,22 @@ impl Config {
 
     pub fn load(paths: &Paths) -> Result<Self> {
         let file = paths.config_file();
-        let existed = file.exists();
-        let mut cfg = if existed {
+        let legacy = paths.legacy_config_file();
+        let existed = file.exists() || legacy.exists();
+        let mut cfg = if file.exists() {
             let raw = std::fs::read_to_string(&file)
                 .with_context(|| format!("reading {}", file.display()))?;
-            toml::from_str(&raw).with_context(|| format!("parsing {}", file.display()))?
+            serde_json::from_str(&raw).with_context(|| format!("parsing {}", file.display()))?
+        } else if legacy.exists() {
+            let raw = std::fs::read_to_string(&legacy)
+                .with_context(|| format!("reading {}", legacy.display()))?;
+            let cfg: Self = toml::from_str(&raw)
+                .with_context(|| format!("parsing legacy {}", legacy.display()))?;
+            // Best-effort migration: the JSON file becomes canonical, the TOML
+            // file is left untouched for the user to delete when ready.
+            let json = serde_json::to_string_pretty(&cfg).context("serializing config")?;
+            let _ = crate::util::atomic_write(&file, &json);
+            cfg
         } else {
             Self::defaults()
         };
@@ -401,7 +534,7 @@ impl Config {
     }
 
     pub fn save(&self, paths: &Paths) -> Result<()> {
-        let text = toml::to_string_pretty(self).context("serializing config")?;
+        let text = serde_json::to_string_pretty(self).context("serializing config")?;
         crate::util::atomic_write(&paths.config_file(), &text)
     }
 
@@ -421,17 +554,68 @@ impl Config {
                 self.agent.max_turns = n;
             }
         }
-        if let Ok(v) = std::env::var("D_AGENT_BASE_URL") {
-            if let Some(p) = self.providers.get_mut(&self.agent.provider) {
-                p.base_url = v;
+
+        let kind = std::env::var("D_AGENT_PROVIDER_KIND")
+            .or_else(|_| std::env::var("D_AGENT_API_KIND"))
+            .ok()
+            .and_then(|v| v.parse::<ProviderKind>().ok());
+        let base_url = std::env::var("D_AGENT_BASE_URL")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let api_key_env = std::env::var("D_AGENT_API_KEY_ENV")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let context_window = std::env::var("D_AGENT_CONTEXT_WINDOW")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok());
+        let auth = std::env::var("D_AGENT_AUTH")
+            .ok()
+            .and_then(|v| v.parse::<AuthStyle>().ok());
+        let runtime_key = std::env::var("D_AGENT_API_KEY")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+
+        let active = self.agent.provider.clone();
+        if !self.providers.contains_key(&active) {
+            if let Some(url) = base_url.clone() {
+                self.providers.insert(
+                    active.clone(),
+                    ProviderConfig {
+                        kind: kind.unwrap_or_default(),
+                        base_url: url,
+                        api_key_env: api_key_env.clone(),
+                        context_window: context_window.unwrap_or(128_000),
+                        auth: auth.unwrap_or_default(),
+                        ..Default::default()
+                    },
+                );
             }
         }
-        if let Ok(v) = std::env::var("D_AGENT_API_KEY") {
-            if let Some(p) = self.providers.get_mut(&self.agent.provider) {
-                p.api_key = Some(v);
-                p.api_key_env = None;
+        if let Some(p) = self.providers.get_mut(&active) {
+            if let Some(url) = base_url {
+                p.base_url = url;
+            }
+            if let Some(var) = api_key_env {
+                p.api_key = None;
+                p.api_key_env = Some(var);
+            }
+            if let Some(kind) = kind {
+                p.kind = kind;
+            }
+            if let Some(window) = context_window {
+                p.context_window = window;
+            }
+            if let Some(auth) = auth {
+                p.auth = auth;
+            }
+            if let Some(key) = runtime_key {
+                p.runtime_api_key = Some(key);
             }
         }
+
         if let Ok(v) = std::env::var("D_AGENT_LEARNING") {
             self.learning.enabled =
                 matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
@@ -456,10 +640,22 @@ impl Config {
         }
         if !self.providers.contains_key(&self.agent.provider) {
             bail!(
-                "unknown provider '{}' — add a [providers.{}] table or pick another provider",
+                "unknown provider '{}' — add a provider with `d-agent provider add {}` or set \
+                 D_AGENT_BASE_URL / --base-url",
                 self.agent.provider,
                 self.agent.provider
             );
+        }
+        for (name, provider) in &self.providers {
+            if name.trim().is_empty() {
+                bail!("provider names must not be empty");
+            }
+            if provider.base_url.trim().is_empty() {
+                bail!("provider '{name}' has an empty base_url");
+            }
+            if provider.context_window < 1_024 {
+                bail!("provider '{name}' context_window must be at least 1024");
+            }
         }
         if self.agent.max_turns == 0 {
             bail!("agent.max_turns must be greater than 0");
@@ -504,7 +700,7 @@ impl Config {
     }
 
     pub fn set_dotted(&mut self, key: &str, value: &str) -> Result<()> {
-        let mut root = toml::Value::try_from(&*self).context("serializing config")?;
+        let mut root = serde_json::to_value(&*self).context("serializing config")?;
         let parts: Vec<&str> = key.split('.').filter(|p| !p.is_empty()).collect();
         if parts.is_empty() {
             bail!("empty config key");
@@ -512,32 +708,33 @@ impl Config {
         let (last, parents) = parts
             .split_last()
             .ok_or_else(|| anyhow!("empty config key"))?;
-        let parsed = parse_toml_scalar(value);
+        let parsed = parse_json_scalar(value);
         let mut current = &mut root;
         for (idx, part) in parents.iter().enumerate() {
-            let table = current
-                .as_table_mut()
-                .ok_or_else(|| anyhow!("'{}' is not a table", parents[..idx].join(".")))?;
-            current = table
+            let object = current
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("'{}' is not an object", parents[..idx].join(".")))?;
+            current = object
                 .entry((*part).to_string())
-                .or_insert_with(|| toml::Value::Table(Default::default()));
+                .or_insert_with(|| serde_json::Value::Object(Default::default()));
         }
-        let table = current
-            .as_table_mut()
-            .ok_or_else(|| anyhow!("'{}' is not a table", parents.join(".")))?;
-        table.insert((*last).to_string(), parsed);
-        let updated: Config = root.try_into().context("config value has the wrong type")?;
+        let object = current
+            .as_object_mut()
+            .ok_or_else(|| anyhow!("'{}' is not an object", parents.join(".")))?;
+        object.insert((*last).to_string(), parsed);
+        let updated: Config =
+            serde_json::from_value(root).context("config value has the wrong type")?;
         updated.validate()?;
         *self = updated;
         Ok(())
     }
 
     pub fn get_dotted(&self, key: &str) -> Result<Option<String>> {
-        let root = toml::Value::try_from(self).context("serializing config")?;
+        let root = serde_json::to_value(self).context("serializing config")?;
         let mut current = &root;
         for part in key.split('.').filter(|p| !p.is_empty()) {
             match current {
-                toml::Value::Table(table) => match table.get(part) {
+                serde_json::Value::Object(object) => match object.get(part) {
                     Some(v) => current = v,
                     None => return Ok(None),
                 },
@@ -545,7 +742,7 @@ impl Config {
             }
         }
         Ok(Some(match current {
-            toml::Value::String(s) => s.clone(),
+            serde_json::Value::String(s) => s.clone(),
             other => other.to_string(),
         }))
     }
@@ -574,30 +771,33 @@ pub fn detect_provider_from_env() -> Option<(String, String)> {
     None
 }
 
-fn parse_toml_scalar(value: &str) -> toml::Value {
+fn parse_json_scalar(value: &str) -> serde_json::Value {
     let trimmed = value.trim();
-    if let Ok(v) = trimmed.parse::<bool>() {
-        return toml::Value::Boolean(v);
+    if trimmed.eq_ignore_ascii_case("true") {
+        return serde_json::Value::Bool(true);
+    }
+    if trimmed.eq_ignore_ascii_case("false") {
+        return serde_json::Value::Bool(false);
+    }
+    if trimmed == "null" {
+        return serde_json::Value::Null;
     }
     if let Ok(v) = trimmed.parse::<i64>() {
-        return toml::Value::Integer(v);
+        return serde_json::Value::Number(v.into());
     }
     if let Ok(v) = trimmed.parse::<f64>() {
-        return toml::Value::Float(v);
+        if let Some(number) = serde_json::Number::from_f64(v) {
+            return serde_json::Value::Number(number);
+        }
     }
     if (trimmed.starts_with('[') && trimmed.ends_with(']'))
         || (trimmed.starts_with('{') && trimmed.ends_with('}'))
     {
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) {
-            if let Ok(toml_value) = toml::Value::try_from(json) {
-                return toml_value;
-            }
+            return json;
         }
     }
-    if trimmed == "null" {
-        return toml::Value::String(String::new());
-    }
-    toml::Value::String(trimmed.to_string())
+    serde_json::Value::String(trimmed.to_string())
 }
 
 #[cfg(test)]
@@ -625,6 +825,50 @@ mod tests {
     fn unknown_provider_rejected() {
         let mut cfg = Config::defaults();
         cfg.set_dotted("agent.provider", "nope").unwrap_err();
+    }
+
+    #[test]
+    fn json_roundtrip_hides_runtime_key() {
+        let mut cfg = Config::defaults();
+        cfg.providers.get_mut("openai").unwrap().runtime_api_key = Some("sk-runtime-secret".into());
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(!json.contains("sk-runtime-secret"));
+        let parsed: Config = serde_json::from_str(&json).unwrap();
+        parsed.validate().unwrap();
+        assert!(parsed.providers["openai"].runtime_api_key.is_none());
+        assert!(parsed.providers["anthropic"].model.is_some());
+    }
+
+    #[test]
+    fn custom_provider_can_be_created_with_dotted_keys() {
+        let mut cfg = Config::defaults();
+        cfg.set_dotted("providers.gateway.kind", "anthropic")
+            .unwrap();
+        cfg.set_dotted("providers.gateway.base_url", "https://gw.example.com")
+            .unwrap();
+        cfg.set_dotted("providers.gateway.model", "claude-sonnet-4-5")
+            .unwrap();
+        cfg.set_dotted("providers.gateway.auth", "bearer").unwrap();
+        assert_eq!(cfg.providers["gateway"].kind, ProviderKind::Anthropic);
+        assert_eq!(cfg.providers["gateway"].auth, AuthStyle::Bearer);
+        assert_eq!(cfg.providers["gateway"].auth_style(), AuthStyle::Bearer);
+    }
+
+    #[test]
+    fn provider_and_auth_aliases_parse() {
+        assert_eq!(
+            "anthropic-compatible".parse::<ProviderKind>().unwrap(),
+            ProviderKind::Anthropic
+        );
+        assert_eq!(
+            "openai_compatible".parse::<ProviderKind>().unwrap(),
+            ProviderKind::Openai
+        );
+        assert_eq!(
+            "x-api-key".parse::<AuthStyle>().unwrap(),
+            AuthStyle::XApiKey
+        );
+        assert!("bogus".parse::<AuthStyle>().is_err());
     }
 
     #[test]

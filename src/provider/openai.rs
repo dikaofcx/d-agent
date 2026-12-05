@@ -1,5 +1,5 @@
-use super::{http_client, truncate_error_body, Provider, ProviderError};
-use crate::config::ProviderConfig;
+use super::{build_headers, http_client, truncate_error_body, Provider, ProviderError};
+use crate::config::{AuthStyle, ProviderConfig};
 use crate::message::{
     normalize_for_api, ChatRequest, ChatResponse, Role, ToolCall, ToolSchema, Usage,
 };
@@ -13,6 +13,7 @@ pub struct OpenAiProvider {
     model: String,
     base_url: String,
     api_key: Option<String>,
+    auth: AuthStyle,
     headers: Vec<(String, String)>,
     context_window: usize,
     client: reqwest::Client,
@@ -31,6 +32,7 @@ impl OpenAiProvider {
             model: model.to_string(),
             base_url: normalize_base_url(&cfg.base_url),
             api_key,
+            auth: cfg.auth_style(),
             headers: cfg
                 .headers
                 .iter()
@@ -66,14 +68,12 @@ impl Provider for OpenAiProvider {
 
     async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, ProviderError> {
         let body = build_request_body(&self.model, request)?;
-        let mut builder = self.client.post(self.endpoint()).json(&body);
-        if let Some(key) = &self.api_key {
-            builder = builder.bearer_auth(key);
-        }
-        for (key, value) in &self.headers {
-            builder = builder.header(key, value);
-        }
-        let resp = builder
+        let headers = build_headers(self.api_key.as_deref(), self.auth, &self.headers, &[])?;
+        let resp = self
+            .client
+            .post(self.endpoint())
+            .headers(headers)
+            .json(&body)
             .send()
             .await
             .map_err(|e| ProviderError::Transport(format!("HTTP request failed: {e}")))?;

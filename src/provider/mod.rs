@@ -1,7 +1,7 @@
 pub mod anthropic;
 pub mod openai;
 
-use crate::config::{Config, ProviderConfig, ProviderKind};
+use crate::config::{AuthStyle, Config, ProviderConfig, ProviderKind};
 use crate::message::{ChatRequest, ChatResponse};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
@@ -176,14 +176,14 @@ pub fn build_named_chain(cfg: &Config, provider: &str, model: &str) -> Result<Pr
 
 pub fn build_one(name: &str, model: &str, cfg: &ProviderConfig) -> Result<Arc<dyn Provider>> {
     let api_key = cfg.resolved_api_key(name);
-    if api_key.is_none() && !cfg.is_local() {
+    if api_key.is_none() && cfg.needs_api_key() {
         let var = cfg
             .api_key_env
             .clone()
             .unwrap_or_else(|| format!("{}_API_KEY", name.to_ascii_uppercase()));
         return Err(anyhow!(
             "missing API key for provider '{name}'. Set {var} in the environment or ~/.d-agent/.env, \
-             or add api_key to [providers.{name}]."
+             run with --api-key, or set providers.{name}.auth = \"none\" for a keyless gateway."
         ));
     }
     match cfg.kind {
@@ -194,6 +194,48 @@ pub fn build_one(name: &str, model: &str, cfg: &ProviderConfig) -> Result<Arc<dy
             name, model, cfg, api_key,
         )?)),
     }
+}
+
+/// Builds request headers with a deterministic precedence:
+/// protocol defaults, generated auth, then user-configured headers (which win).
+pub(crate) fn build_headers(
+    api_key: Option<&str>,
+    auth: AuthStyle,
+    headers: &[(String, String)],
+    defaults: &[(&str, &str)],
+) -> Result<reqwest::header::HeaderMap, ProviderError> {
+    use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
+
+    fn name(value: &str) -> Result<HeaderName, ProviderError> {
+        HeaderName::from_bytes(value.trim().as_bytes())
+            .map_err(|e| ProviderError::fatal(format!("invalid header name '{value}': {e}")))
+    }
+    fn value_str(value: &str) -> Result<HeaderValue, ProviderError> {
+        HeaderValue::from_str(value)
+            .map_err(|e| ProviderError::fatal(format!("invalid header value: {e}")))
+    }
+    let mut map = HeaderMap::new();
+    for (key, value) in defaults {
+        map.insert(name(key)?, value_str(value)?);
+    }
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        match auth {
+            AuthStyle::Bearer => {
+                map.insert(AUTHORIZATION, value_str(&format!("Bearer {key}"))?);
+            }
+            AuthStyle::XApiKey => {
+                map.insert(name("x-api-key")?, value_str(key)?);
+            }
+            AuthStyle::ApiKey => {
+                map.insert(name("api-key")?, value_str(key)?);
+            }
+            AuthStyle::Auto | AuthStyle::None => {}
+        }
+    }
+    for (key, value) in headers {
+        map.insert(name(key)?, value_str(value)?);
+    }
+    Ok(map)
 }
 
 fn http_client(timeout_secs: u64) -> Result<reqwest::Client> {

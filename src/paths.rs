@@ -62,7 +62,13 @@ impl Paths {
         Ok(())
     }
 
+    /// Canonical JSON config. D Agent uses `dagent.json`; legacy
+    /// `config.toml` files are still read and migrated.
     pub fn config_file(&self) -> PathBuf {
+        self.root.join("dagent.json")
+    }
+
+    pub fn legacy_config_file(&self) -> PathBuf {
         self.root.join("config.toml")
     }
 

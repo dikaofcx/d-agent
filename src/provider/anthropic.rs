@@ -1,5 +1,5 @@
-use super::{http_client, truncate_error_body, Provider, ProviderError};
-use crate::config::ProviderConfig;
+use super::{build_headers, http_client, truncate_error_body, Provider, ProviderError};
+use crate::config::{AuthStyle, ProviderConfig};
 use crate::message::{
     normalize_for_api, ChatRequest, ChatResponse, Message, Role, ToolCall, Usage,
 };
@@ -12,6 +12,7 @@ pub struct AnthropicProvider {
     model: String,
     base_url: String,
     api_key: Option<String>,
+    auth: AuthStyle,
     headers: Vec<(String, String)>,
     context_window: usize,
     client: reqwest::Client,
@@ -29,6 +30,7 @@ impl AnthropicProvider {
             model: model.to_string(),
             base_url: normalize_base_url(&cfg.base_url),
             api_key,
+            auth: cfg.auth_style(),
             headers: cfg
                 .headers
                 .iter()
@@ -66,18 +68,17 @@ impl Provider for AnthropicProvider {
 
     async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, ProviderError> {
         let body = build_body(&self.model, request);
-        let mut builder = self
+        let headers = build_headers(
+            self.api_key.as_deref(),
+            self.auth,
+            &self.headers,
+            &[("anthropic-version", "2023-06-01")],
+        )?;
+        let resp = self
             .client
             .post(self.endpoint())
-            .header("anthropic-version", "2023-06-01")
-            .json(&body);
-        if let Some(key) = &self.api_key {
-            builder = builder.header("x-api-key", key);
-        }
-        for (key, value) in &self.headers {
-            builder = builder.header(key, value);
-        }
-        let resp = builder
+            .headers(headers)
+            .json(&body)
             .send()
             .await
             .map_err(|e| ProviderError::Transport(format!("HTTP request failed: {e}")))?;
