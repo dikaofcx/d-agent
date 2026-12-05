@@ -53,6 +53,7 @@ cargo test --test cli    # compiled-binary behavior
 | Hook config validation | config unit tests |
 | Custom slash command discovery/expansion | `commands` unit tests |
 | Session export Markdown/JSON | `export` unit tests, `sessions_export_rejects_unknown_session` |
+| Background process start/output/kill | `tools::process` unit tests |
 | CLI help/version/doctor | `tests/cli.rs` |
 | CLI memory and skill workflows | `tests/cli.rs` |
 | TUI non-TTY guard | `tui_requires_an_interactive_terminal` |

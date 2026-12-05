@@ -164,7 +164,7 @@ impl TerminalTool {
     }
 }
 
-fn dangerous_command(command: &str) -> Option<&'static str> {
+pub(crate) fn dangerous_command(command: &str) -> Option<&'static str> {
     static RE: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     let patterns = RE.get_or_init(|| {
         vec![

@@ -9,6 +9,7 @@
 pub mod delegate;
 pub mod files;
 pub mod memory_tool;
+pub mod process;
 pub mod search;
 pub mod session_search;
 pub mod skills_tool;
@@ -155,6 +156,7 @@ impl ToolRegistry {
         let mut registry = Self::default();
         // Machine and files.
         registry.add(Arc::new(terminal::TerminalTool));
+        registry.add(Arc::new(process::ProcessTool));
         registry.add(Arc::new(files::ReadFileTool));
         registry.add(Arc::new(files::WriteFileTool));
         registry.add(Arc::new(files::PatchTool));

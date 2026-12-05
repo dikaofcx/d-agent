@@ -97,7 +97,7 @@ JSON (`dagent.json`) — not a Python file, not a pile of vendor-specific enviro
 | Skills | Progressive disclosure, `SKILL.md`, support files, create/patch/delete, ranking, read-before-write |
 | Learning | Correction/complex/skill-use/interval triggers, restricted reviewer, journal and insights |
 | Sessions | SQLite persistence, FTS5 search (with LIKE fallback), resume, delete, cross-session recall |
-| Tools | Shell, file read/write/patch, glob/grep, web fetch/search, todos, delegation, memory, skills, sessions |
+| Tools | Shell, background processes, file read/write/patch, glob/grep, web fetch/search, todos, delegation, memory, skills, sessions |
 | Providers | OpenAI-compatible + Anthropic Messages, generic auth styles, headers, env or literal keys |
 | Interfaces | TUI, CLI/REPL, OpenAI-compatible HTTP/SSE gateway, embeddable library |
 | Safety | Dangerous-command approval, reviewer whitelist, secret redaction, `.env` without overwrites |

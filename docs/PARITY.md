@@ -34,6 +34,7 @@ differs. It is not a claim of 100% feature parity.
 | Full-screen TUI | ✅ | `d-agent tui`, ratatui, command palette, tool/learning stream, mouse scroll |
 | OpenAI-compatible gateway | ✅ | `/v1/models`, `/v1/chat/completions`, SSE `[DONE]`, sessions |
 | Gateway authentication | ✅ | bearer token, loopback default, CORS option |
+| Background process management | ✅ | `process` tool: start, list, tail output, kill; bounded buffers and 8-process cap |
 | Lifecycle hooks | ✅ | shell commands on `session_start`, `turn_end`, `session_end`; JSON payload on stdin |
 | Custom slash commands | ✅ | `~/.d-agent/commands/*.md` and project templates with `{{args}}`; project overrides home |
 | Session export | ✅ | `sessions export --format md\|json`, versioned JSON document |
