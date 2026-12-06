@@ -30,6 +30,53 @@ pub struct GcReport {
     pub dry_run: bool,
 }
 
+fn insert_message_tx(
+    tx: &rusqlite::Transaction<'_>,
+    fts: bool,
+    session_id: &str,
+    msg: &Message,
+    now: &str,
+) -> Result<i64> {
+    let tool_calls = msg
+        .tool_calls
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    tx.execute(
+        "INSERT INTO messages (session_id,role,content,tool_calls,tool_call_id,name,reasoning,created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![
+            session_id,
+            msg.role.as_str(),
+            msg.content,
+            tool_calls,
+            msg.tool_call_id,
+            msg.name,
+            msg.reasoning,
+            now
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    if !msg.content.trim().is_empty() {
+        if fts {
+            tx.execute(
+                "INSERT INTO messages_fts (content,message_id,session_id) VALUES (?1,?2,?3)",
+                params![msg.content, id, session_id],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO messages_plain_search (content,message_id,session_id) VALUES (?1,?2,?3)",
+                params![msg.content, id, session_id],
+            )?;
+        }
+    }
+    tx.execute(
+        "UPDATE sessions SET updated_at=?2 WHERE id=?1",
+        params![session_id, now],
+    )?;
+    Ok(id)
+}
+
 fn delete_session_rows(tx: &rusqlite::Transaction<'_>, fts: bool, session_id: &str) -> Result<()> {
     tx.execute(
         "DELETE FROM messages_fts WHERE session_id=?1",
@@ -192,6 +239,9 @@ impl SessionStore {
         let conn = Connection::open(path)
             .with_context(|| format!("opening session database {}", path.display()))?;
         let store = Self::from_connection(conn)?;
+        // Finish any turn interrupted by a previous crash before callers read
+        // history, so an orphaned user message never loads into a prompt.
+        store.recover_incomplete_turns()?;
         Ok(store)
     }
 
@@ -270,6 +320,17 @@ impl SessionStore {
                 position INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (session_id, todo_id)
             );
+
+            CREATE TABLE IF NOT EXISTS turn_journal (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                turn_id TEXT NOT NULL,
+                first_message_id INTEGER NOT NULL,
+                started_at TEXT NOT NULL,
+                completed_at TEXT,
+                UNIQUE(session_id, turn_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_turn_journal_open ON turn_journal(completed_at);
 
             CREATE TABLE IF NOT EXISTS skill_usage (
                 name TEXT PRIMARY KEY,
@@ -514,47 +575,110 @@ impl SessionStore {
 
     pub fn append_message(&self, session_id: &str, msg: &Message) -> Result<i64> {
         let now = now_rfc3339();
-        let tool_calls = msg
-            .tool_calls
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let id = insert_message_tx(&tx, self.fts, session_id, msg, &now)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Opens a turn: the first message and its journal marker commit together.
+    /// `complete_turn` writes the metric, learning events and the completion
+    /// marker in one transaction; a crash in between leaves a running marker
+    /// that [`Self::recover_incomplete_turns`] rolls back on the next open.
+    pub fn begin_turn(&self, session_id: &str, turn_id: &str, msg: &Message) -> Result<i64> {
+        let now = now_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let id = insert_message_tx(&tx, self.fts, session_id, msg, &now)?;
         tx.execute(
-            "INSERT INTO messages (session_id,role,content,tool_calls,tool_call_id,name,reasoning,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![
-                session_id,
-                msg.role.as_str(),
-                msg.content,
-                tool_calls,
-                msg.tool_call_id,
-                msg.name,
-                msg.reasoning,
-                now
-            ],
-        )?;
-        let id = tx.last_insert_rowid();
-        if !msg.content.trim().is_empty() {
-            if self.fts {
-                tx.execute(
-                    "INSERT INTO messages_fts (content,message_id,session_id) VALUES (?1,?2,?3)",
-                    params![msg.content, id, session_id],
-                )?;
-            } else {
-                tx.execute(
-                    "INSERT INTO messages_plain_search (content,message_id,session_id) VALUES (?1,?2,?3)",
-                    params![msg.content, id, session_id],
-                )?;
-            }
-        }
-        tx.execute(
-            "UPDATE sessions SET updated_at=?2 WHERE id=?1",
-            params![session_id, now],
+            "INSERT INTO turn_journal (session_id,turn_id,first_message_id,started_at)
+             VALUES (?1,?2,?3,?4)",
+            params![session_id, turn_id, id, now],
         )?;
         tx.commit()?;
         Ok(id)
+    }
+
+    pub fn complete_turn(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        metric: Option<&TurnMetric>,
+        events: &[(String, String, Option<String>)],
+    ) -> Result<()> {
+        let now = now_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        if let Some(metric) = metric {
+            tx.execute(
+                "INSERT INTO turn_metrics
+                 (session_id,turn,prompt_tokens,completion_tokens,tool_calls,duration_ms,model,created_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    metric.session_id,
+                    metric.turn as i64,
+                    metric.prompt_tokens as i64,
+                    metric.completion_tokens as i64,
+                    metric.tool_calls as i64,
+                    metric.duration_ms as i64,
+                    metric.model,
+                    metric.created_at
+                ],
+            )?;
+        }
+        for (kind, summary, detail) in events {
+            tx.execute(
+                "INSERT INTO learning_events (session_id,kind,summary,detail,created_at)
+                 VALUES (?1,?2,?3,?4,?5)",
+                params![session_id, kind, summary, detail, now],
+            )?;
+        }
+        tx.execute(
+            "UPDATE turn_journal SET completed_at=?3 WHERE session_id=?1 AND turn_id=?2",
+            params![session_id, turn_id, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Rolls back turns that never completed. Only the newest open turn of a
+    /// session has its messages removed; older stale markers are just closed,
+    /// so a marker left behind by a recovered process cannot delete later work.
+    pub fn recover_incomplete_turns(&self) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let open: Vec<(i64, String, String, i64)> = {
+            let mut stmt = conn.prepare(
+                "SELECT id,session_id,turn_id,first_message_id FROM turn_journal
+                 WHERE completed_at IS NULL ORDER BY id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let mut recovered = 0usize;
+        for (journal_id, session_id, _turn_id, first_message_id) in open {
+            let later: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM turn_journal WHERE session_id=?1 AND id>?2",
+                params![session_id, journal_id],
+                |row| row.get(0),
+            )?;
+            if later == 0 {
+                conn.execute(
+                    "DELETE FROM messages WHERE session_id=?1 AND id>=?2",
+                    params![session_id, first_message_id],
+                )?;
+                conn.execute("DELETE FROM turn_journal WHERE id=?1", params![journal_id])?;
+                recovered += 1;
+            } else {
+                conn.execute(
+                    "UPDATE turn_journal SET completed_at=?2 WHERE id=?1",
+                    params![journal_id, now_rfc3339()],
+                )?;
+            }
+        }
+        Ok(recovered)
     }
 
     pub fn message_count(&self, session_id: &str) -> Result<u64> {
@@ -1227,5 +1351,94 @@ mod tests {
         let remaining = store.list_sessions(10, true).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(store.message_count(&remaining[0].id).unwrap(), 1);
+    }
+
+    #[test]
+    fn recovery_removes_an_interrupted_turn() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("state.db");
+        let session_id = {
+            let store = SessionStore::open(&path).unwrap();
+            let session = store
+                .create_session("Crash", "m", "p", Path::new("/tmp"), "cli", None)
+                .unwrap();
+            store
+                .begin_turn(&session.id, "turn_1", &Message::user("half a turn"))
+                .unwrap();
+            store
+                .append_message(&session.id, &Message::assistant("partial answer"))
+                .unwrap();
+            // No complete_turn: this is the crash point.
+            session.id
+        };
+
+        let store = SessionStore::open(&path).unwrap();
+        assert_eq!(store.session_messages(&session_id, 10).unwrap().len(), 0);
+        assert_eq!(store.count_user_turns(&session_id).unwrap(), 0);
+    }
+
+    #[test]
+    fn complete_turn_writes_metric_events_and_marker_together() {
+        let store = store();
+        let session = store
+            .create_session("Turn", "m", "p", Path::new("/tmp"), "cli", None)
+            .unwrap();
+        store
+            .begin_turn(&session.id, "turn_1", &Message::user("do the thing"))
+            .unwrap();
+        store
+            .append_message(&session.id, &Message::assistant("done"))
+            .unwrap();
+        store
+            .complete_turn(
+                &session.id,
+                "turn_1",
+                Some(&TurnMetric {
+                    session_id: session.id.clone(),
+                    turn: 1,
+                    prompt_tokens: 30,
+                    completion_tokens: 7,
+                    tool_calls: 2,
+                    duration_ms: 120,
+                    model: "m".into(),
+                    created_at: now_rfc3339(),
+                }),
+                &[("note".into(), "saved one fact".into(), None)],
+            )
+            .unwrap();
+
+        let totals = store.usage_totals(&session.id).unwrap();
+        assert_eq!(totals.turns, 1);
+        assert_eq!(totals.prompt_tokens, 30);
+        assert_eq!(
+            store.learning_events(10, Some(&session.id)).unwrap().len(),
+            1
+        );
+        // A completed turn has nothing to recover and keeps its messages.
+        assert_eq!(store.recover_incomplete_turns().unwrap(), 0);
+        assert_eq!(store.session_messages(&session.id, 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn stale_open_marker_does_not_delete_later_turns() {
+        let store = store();
+        let session = store
+            .create_session("Stale", "m", "p", Path::new("/tmp"), "cli", None)
+            .unwrap();
+        store
+            .begin_turn(&session.id, "turn_1", &Message::user("first"))
+            .unwrap();
+        // A newer turn exists, so turn_1 is stale rather than the crash point.
+        store
+            .begin_turn(&session.id, "turn_2", &Message::user("second"))
+            .unwrap();
+        store
+            .complete_turn(&session.id, "turn_2", None, &[])
+            .unwrap();
+        assert_eq!(store.recover_incomplete_turns().unwrap(), 0);
+        let messages = store.session_messages(&session.id, 10).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "first");
+        assert_eq!(messages[1].content, "second");
     }
 }

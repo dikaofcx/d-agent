@@ -19,6 +19,7 @@ test; the rest are proposals with a scope estimate, not promises.
 | 12 | Repo symbol map | `search_files` finds text, not definitions. A cached symbol index would cut exploration turns in large repos. | large: parser dependency, cache invalidation, tool surface | later |
 | 13 | Approval audit log | Approvals and denials are invisible after the fact. Appending them to a JSONL file (command, decision, session) makes incidents reviewable. | small/medium: hook in the approver, rotation | later |
 | 14 | Offline docs search | `d-agent docs search <term>` over the bundled docs beats making the model re-read Markdown. | small: build a tiny index at startup or embed a static map | later |
+| 15 | Crash-safe turn journal | Messages, metrics and learning events were separate writes, so a crash could strand a user message with no answer. A journal marker with rollback on open fixes the orphan case. | small/medium: schema, begin/complete methods, recovery test | **shipped 0.9.0** |
 
 ## How this list was chosen
 

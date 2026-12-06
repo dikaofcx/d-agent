@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.0 — 2026-12-06
+
+### Changed
+
+- Turns are journaled. The first user message and an open `turn_journal` marker
+  commit together; the turn metric, its learning events and the completion
+  marker commit together at the end. Opening a database rolls back a turn that
+  never completed, so a crash cannot leave an orphaned user message in history.
+
+### Fixed
+
+- A stale open marker from an older turn no longer risks deleting newer work;
+  only the newest open turn is rolled back, older markers are just closed.
+
 ## 0.8.0 — 2026-12-06
 
 ### Added

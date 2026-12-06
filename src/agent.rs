@@ -17,7 +17,7 @@ use crate::provider::{build_chain, ProviderChain};
 use crate::session::{LearningState, Session, SessionStore, TurnMetric};
 use crate::skills::SkillsStore;
 use crate::tools::{lock, Approver, DelegateRunner, ToolContext, ToolRegistry};
-use crate::util::{looks_like_correction, now_rfc3339, truncate_chars, truncate_head_tail};
+use crate::util::{looks_like_correction, new_id, now_rfc3339, truncate_chars, truncate_head_tail};
 use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
 use std::collections::{HashMap, HashSet};
@@ -491,7 +491,11 @@ impl Agent {
             self.sessions.set_title(&self.session.id, &title)?;
             self.session.title = title;
         }
-        self.persist(Message::user(input))?;
+        let turn_id = new_id("turn");
+        let user_message = Message::user(input);
+        self.sessions
+            .begin_turn(&self.session.id, &turn_id, &user_message)?;
+        self.history.push(user_message);
 
         let ctx = self.make_tool_context()?;
         let mut usage = Usage::default();
@@ -586,16 +590,24 @@ impl Agent {
             let _ = self.sessions.record_skill_outcome(name, tool_errors == 0);
         }
         let duration_ms = started.elapsed().as_millis() as u64;
-        let _ = self.sessions.record_turn(&TurnMetric {
-            session_id: self.session.id.clone(),
-            turn: turns,
-            prompt_tokens: usage.prompt_tokens,
-            completion_tokens: usage.completion_tokens,
-            tool_calls: tool_calls_total as u64,
-            duration_ms,
-            model: last_model.clone(),
-            created_at: now_rfc3339(),
-        });
+        // Metric, turn learning events and the completion marker commit in one
+        // transaction. A crash before this leaves the journal marker open and
+        // the next open rolls the turn's messages back.
+        let _ = self.sessions.complete_turn(
+            &self.session.id,
+            &turn_id,
+            Some(&TurnMetric {
+                session_id: self.session.id.clone(),
+                turn: turns,
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                tool_calls: tool_calls_total as u64,
+                duration_ms,
+                model: last_model.clone(),
+                created_at: now_rfc3339(),
+            }),
+            &[],
+        );
 
         let mut learning = None;
         if self.options.automatic_learning && self.cfg.learning.enabled {
