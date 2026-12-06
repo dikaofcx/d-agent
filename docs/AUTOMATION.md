@@ -56,8 +56,12 @@ the same automatic learning review. The turn is persisted as a session titled
 `last_session`), and a `cron_run` (or `cron_error`) event lands in the learning
 journal, so `d-agent journey` shows unattended work next to interactive work.
 
-Approval-required commands are refused in an unattended run, exactly like the
-TUI. Use `--yolo` on the daemon only in a trusted workspace.
+Each job holds a pid/timestamp lock in `$D_AGENT_HOME/locks/cron/` while it runs, so a
+daemon tick and a manual `cron run` cannot start the same job twice. A lock older than six
+hours is treated as stale and reclaimed.
+
+Approval-required commands are refused in an unattended run. Use `--yolo` on the daemon only
+in a trusted workspace.
 
 Both `cron daemon` and `gateway` stop when their terminal closes. Install them as
 a service when they must survive logout.

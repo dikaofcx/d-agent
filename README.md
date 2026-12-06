@@ -83,7 +83,7 @@ Real turn, real tools, real persistence — this is the live loop, not a mockup.
 
 | Surface | Command | What it is |
 | --- | --- | --- |
-| **TUI** | `d-agent` (or `d-agent tui`) | Full-screen terminal interface: streaming transcript, tool activity, command palette |
+| **TUI** | `d-agent` (or `d-agent tui`) | Full-screen terminal interface: streaming transcript, tool activity, command palette, approval modal |
 | **CLI / REPL** | `d-agent chat` | Line-based interactive session and one-shot prompts |
 | **Gateway** | `d-agent gateway` | OpenAI-compatible HTTP + SSE API backed by the same agent loop |
 | **Library** | `d_agent` | Embeddable crate with callbacks and injectable providers |
@@ -297,10 +297,10 @@ Slash commands: `/help`, `/new`, `/session <id>`, `/model [provider/model]`, `/m
 `/skills`, `/skill <name>`, `/learn <topic>`, `/refine`, `/compact`, `/journey`, `/insights`,
 `/tools`, `/commands`, `/status`, `/exit`.
 
-Approval-required commands are **denied** in the TUI by default. Use the CLI when you need an
-interactive approval, or start with `--yolo` in a trusted workspace. The TUI refuses to start
-when stdin/stdout are not a terminal, so piped automation should use `d-agent run` or the
-gateway. Details: [docs/TUI.md](docs/TUI.md).
+Approval-required commands open a modal in the TUI: `y` approves, `n` denies, and an unanswered
+request is denied after five minutes. Start with `--yolo` in a trusted workspace to skip prompts.
+The TUI refuses to start when stdin/stdout are not a terminal, so piped automation should use
+`d-agent run` or the gateway. Details: [docs/TUI.md](docs/TUI.md).
 
 ## Extending the harness
 
@@ -469,7 +469,7 @@ One fact lives in exactly one place. Task procedures do not go to memory; they g
 | `utility` | `system_info` (OS, arch, shell, Termux, CPU count, paths) |
 | `git` | `git_status`, `git_diff` (read-only, capped, no shell or pager) |
 | `terminal` | `terminal` with timeout, output truncation and dangerous-command approval |
-| `web` | `web_fetch`, `web_search` with injection scanning |
+| `web` | `web_fetch`, `web_search` with injection scanning, `download_file` for bounded binaries |
 | `tasks` | `todo_write` persistent task list |
 | `delegate` | `delegate` subagent with its own session and toolset |
 | `memory` | `memory_show/add/remove` on either store |

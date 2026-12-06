@@ -1,4 +1,4 @@
-use super::{object_schema, Tool, ToolContext, ToolResult};
+use super::{object_schema, resolve_path, Tool, ToolContext, ToolResult};
 use crate::message::ToolSchema;
 use crate::util::{html_to_text, truncate_chars, truncate_head_tail};
 use anyhow::{anyhow, Result};
@@ -7,9 +7,154 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 
 pub struct WebFetchTool;
 pub struct WebSearchTool;
+
+/// Mirrors the 8 MiB text cap in `web_fetch`, but writes bytes instead of text.
+pub struct DownloadFileTool;
+
+const DOWNLOAD_MAX_BYTES: u64 = 25 * 1024 * 1024;
+
+impl DownloadFileTool {
+    /// Best-effort file name from the last URL segment; never empty.
+    fn file_name(url: &str) -> String {
+        let path = url.split(['?', '#']).next().unwrap_or(url);
+        if path.ends_with('/') {
+            return "download.bin".into();
+        }
+        let last = path.rsplit('/').find(|part| !part.is_empty()).unwrap_or("");
+        let decoded = percent_decode(last)
+            .replace(['/', '\\', '\0'], "_")
+            .trim_start_matches('.')
+            .to_string();
+        if decoded.is_empty() {
+            "download.bin".into()
+        } else {
+            decoded
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for DownloadFileTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema::new(
+            "download_file",
+            "Download a URL to a local file, byte for byte. Use it for PDFs, images, archives \
+             and other binaries that web_fetch would mangle. Asks for approval and refuses \
+             responses above max_bytes (default 25 MiB).",
+            object_schema(
+                json!({
+                    "url": {"type": "string", "description": "http:// or https:// URL to download."},
+                    "path": {"type": "string", "description": "Destination file. Defaults to the URL's file name in the working directory."},
+                    "max_bytes": {"type": "integer", "description": "Hard size cap (default and maximum 26214400).", "minimum": 1024}
+                }),
+                &["url"],
+            ),
+        )
+    }
+
+    fn toolset(&self) -> &'static str {
+        "web"
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
+        match self.download(&args, ctx).await {
+            Ok(out) => out,
+            Err(err) => ToolResult::error(format!("{err:#}")),
+        }
+    }
+}
+
+impl DownloadFileTool {
+    async fn download(&self, args: &Value, ctx: &ToolContext) -> Result<ToolResult> {
+        let url = args
+            .get("url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("url is required"))?
+            .trim()
+            .to_string();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(anyhow!("only http:// and https:// URLs are supported"));
+        }
+        let target = match args.get("path").and_then(Value::as_str) {
+            Some(path) if !path.trim().is_empty() => resolve_path(&ctx.cwd, path)?,
+            _ => ctx.cwd.join(Self::file_name(&url)),
+        };
+        let max_bytes = args
+            .get("max_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(DOWNLOAD_MAX_BYTES)
+            .clamp(1_024, DOWNLOAD_MAX_BYTES);
+
+        let client = client(ctx.cfg.security.web_timeout_secs)?;
+        let resp = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| anyhow!("downloading {url}: {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Ok(ToolResult::error(format!("{url} returned HTTP {status}")));
+        }
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        if let Some(len) = resp.content_length() {
+            if len > max_bytes {
+                return Err(anyhow!("response is {len} bytes; max_bytes is {max_bytes}"));
+            }
+        }
+        if !ctx.approve(&format!("Download {} -> {}?", url, target.display())) {
+            return Ok(ToolResult::error("download rejected by approval policy"));
+        }
+        if let Some(parent) = target.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| anyhow!("creating {}: {e}", parent.display()))?;
+        }
+        let mut file = tokio::fs::File::create(&target)
+            .await
+            .map_err(|e| anyhow!("creating {}: {e}", target.display()))?;
+        let mut resp = resp;
+        let mut written: u64 = 0;
+        let mut result = Ok(());
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| anyhow!("reading {url}: {e}"))?
+        {
+            written += chunk.len() as u64;
+            if written > max_bytes {
+                result = Err(anyhow!(
+                    "download exceeded max_bytes ({max_bytes}); partial file kept at {}",
+                    target.display()
+                ));
+                break;
+            }
+            if let Err(err) = file.write_all(&chunk).await {
+                result = Err(anyhow!("writing {}: {err}", target.display()));
+                break;
+            }
+        }
+        if let Err(err) = file.flush().await {
+            if result.is_ok() {
+                result = Err(anyhow!("flushing {}: {err}", target.display()));
+            }
+        }
+        drop(file);
+        result?;
+        Ok(ToolResult::ok(format!(
+            "Saved {url} -> {} ({written} bytes, {content_type})",
+            target.display()
+        )))
+    }
+}
 
 fn client(timeout_secs: u64) -> Result<reqwest::Client> {
     reqwest::Client::builder()
@@ -470,6 +615,121 @@ fn hex_value(byte: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{ApprovalMode, Config};
+    use crate::memory::MemoryStore;
+    use crate::paths::Paths;
+    use crate::session::SessionStore;
+    use crate::skills::SkillsStore;
+    use std::sync::{Arc, Mutex};
+    use tempfile::TempDir;
+
+    fn context(cwd: &std::path::Path, home: &std::path::Path) -> ToolContext {
+        let paths = Paths::discover(Some(home.to_path_buf()), None).unwrap();
+        let mut cfg = Config::defaults();
+        cfg.security.approval_mode = ApprovalMode::Never;
+        let cfg = Arc::new(cfg);
+        ToolContext {
+            paths: paths.clone(),
+            cwd: cwd.to_path_buf(),
+            session_id: "ses_test".into(),
+            cfg: cfg.clone(),
+            viewed_skills: Arc::new(Mutex::new(Default::default())),
+            sessions: Arc::new(SessionStore::open_in_memory().unwrap()),
+            memory: Arc::new(Mutex::new(MemoryStore::load(
+                paths.clone(),
+                cfg.memory.clone(),
+            ))),
+            skills: Arc::new(SkillsStore::new(paths, cfg.skills.clone())),
+            todos: Arc::new(Mutex::new(Vec::new())),
+            autonomous: true,
+            interactive: false,
+            approver: None,
+            delegate: None,
+        }
+    }
+
+    #[test]
+    fn download_file_name_comes_from_the_url() {
+        assert_eq!(
+            DownloadFileTool::file_name("https://x.test/a/report.pdf"),
+            "report.pdf"
+        );
+        assert_eq!(
+            DownloadFileTool::file_name("https://x.test/a/report.pdf?x=1"),
+            "report.pdf"
+        );
+        assert_eq!(
+            DownloadFileTool::file_name("https://x.test/"),
+            "download.bin"
+        );
+        assert_eq!(DownloadFileTool::file_name("https://x.test/.env"), "env");
+    }
+
+    #[tokio::test]
+    async fn download_file_writes_bytes_and_reports_size() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body: &'static [u8] = b"\x89PNG\r\n\x1a\nnot-really";
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(body).await.unwrap();
+        });
+        let dir = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let ctx = context(dir.path(), home.path());
+        let out = DownloadFileTool
+            .execute(
+                json!({"url": format!("http://{addr}/img.png"), "path": "out/img.png"}),
+                &ctx,
+            )
+            .await;
+        assert!(!out.is_error, "{}", out.output);
+        assert!(
+            out.output.contains(&format!("{} bytes", body.len())),
+            "{}",
+            out.output
+        );
+        let saved = std::fs::read(dir.path().join("out/img.png")).unwrap();
+        assert_eq!(saved, body);
+    }
+
+    #[tokio::test]
+    async fn download_file_refuses_a_response_over_the_cap() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 999999\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+        let dir = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let ctx = context(dir.path(), home.path());
+        let out = DownloadFileTool
+            .execute(
+                json!({"url": format!("http://{addr}/big.bin"), "max_bytes": 1024}),
+                &ctx,
+            )
+            .await;
+        assert!(out.is_error);
+        assert!(out.output.contains("max_bytes"), "{}", out.output);
+        assert!(!dir.path().join("big.bin").exists());
+    }
 
     #[test]
     fn decodes_duckduckgo_redirect() {

@@ -2,8 +2,8 @@
 //!
 //! The TUI is a thin front end over `Agent::run_turn`. Turns run on a tokio
 //! task and report progress through `AgentCallbacks`, so the interface stays
-//! responsive while tools execute. Approval-required actions are denied in the
-//! TUI; use the CLI (or `--yolo`) when a dangerous command must be approved.
+//! responsive while tools execute. Dangerous tools block on a modal approval
+//! request handled by the same event loop that draws the screen.
 
 use crate::agent::{Agent, AgentCallbacks, AgentOptions, TurnResult};
 use crate::commands;
@@ -36,7 +36,8 @@ use ratatui::{
 use std::{
     io::{stdout, IsTerminal, Stdout},
     path::PathBuf,
-    sync::Arc,
+    sync::{mpsc as sync_mpsc, Arc},
+    time::Duration,
 };
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
@@ -55,11 +56,46 @@ enum StartChoice {
     Id(String),
 }
 
-struct DenyApprover;
+/// How long a dangerous tool waits for the human before it is denied.
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 
-impl Approver for DenyApprover {
-    fn approve(&self, _prompt: &str) -> bool {
-        false
+/// Bridges the synchronous `Approver` trait to the TUI event loop: the tool
+/// thread blocks on a channel while the interface renders a modal.
+struct TuiApprover {
+    tx: mpsc::UnboundedSender<TuiEvent>,
+}
+
+impl Approver for TuiApprover {
+    fn approve(&self, prompt: &str) -> bool {
+        let (reply, wait) = sync_mpsc::channel();
+        if self
+            .tx
+            .send(TuiEvent::Approval {
+                prompt: prompt.to_string(),
+                reply,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        wait.recv_timeout(APPROVAL_TIMEOUT).unwrap_or(false)
+    }
+}
+
+struct ApprovalRequest {
+    prompt: String,
+    reply: sync_mpsc::Sender<bool>,
+}
+
+/// `Some(true)` approves, `Some(false)` denies, `None` leaves the modal open.
+fn approval_decision(key: KeyEvent) -> Option<bool> {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        return Some(false);
+    }
+    match key.code {
+        KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => Some(true),
+        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => Some(false),
+        _ => None,
     }
 }
 
@@ -86,6 +122,10 @@ enum TuiEvent {
     Status(String),
     Learning(String),
     Notice(String),
+    Approval {
+        prompt: String,
+        reply: sync_mpsc::Sender<bool>,
+    },
     TurnDone(Result<TurnSummary, String>),
 }
 
@@ -461,6 +501,8 @@ struct App {
     popup_index: usize,
     popup_dismissed: bool,
     status: String,
+    /// Pending dangerous-tool approval shown as a modal over the transcript.
+    approval: Option<ApprovalRequest>,
     /// In-flight turn, so Ctrl+C can cancel instead of waiting forever.
     turn_task: Option<tokio::task::JoinHandle<()>>,
     /// Last wrapped-line count, used to clamp paging against real content.
@@ -580,6 +622,7 @@ pub async fn run(cfg: Config, paths: Paths, options: TuiOptions) -> Result<()> {
         bail!("the TUI requires an interactive terminal; use `d-agent chat` instead");
     }
 
+    let (tx, mut rx) = mpsc::unbounded_channel();
     let mut cfg = cfg;
     if options.yolo {
         cfg.security.approval_mode = ApprovalMode::Never;
@@ -587,7 +630,7 @@ pub async fn run(cfg: Config, paths: Paths, options: TuiOptions) -> Result<()> {
     let agent_options = AgentOptions {
         interactive: true,
         automatic_learning: !options.no_learning,
-        approver: Some(Arc::new(DenyApprover)),
+        approver: Some(Arc::new(TuiApprover { tx: tx.clone() }) as Arc<dyn Approver>),
         delegate_depth: 0,
         cwd: None,
         title: Some("TUI session".into()),
@@ -619,12 +662,13 @@ pub async fn run(cfg: Config, paths: Paths, options: TuiOptions) -> Result<()> {
         popup_index: 0,
         popup_dismissed: false,
         status: "ready".into(),
+        approval: None,
         turn_task: None,
         max_scroll: 0,
     };
     app.push(
         EntryKind::Info,
-        "D Agent TUI. Type a message, / for commands, Ctrl+C to quit. Dangerous commands are denied here; use the CLI with approval or --yolo.",
+        "D Agent TUI. Type a message, / for commands, Ctrl+C to quit. Dangerous commands open an approval prompt here; --yolo skips it.",
     );
     let session = (
         app.session_id.clone(),
@@ -640,7 +684,6 @@ pub async fn run(cfg: Config, paths: Paths, options: TuiOptions) -> Result<()> {
     )
     .await;
 
-    let (tx, mut rx) = mpsc::unbounded_channel();
     let mut terminal = TerminalSession::enter()?;
     let mut events = EventStream::new();
 
@@ -754,6 +797,38 @@ impl App {
     }
 
     async fn handle_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<TuiEvent>) {
+        if self.approval.is_some() {
+            let ctrl_c =
+                key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+            if let Some(allow) = approval_decision(key) {
+                if let Some(request) = self.approval.take() {
+                    let _ = request.reply.send(allow);
+                    self.push(
+                        if allow {
+                            EntryKind::ToolOk
+                        } else {
+                            EntryKind::ToolError
+                        },
+                        format!(
+                            "{}: {}",
+                            if allow { "Approved" } else { "Denied" },
+                            truncate_chars(&request.prompt, 300)
+                        ),
+                    );
+                }
+                if ctrl_c {
+                    if let Some(task) = self.turn_task.take() {
+                        task.abort();
+                    }
+                    self.busy = false;
+                    self.status = "ready".into();
+                    self.push(EntryKind::Info, "Turn cancelled.");
+                } else {
+                    self.status = "working…".into();
+                }
+            }
+            return;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('z') => {
@@ -951,6 +1026,11 @@ impl App {
             }
             TuiEvent::Learning(text) => self.push(EntryKind::Learning, text),
             TuiEvent::Notice(text) => self.push(EntryKind::Info, text),
+            TuiEvent::Approval { prompt, reply } => {
+                self.push(EntryKind::Tool, format!("Approval needed: {prompt}"));
+                self.status = "approval needed".into();
+                self.approval = Some(ApprovalRequest { prompt, reply });
+            }
             TuiEvent::TurnDone(result) => {
                 self.busy = false;
                 self.turn_task = None;
@@ -1379,6 +1459,36 @@ impl App {
         }
         self.render_input(frame, chunks[3]);
         self.render_footer(frame, chunks[4]);
+        if self.approval.is_some() {
+            self.render_approval(frame);
+        }
+    }
+
+    fn render_approval(&self, frame: &mut Frame) {
+        let Some(request) = &self.approval else {
+            return;
+        };
+        let screen = frame.area();
+        let width = (screen.width as u32 * 7 / 10).clamp(30, screen.width as u32) as u16;
+        let text = format!("{}\n\n[y] approve   [n] deny", request.prompt);
+        let lines = text.lines().count() as u16;
+        let height = (lines + 2).clamp(5, screen.height);
+        let area = Rect {
+            x: screen.x + (screen.width.saturating_sub(width)) / 2,
+            y: screen.y + (screen.height.saturating_sub(height)) / 2,
+            width,
+            height,
+        };
+        let paragraph = Paragraph::new(text)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Approval needed ")
+                    .border_style(Style::default().fg(Color::Yellow)),
+            )
+            .wrap(Wrap { trim: false });
+        frame.render_widget(Clear, area);
+        frame.render_widget(paragraph, area);
     }
 
     fn render_header(&self, frame: &mut Frame, area: Rect) {
@@ -1538,7 +1648,9 @@ impl App {
     }
 
     fn render_footer(&self, frame: &mut Frame, area: Rect) {
-        let hint = if self.busy {
+        let hint = if self.approval.is_some() {
+            "approval pending · y approve · n deny · Esc deny · Ctrl+C deny and cancel"
+        } else if self.busy {
             "working… · Ctrl+C cancels · PgUp/PgDn scroll"
         } else if self.follow {
             "Enter send · Shift+Enter newline · Ctrl+Z undo · / commands · Ctrl+C quit"
@@ -1559,6 +1671,61 @@ impl App {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn tui_approver_waits_for_the_event_loop_answer() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let approver = TuiApprover { tx };
+        let worker = std::thread::spawn(move || approver.approve("run a command?"));
+        match rx.blocking_recv().unwrap() {
+            TuiEvent::Approval { prompt, reply } => {
+                assert_eq!(prompt, "run a command?");
+                reply.send(true).unwrap();
+            }
+            _ => panic!("expected an approval event"),
+        }
+        assert!(worker.join().unwrap());
+    }
+
+    #[test]
+    fn approval_keys_approve_deny_or_do_nothing() {
+        assert_eq!(
+            approval_decision(key(KeyCode::Char('y'), KeyModifiers::NONE)),
+            Some(true)
+        );
+        assert_eq!(
+            approval_decision(key(KeyCode::Char('Y'), KeyModifiers::SHIFT)),
+            Some(true)
+        );
+        assert_eq!(
+            approval_decision(key(KeyCode::Enter, KeyModifiers::NONE)),
+            Some(true)
+        );
+        assert_eq!(
+            approval_decision(key(KeyCode::Char('n'), KeyModifiers::NONE)),
+            Some(false)
+        );
+        assert_eq!(
+            approval_decision(key(KeyCode::Esc, KeyModifiers::NONE)),
+            Some(false)
+        );
+        assert_eq!(
+            approval_decision(key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            Some(false)
+        );
+        assert_eq!(
+            approval_decision(key(KeyCode::Char('x'), KeyModifiers::NONE)),
+            None
+        );
+        assert_eq!(
+            approval_decision(key(KeyCode::Backspace, KeyModifiers::NONE)),
+            None
+        );
+    }
 
     #[test]
     fn input_editing_tracks_unicode_cursor() {

@@ -12,9 +12,62 @@
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::util::{atomic_write, new_id, now_rfc3339};
+
+/// A lock older than this is assumed to belong to a dead process.
+pub const CRON_LOCK_STALE_SECS: i64 = 6 * 3_600;
+
+/// Per-job lock so a slow run is never started twice by a daemon or by an
+/// overlapping `cron tick`. The file names the job, its pid and the time it
+/// started; stale locks are reclaimed instead of blocking forever.
+pub struct JobLock {
+    path: PathBuf,
+}
+
+impl JobLock {
+    pub fn acquire(dir: &Path, job_id: &str) -> Result<Self> {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let safe: String = job_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let path = dir.join(format!("{safe}.lock"));
+        if path.exists() {
+            let stale = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|body| {
+                    let stamp = body.lines().next()?.trim();
+                    DateTime::parse_from_rfc3339(stamp).ok()
+                })
+                .map(|started| {
+                    Local::now().signed_duration_since(started)
+                        > ChronoDuration::seconds(CRON_LOCK_STALE_SECS)
+                })
+                .unwrap_or(true);
+            if !stale {
+                bail!("already running (lock: {})", path.display());
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .with_context(|| format!("creating lock {}", path.display()))?;
+        writeln!(file, "{}\n{}", now_rfc3339(), std::process::id())?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for JobLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -337,6 +390,26 @@ mod tests {
         assert_eq!(store.remove("nightly").unwrap().name, "nightly");
         assert!(store.load().unwrap().jobs.is_empty());
         assert!(store.remove("nightly").is_err());
+    }
+
+    #[test]
+    fn job_lock_blocks_an_overlapping_run() {
+        let tmp = TempDir::new().unwrap();
+        let lock = JobLock::acquire(tmp.path(), "job-1").unwrap();
+        assert!(JobLock::acquire(tmp.path(), "job-1").is_err());
+        drop(lock);
+        assert!(JobLock::acquire(tmp.path(), "job-1").is_ok());
+    }
+
+    #[test]
+    fn job_lock_reclaims_a_stale_file() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("job-1.lock");
+        std::fs::write(&path, format!("{}\n{}", "2020-01-01T00:00:00+00:00", 4242)).unwrap();
+        let lock = JobLock::acquire(tmp.path(), "job-1").unwrap();
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(!body.contains("2020-01-01"));
+        drop(lock);
     }
 
     #[test]

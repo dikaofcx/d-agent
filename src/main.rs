@@ -4,7 +4,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use d_agent::agent::{Agent, AgentOptions, ConsoleCallbacks, NoopCallbacks};
 use d_agent::commands;
 use d_agent::config::{AuthStyle, Config};
-use d_agent::cron::{CronJob, CronSchedule, CronStore};
+use d_agent::cron::{CronJob, CronSchedule, CronStore, JobLock};
 use d_agent::export;
 use d_agent::hooks as hook_api;
 use d_agent::mcp::{exposed_name, McpManager};
@@ -2156,6 +2156,18 @@ async fn run_due_cron_jobs(cfg: &Config, paths: &Paths, store: &CronStore) -> Re
 }
 
 async fn run_cron_job(cfg: &Config, paths: &Paths, store: &CronStore, job: &CronJob) -> Result<()> {
+    let lock_dir = paths.root.join("locks").join("cron");
+    let _lock = match JobLock::acquire(&lock_dir, &job.id) {
+        Ok(lock) => lock,
+        Err(err) => {
+            println!(
+                "{}  cron '{}' skipped — {err:#}",
+                short_time(&now_rfc3339()),
+                job.name
+            );
+            return Ok(());
+        }
+    };
     let started = std::time::Instant::now();
     let options = AgentOptions {
         interactive: false,

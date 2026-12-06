@@ -4,6 +4,16 @@
 
 ### Added
 
+- TUI approval modal: dangerous tools (and write approvals) now block on a centered modal
+  that shows the exact action. `y`/`Enter` approves, `n`/`Esc` denies, `Ctrl+C` denies and
+  cancels the turn, and an unanswered request is denied after five minutes. The TUI no longer
+  refuses every dangerous action outright.
+- `download_file` tool: streams a URL to disk with a 25 MiB cap (`max_bytes`), writes parent
+  directories, reports bytes and content type, and asks for approval first. `web_fetch` still
+  returns text; this is for PDFs, screenshots and archives.
+- Cron overlap lock: each job takes a pid/timestamp lock under `<home>/locks/cron/`, so a
+  daemon tick or a manual run cannot start the same job twice. Stale locks older than six
+  hours are reclaimed.
 - Headless event stream: `d-agent run --jsonl` prints one typed JSON object per
   line (`run.start`, `turn.start`/`turn.end`, `tool.start`/`tool.end`,
   `approval.requested`/`approval.denied`, `status`, `learning`, `error`,

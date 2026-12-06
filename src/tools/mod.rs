@@ -170,6 +170,7 @@ impl ToolRegistry {
         // Web.
         registry.add(Arc::new(web::WebFetchTool));
         registry.add(Arc::new(web::WebSearchTool));
+        registry.add(Arc::new(web::DownloadFileTool));
         // Learning.
         if cfg.memory.memory_enabled || cfg.memory.user_profile_enabled {
             registry.add(Arc::new(memory_tool::MemoryTool));

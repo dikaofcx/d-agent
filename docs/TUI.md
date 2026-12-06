@@ -93,15 +93,16 @@ loads that skill. Unknown names show a hint instead of executing anything.
 
 ## Approvals and safety
 
-The TUI is asynchronous: the agent turn runs in a tokio task while the UI keeps drawing. There is no
-blocking terminal prompt inside the full-screen UI. Therefore:
+The TUI is asynchronous: the agent turn runs in a tokio task while the UI keeps drawing. A tool that
+needs approval sends a request to the same event loop and blocks until it is answered.
 
-- Commands classified as dangerous under `security.approval_mode = "dangerous"` are **denied** in the
-  TUI rather than approved.
+- A modal shows the exact action and accepts `y`/`Enter` to approve, `n`/`Esc` to deny. `Ctrl+C`
+  denies and cancels the turn.
+- An unanswered request is denied after five minutes, so a background job can never hang forever.
+- Commands classified as dangerous under `security.approval_mode = "dangerous"`, file writes under
+  `"all"` and memory/skill writes with `write_approval = true` all use the same modal.
 - `--yolo`, or `security.approval_mode = "never"`, removes the approval requirement for this run.
-- File writes under `approval_mode = "all"` and memory/skill writes with `write_approval = true` also
-  fail in the TUI.
-- Use the CLI (`d-agent`) when you want to approve a dangerous action interactively.
+- Every decision is shown in the transcript next to the action.
 
 `Ctrl+C` aborts the in-flight turn and returns to the prompt. Messages written before the abort
 are already persisted, so the session stays consistent; the unfinished assistant reply is not

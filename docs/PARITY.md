@@ -2,7 +2,7 @@
 
 D Agent is inspired by the learning-loop architecture of
 [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent), but it is an independent
-Rust implementation. This page describes **what D Agent 0.4 actually implements** and where it
+Rust implementation. This page describes **what D Agent 0.12 actually implements** and where it
 differs. It is not a claim of 100% feature parity.
 
 ## Core learning loop
@@ -23,7 +23,8 @@ differs. It is not a claim of 100% feature parity.
 | Context compression | ✅ | summary + protected recent tail, `/compact` |
 | Subagents | ✅ | inverted delegate runner, depth limit, no learning in children |
 | Prompt-injection scanning | ✅ | project/web content treated as untrusted |
-| Approval-gated dangerous tools | ✅ | `never` / `dangerous` / `all` |
+| Approval-gated dangerous tools | ✅ | `never` / `dangerous` / `all`; TUI modal, CLI prompt and headless denial share one `Approver` seam |
+| Bounded binary downloads | ✅ | `download_file`: streaming write, content-type, 25 MiB cap, approval, parent directories |
 
 ## Interfaces
 
@@ -31,7 +32,7 @@ differs. It is not a claim of 100% feature parity.
 | --- | --- | --- |
 | CLI + one-shot runs | ✅ | `d-agent`, `run`, `chat -p` |
 | Interactive REPL | ✅ | slash commands, history, streaming callbacks |
-| Full-screen TUI | ✅ | `d-agent tui`, ratatui, command palette, tool/learning stream, mouse scroll |
+| Full-screen TUI | ✅ | `d-agent tui`, ratatui, command palette, tool/learning stream, mouse scroll, approval modal (five-minute timeout) |
 | OpenAI-compatible gateway | ✅ | `/v1/models`, `/v1/chat/completions`, SSE `[DONE]`, sessions, `/metrics`, concurrency cap |
 | Machine-readable output | ✅ | `--json` on `sessions`, `skills`, `cron`, `journey` and `doctor` |
 | Gateway authentication | ✅ | bearer token, loopback default, CORS option |
@@ -45,11 +46,11 @@ differs. It is not a claim of 100% feature parity.
 | Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ❌ | not implemented |
 | Web UI | ❌ | not implemented |
 | Image generation / editing | ❌ | not implemented |
-| Browser automation | ❌ | no Playwright/CDP tool; only HTTP fetch/search |
+| Browser automation | ❌ | no Playwright/CDP tool; only HTTP fetch/search/download |
 | Voice / STT / TTS | ❌ | not implemented |
 | Native mobile/desktop app | ❌ | not implemented |
 | Multi-machine sync | ❌ | state is local to a D Agent home/profile |
-| Scheduled/cron automations | ✅ | `d-agent cron`: interval or daily prompts, `tick` and `daemon` |
+| Scheduled/cron automations | ✅ | `d-agent cron`: interval or daily prompts, `tick` and `daemon`, per-job lock with stale-lock recovery |
 | Usage report | ✅ | `d-agent report` writes one self-contained HTML dashboard |
 
 ## Providers and transport
@@ -89,7 +90,7 @@ differs. It is not a claim of 100% feature parity.
 
 The important behavioral loop is present and tested: **work → review → durable memory or skill →
 next session improves**. The surfaces around that loop are deliberately narrower than a
-multi-platform product: D Agent 0.1 is a local coding agent with a TUI and an OpenAI-compatible
+multi-platform product: D Agent is a local coding agent with a TUI and an OpenAI-compatible
 gateway, not a hosted assistant with browser automation, image generation, voice and multi-machine
 sync.
 
