@@ -449,6 +449,16 @@ fn listing_commands_support_json() {
     assert!(events.as_array().is_some());
 
     let output = cli(&home)
+        .args(["insights", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let insights: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(insights["sessions"], 0);
+    assert!(insights["review_prompt_tokens"].is_u64());
+
+    let output = cli(&home)
         .args(["--provider", "ollama", "doctor", "--json"])
         .assert()
         .success()

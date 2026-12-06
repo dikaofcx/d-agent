@@ -167,7 +167,11 @@ enum Commands {
         reference: Option<String>,
     },
     /// Show cumulative learning and usage statistics.
-    Insights,
+    Insights {
+        /// Print the statistics as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the chronological learning journal.
     Journey {
         #[arg(long, default_value_t = 25)]
@@ -269,6 +273,9 @@ struct RunArgs {
     /// Resume a specific session instead of starting a new one.
     #[arg(long)]
     session: Option<String>,
+    /// Print the turn result as JSON instead of the answer text.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -299,7 +306,7 @@ enum SessionCmd {
     /// Export a session to Markdown or JSON.
     Export {
         id: String,
-        /// Output format: md or json.
+        /// Output format: md, json or html.
         #[arg(long, default_value = "md")]
         format: String,
         /// Write to a file instead of stdout.
@@ -538,7 +545,7 @@ async fn run() -> Result<()> {
                 SessionChoice::New
             };
             if let Some(prompt) = args.prompt {
-                one_shot(&cfg, &paths, &cli, &prompt, choice).await
+                one_shot(&cfg, &paths, &cli, &prompt, choice, false).await
             } else {
                 interactive(cfg, paths, cli).await
             }
@@ -548,7 +555,15 @@ async fn run() -> Result<()> {
                 .session
                 .map(SessionChoice::Id)
                 .unwrap_or(SessionChoice::New);
-            one_shot(&cfg, &paths, &cli, &args.prompt.join(" "), choice).await
+            one_shot(
+                &cfg,
+                &paths,
+                &cli,
+                &args.prompt.join(" "),
+                choice,
+                args.json,
+            )
+            .await
         }
         Some(Commands::Sessions { cmd }) => cmd_sessions(&paths, cmd),
         Some(Commands::Memory { cmd }) => cmd_memory(&cfg, &paths, cmd),
@@ -614,9 +629,9 @@ async fn run() -> Result<()> {
             }
             Ok(())
         }
-        Some(Commands::Insights) => {
+        Some(Commands::Insights { json }) => {
             let store = SessionStore::open(&paths.state_db())?;
-            print_insights(&cfg, &store)
+            print_insights(&cfg, &store, json)
         }
         Some(Commands::Journey { limit, json }) => {
             let store = SessionStore::open(&paths.state_db())?;
@@ -632,7 +647,7 @@ async fn run() -> Result<()> {
                 bail!("usage: d-agent learn <topic>");
             }
             let prompt = learn_prompt(&topic.join(" "));
-            one_shot(&cfg, &paths, &cli, &prompt, SessionChoice::New).await
+            one_shot(&cfg, &paths, &cli, &prompt, SessionChoice::New, false).await
         }
         Some(Commands::Refine { session }) => {
             let choice = session
@@ -691,6 +706,7 @@ async fn one_shot(
     cli: &Cli,
     prompt: &str,
     choice: SessionChoice,
+    json: bool,
 ) -> Result<()> {
     let mut agent = create_agent(cfg, paths, cli, false, choice)?;
     fire_session_event(
@@ -701,19 +717,48 @@ async fn one_shot(
         &agent.model(),
     )
     .await;
-    let callbacks = if cli.quiet {
-        ConsoleCallbacks::quiet()
-    } else {
-        ConsoleCallbacks::new(cfg)
-    };
     let prompt = commands::resolve_prompt(paths, prompt)?;
-    let result = agent.run_turn(&prompt, &callbacks).await?;
+    let result = if json {
+        // JSON mode owns stdout: no deltas, no final text, no notices.
+        agent.run_turn(&prompt, &NoopCallbacks).await?
+    } else {
+        let callbacks = if cli.quiet {
+            ConsoleCallbacks::quiet()
+        } else {
+            ConsoleCallbacks::new(cfg)
+        };
+        agent.run_turn(&prompt, &callbacks).await?
+    };
     if result.text.trim().is_empty() {
         bail!(
             "the model produced no final answer ({} turns, {} tool calls)",
             result.turns,
             result.tool_calls
         );
+    }
+    if json {
+        let payload = serde_json::json!({
+            "session_id": result.session_id,
+            "text": result.text,
+            "turns": result.turns,
+            "tool_calls": result.tool_calls,
+            "provider": result.provider,
+            "model": result.model,
+            "duration_ms": result.duration_ms,
+            "usage": {
+                "prompt_tokens": result.usage.prompt_tokens,
+                "completion_tokens": result.usage.completion_tokens,
+                "total_tokens": result.usage.total_tokens,
+            },
+            "learning": result.learning.as_ref().map(|learning| serde_json::json!({
+                "ran": learning.ran,
+                "reason": learning.reason,
+                "changes": learning.changes,
+                "prompt_tokens": learning.prompt_tokens,
+                "completion_tokens": learning.completion_tokens,
+            })),
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
     }
     fire_session_event(
         cfg,
@@ -901,7 +946,7 @@ async fn handle_slash(
             let limit = rest.parse::<usize>().unwrap_or(25).clamp(1, 200);
             print_journey(cfg, &SessionStore::open(&paths.state_db())?, limit, false)?;
         }
-        "insights" => print_insights(cfg, &SessionStore::open(&paths.state_db())?)?,
+        "insights" => print_insights(cfg, &SessionStore::open(&paths.state_db())?, false)?,
         "tools" => cmd_tools(cfg),
         "config" => {
             println!("Config: {}", paths.config_file().display());
@@ -1138,11 +1183,13 @@ fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
             let messages = store.session_messages_all(&id)?;
             let normalized = match format.as_str() {
                 "json" => "json",
+                "html" => "html",
                 "md" | "markdown" => "markdown",
-                other => bail!("unknown format '{other}' — use md or json"),
+                other => bail!("unknown format '{other}' — use md, json or html"),
             };
             let content = match normalized {
                 "json" => export::to_json(&session, &messages)?,
+                "html" => export::to_html(&session, &messages),
                 _ => export::to_markdown(&session, &messages),
             };
             match out {
@@ -1919,8 +1966,12 @@ fn print_journey(cfg: &Config, store: &SessionStore, limit: usize, json: bool) -
     Ok(())
 }
 
-fn print_insights(cfg: &Config, store: &SessionStore) -> Result<()> {
+fn print_insights(cfg: &Config, store: &SessionStore, json: bool) -> Result<()> {
     let insights = store.insights()?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&insights)?);
+        return Ok(());
+    }
     let color = cfg.ui.color && console::colors_enabled();
     println!("{}", bold(color, "D Agent insights"));
     println!("  sessions          {}", insights.sessions);

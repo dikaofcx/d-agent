@@ -38,7 +38,8 @@ differs. It is not a claim of 100% feature parity.
 | Background process management | ✅ | `process` tool: start, list, tail output, kill; bounded buffers and 8-process cap |
 | Lifecycle hooks | ✅ | shell commands on `session_start`, `turn_end`, `session_end`; JSON payload on stdin |
 | Custom slash commands | ✅ | `~/.d-agent/commands/*.md` and project templates with `{{args}}`; project overrides home |
-| Session export | ✅ | `sessions export --format md\|json`, versioned JSON document |
+| Session export | ✅ | `sessions export --format md\|json\|html`, versioned JSON document, HTML transcript |
+| Session fork | ✅ | `sessions fork <id> --at N` copies a prefix into a child session |
 | Library embedding | ✅ | `d_agent` lib with callbacks and provider injection |
 | MCP client | ✅ | stdio servers as `mcp__*` tools; `tools/list` + `tools/call` only, no HTTP transport |
 | Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ❌ | not implemented |

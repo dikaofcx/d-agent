@@ -61,8 +61,8 @@ math, or cost aggregation.
 - **Fork/rewind**: shipped in 0.4. `d-agent sessions fork <id> --at N` copies a
   message prefix into a child session (`parent_id`, platform `fork`) so another
   model or prompt can start from the same point.
-- **Session HTML export**: the report generator already renders sessions; a
-  single-session variant is a small win.
+- **Session HTML export**: shipped in 0.4 as `sessions export --format html`,
+  one self-contained page with escaped content.
 - **`--json` everywhere**: shipped in 0.4 for `sessions list`, `skills list`,
   `cron list`, `doctor` and `journey`. Scripts never parse tables.
 - **`d-agent gateway --live-stream`**: shipped in 0.4. Provider deltas are

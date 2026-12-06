@@ -26,6 +26,11 @@
   the turn runs, with a single-chunk fallback for non-streaming providers.
 - Review token cost in `insights` and the HTML report (`review_prompt_tokens`,
   `review_completion_tokens`), plus an MCP command check in `doctor`.
+- `d-agent run --json` prints the finished turn (text, session id, usage,
+  provider/model, duration and learning outcome) for scripts.
+- `d-agent sessions export --format html` writes one self-contained transcript
+  page with escaped content and a dark-mode stylesheet.
+- `d-agent insights --json` for the same counters in scripts and dashboards.
 
 ## 0.3.0 — 2026-12-06
 

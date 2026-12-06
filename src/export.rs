@@ -68,6 +68,86 @@ pub fn to_markdown(session: &Session, messages: &[Message]) -> String {
     out
 }
 
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// Render a session as one self-contained HTML page: no scripts, no web fonts,
+/// no network requests.
+pub fn to_html(session: &Session, messages: &[Message]) -> String {
+    let mut out = String::new();
+    out.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
+    out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+    out.push_str(&format!("<title>{}</title>\n", escape(&session.title)));
+    out.push_str(
+        "<style>\n:root{color-scheme:light dark}body{margin:0;background:#f7f7f5;color:#1c1c1a;\
+         font:16px/1.55 ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif}\
+         main{max-width:820px;margin:0 auto;padding:40px 24px 64px}\
+         h1{font-size:1.7rem;margin:0 0 6px}header p{margin:2px 0;color:#5f5f5a;font-size:.9rem}\
+         code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em}\
+         .msg{border-top:1px solid #e2e2dd;padding:18px 0}h2{font-size:.78rem;letter-spacing:.09em;\
+         text-transform:uppercase;color:#6a6a64;margin:0 0 8px}h2 code{text-transform:none;letter-spacing:0}\
+         pre{white-space:pre-wrap;word-break:break-word;background:#fff;border:1px solid #e6e6e1;\
+         border-radius:8px;padding:12px 14px;margin:0;font-family:ui-monospace,Menlo,monospace;\
+         font-size:.88rem}.user h2{color:#2563a8}.assistant h2{color:#1f7a4d}.tool h2{color:#8a5a00}\
+         details{margin-top:8px;color:#5f5f5a;font-size:.9rem}\
+         @media(prefers-color-scheme:dark){body{background:#161615;color:#ececea}\
+         header p,.msg h2{color:#a3a39c}pre{background:#1e1e1d;border-color:#2f2f2d}\
+         .msg{border-color:#2f2f2d}}</style>\n</head>\n<body>\n<main>\n<header>\n",
+    );
+    out.push_str(&format!("<h1>{}</h1>\n", escape(&session.title)));
+    out.push_str(&format!(
+        "<p><code>{}</code> · {} / {} · {}\n</p>\n",
+        escape(&session.id),
+        escape(&session.provider),
+        escape(&session.model),
+        escape(&session.created_at)
+    ));
+    if let Some(parent) = &session.parent_id {
+        out.push_str(&format!("<p>Parent: <code>{}</code></p>\n", escape(parent)));
+    }
+    out.push_str("</header>\n");
+
+    for message in messages {
+        let (label, class) = match message.role {
+            Role::User => ("User", "user"),
+            Role::Assistant => ("Assistant", "assistant"),
+            Role::Tool => ("Tool", "tool"),
+            Role::System => ("System", "system"),
+        };
+        out.push_str(&format!("<section class=\"msg {class}\">\n<h2>{label}"));
+        if let Some(name) = &message.name {
+            out.push_str(&format!(" <code>{}</code>", escape(name)));
+        }
+        out.push_str("</h2>\n");
+        if !message.content.trim().is_empty() {
+            out.push_str(&format!("<pre>{}</pre>\n", escape(message.content.trim())));
+        }
+        if let Some(calls) = &message.tool_calls {
+            for call in calls {
+                out.push_str(&format!(
+                    "<pre>tool call: {} {}</pre>\n",
+                    escape(&call.name),
+                    escape(&call.arguments)
+                ));
+            }
+        }
+        if let Some(reasoning) = &message.reasoning {
+            out.push_str(&format!(
+                "<details><summary>Reasoning</summary><pre>{}</pre></details>\n",
+                escape(reasoning.trim())
+            ));
+        }
+        out.push_str("</section>\n");
+    }
+    out.push_str("</main>\n</body>\n</html>\n");
+    out
+}
+
 /// Render a session as a machine-readable JSON document.
 pub fn to_json(session: &Session, messages: &[Message]) -> Result<String> {
     let value = json!({
@@ -138,6 +218,21 @@ mod tests {
         assert_eq!(value["schema"], "d-agent.session.v1");
         assert_eq!(value["session"]["id"], "ses_test");
         assert_eq!(value["messages"][0]["content"], "hi");
+    }
+
+    #[test]
+    fn html_export_is_self_contained_and_escaped() {
+        let messages = vec![
+            Message::user("<script>alert('x')</script>"),
+            Message::assistant("fixed & tested"),
+        ];
+        let html = to_html(&session(), &messages);
+        assert!(html.starts_with("<!DOCTYPE html>"));
+        assert!(html.contains("<title>Fix the parser</title>"));
+        assert!(html.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
+        assert!(html.contains("fixed &amp; tested"));
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("class=\"msg assistant\""));
     }
 
     #[test]

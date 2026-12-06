@@ -326,6 +326,7 @@ Inside the TUI, `/commands` lists every discovered command and `/<name>` runs it
 ```bash
 d-agent sessions export <session-id> --format md
 d-agent sessions export <session-id> --format json --out session.json
+d-agent sessions export <session-id> --format html --out session.html
 d-agent sessions fork <session-id> --at 12 --title "try another model"
 ```
 
@@ -568,7 +569,7 @@ d-agent [OPTIONS] [COMMAND]
 Commands:
   (none)     full-screen TUI (default on a terminal)
   chat       line-based REPL, or one-shot with -p
-  run        send one prompt, print the answer, exit
+  run        send one prompt, print the answer, exit (--json for the turn result)
   sessions   list | show | search | export | delete | fork
   memory     show | add | remove | consolidate | path
   skills     list | view | path | archive
@@ -579,7 +580,7 @@ Commands:
   model      show or set provider/model
   cron       list | add | remove | enable | disable | run | tick | daemon
   report     self-contained HTML usage and learning dashboard
-  insights   cumulative learning and usage statistics
+  insights   cumulative learning and usage statistics (--json for scripts)
   journey    chronological learning journal
   doctor     configuration, database, credentials, skills, writability
   tools      list tools and toolsets
@@ -608,6 +609,7 @@ d-agent config set security.approval_mode '"never"'
 d-agent model openrouter/anthropic/claude-sonnet-4.5
 d-agent learn "how to release this crate"
 d-agent refine --session <session-id>
+d-agent run "summarize the diff" --json
 d-agent doctor --network   # also sends one tiny paid completion
 ```
 
