@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>D Agent — a coding agent written in Rust</title>
+<meta name="description" content="A self-improving coding agent in Rust: full-screen TUI, OpenAI-compatible gateway, persistent memory, one static binary. No account, no telemetry, no team.">
+<meta name="theme-color" content="#ffffff">
+<meta property="og:title" content="D Agent">
+<meta property="og:description" content="A self-improving coding agent in Rust. One static binary. No account, no telemetry.">
+<meta property="og:type" content="website">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="#top" aria-label="D Agent, back to top">
+      <img src="favicon.svg" alt="" width="22" height="22">
+      <span class="brand-name">d/agent</span>
+      <span class="brand-tag">0.12.0</span>
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="#features">Features</a>
+      <a href="#surfaces">Surfaces</a>
+      <a href="#gateway">Gateway</a>
+      <a href="#install">Install</a>
+      <a href="#claims">Facts</a>
+      <a href="https://github.com/dikaofcx/d-agent" rel="noreferrer">GitHub ↗</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+  <section class="hero wrap">
+    <h1 class="wordmark">d<span class="slash">/</span>agent</h1>
+    <p class="tagline">A self-improving coding agent, written in Rust.</p>
+    <p class="lede">
+      Full-screen TUI, OpenAI-compatible gateway, persistent memory and skills,
+      one static binary. No account. No telemetry. No company behind it.
+    </p>
+    <div class="cmd">
+      <code>cargo install --git https://github.com/dikaofcx/d-agent</code>
+      <button class="copy" type="button" data-copy="cargo install --git https://github.com/dikaofcx/d-agent">copy</button>
+    </div>
+    <p class="hero-meta">
+      1 binary <span>·</span> 0 accounts <span>·</span> 0 telemetry <span>·</span> MIT
+    </p>
+
+    <figure class="terminal">
+      <figcaption class="terminal-bar">
+        <span>d-agent doctor</span>
+        <span>captured output</span>
+        <span class="dots" aria-hidden="true">● ● ●</span>
+      </figcaption>
+      <pre aria-label="Captured output of d-agent doctor"><code><span class="dim">$</span> d-agent doctor
+
+D Agent doctor 0.12.0
+  home      ~/.d-agent
+  profile   default
+  config    ~/.d-agent/dagent.json
+  database  ~/.d-agent/state.db
+  platform  linux/x86_64 · bash · 4 CPU(s)
+  database  ok — FTS5 enabled — 0 sessions, 0 messages
+  mcp       0 server(s) configured, 0 enabled
+  memory    0/2200 chars · user 0/1375
+  skills    8 installed
+  writable  yes
+
+<span class="dim">$</span> d-agent version
+D Agent 0.12.0</code></pre>
+      <p class="terminal-note">
+        Captured on 6 December 2026 from <code>d-agent doctor</code> 0.12.0,
+        trimmed for width. Not a live demo. Provider lines are omitted because
+        this machine has no API key set.
+      </p>
+    </figure>
+    <p class="hero-note">Every command and line of output here was captured from a real run.</p>
+  </section>
+
+  <section class="section wrap" id="features">
+    <div class="section-head">
+      <span class="section-no">01</span>
+      <div>
+        <p class="kicker">What is in the box</p>
+        <h2>Small binary. Long memory.</h2>
+      </div>
+    </div>
+    <div class="feature-list">
+      <article class="feature">
+        <h3><span class="num">01</span>Sessions that survive</h3>
+        <p>Every turn is journaled in SQLite. Crash mid-answer and the next start replays the turn instead of losing it.</p>
+      </article>
+      <article class="feature">
+        <h3><span class="num">02</span>Memory, not vibes</h3>
+        <p>Facts and preferences live in <code>~/.d-agent/memories/MEMORY.md</code> and <code>USER.md</code>. A restricted reviewer distils sessions into memory and skills you can inspect and edit.</p>
+      </article>
+      <article class="feature">
+        <h3><span class="num">03</span>One loop, four surfaces</h3>
+        <p>The TUI, the CLI/REPL, the HTTP gateway and the embeddable library all drive the same Agent with the same tools.</p>
+      </article>
+      <article class="feature">
+        <h3><span class="num">04</span>Any provider</h3>
+        <p>OpenAI, Anthropic, OpenRouter, self-hosted and custom OpenAI-compatible endpoints. Failures retry down your fallback list.</p>
+      </article>
+      <article class="feature">
+        <h3><span class="num">05</span>Tools with brakes</h3>
+        <p>Dangerous shell commands need approval. Runtime API keys are skipped by serde and <code>config show</code> redacts secrets. The gateway binds to loopback.</p>
+      </article>
+      <article class="feature">
+        <h3><span class="num">06</span>Built to be extended</h3>
+        <p>Lifecycle hooks, custom slash commands, toolsets, MCP servers, skills and an HTML session export.</p>
+      </article>
+    </div>
+    <p class="footnote">Every claim on this page maps to a file in the repository. <a href="#claims">See the evidence table ↓</a></p>
+  </section>
+
+  <section class="section wrap" id="surfaces">
+    <div class="section-head">
+      <span class="section-no">02</span>
+      <div>
+        <p class="kicker">One engine</p>
+        <h2>Four ways in. The same agent.</h2>
+      </div>
+    </div>
+    <div class="surfaces-grid">
+      <div class="rows">
+        <div class="row"><span class="row-name">TUI</span><code>d-agent</code><span class="row-desc">Full-screen ratatui editor, transcript and tool log</span></div>
+        <div class="row"><span class="row-name">CLI</span><code>d-agent chat · run</code><span class="row-desc">Scriptable REPL and one-shot runs</span></div>
+        <div class="row"><span class="row-name">Gateway</span><code>d-agent gateway</code><span class="row-desc">OpenAI-compatible HTTP + SSE on loopback</span></div>
+        <div class="row"><span class="row-name">Library</span><code>d_agent::Agent</code><span class="row-desc">Embed the same loop in another Rust service</span></div>
+      </div>
+      <div class="panel graph-panel">
+        <canvas data-viz="graph" aria-hidden="true"></canvas>
+        <p class="panel-caption">one loop · shared state</p>
+      </div>
+    </div>
+    <p class="footnote">Sessions, tools and the learning loop are shared. Switching surface does not switch agents.</p>
+  </section>
+
+  <section class="section wrap" id="gateway">
+    <div class="section-head">
+      <span class="section-no">03</span>
+      <div>
+        <p class="kicker">Local by default</p>
+        <h2>An API that never leaves your machine.</h2>
+      </div>
+    </div>
+    <div class="gateway-grid">
+      <div>
+        <p>Point any OpenAI client at the gateway and the agent answers with its own tools, session store and approval mode. Bind is <code>127.0.0.1:8642</code>. Auth is off until you set a bearer token — set one before binding wider.</p>
+        <ul class="check-list">
+          <li><code>GET /v1/models</code><span>model list</span></li>
+          <li><code>POST /v1/chat/completions</code><span>chat or SSE stream</span></li>
+          <li><code>GET /v1/sessions</code><span>session list and detail</span></li>
+          <li><code>GET /metrics</code><span>counters, errors, inflight</span></li>
+          <li><code>GET /health</code><span>unauthenticated probe</span></li>
+        </ul>
+      </div>
+      <pre class="code-card" aria-label="Gateway example"><code><span class="comment"># loopback, token from the environment</span>
+export D_AGENT_GATEWAY_TOKEN=$(openssl rand -hex 24)
+d-agent gateway --port 8642
+
+<span class="comment"># any OpenAI-compatible client</span>
+curl http://127.0.0.1:8642/v1/models \
+  -H "Authorization: Bearer $D_AGENT_GATEWAY_TOKEN"</code></pre>
+    </div>
+  </section>
+
+  <section class="section wrap" id="install">
+    <div class="section-head">
+      <span class="section-no">04</span>
+      <div>
+        <p class="kicker">No installer service</p>
+        <h2>Clone. Build. Run.</h2>
+      </div>
+    </div>
+    <div class="install-grid">
+      <div>
+        <p>Needs Rust 1.85 or newer. No runtime, no account. State lives under <code>~/.d-agent</code> and can be deleted with one command.</p>
+        <ol class="steps">
+          <li><span>Set a provider key</span><code>OPENAI_API_KEY</code> or <code>ANTHROPIC_API_KEY</code>, or point the config at a local OpenAI-compatible server.</li>
+          <li><span>Start the TUI</span><code>d-agent</code>, or <code>d-agent chat</code> for a plain REPL.</li>
+          <li><span>Inspect or wipe</span><code>d-agent sessions list</code>, <code>d-agent config show</code>, then <code>rm -rf ~/.d-agent</code>.</li>
+        </ol>
+      </div>
+      <div class="install-code">
+        <div class="code-bar"><span>bash</span><span>4 lines</span></div>
+        <pre><code>git clone https://github.com/dikaofcx/d-agent
+cd d-agent
+cargo build --release --locked
+./target/release/d-agent</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="section wrap" id="claims">
+    <div class="section-head">
+      <span class="section-no">05</span>
+      <div>
+        <p class="kicker">Policies and proof</p>
+        <h2>Nothing hidden behind the pitch.</h2>
+      </div>
+    </div>
+    <p class="claims-lede">Read the terms, the privacy policy and the data-request path before you run anything. They describe exactly what the code does.</p>
+    <div class="claims-grid">
+      <div class="table-wrap">
+        <table>
+          <caption>Claim → evidence in the repository</caption>
+          <thead><tr><th scope="col">Claim</th><th scope="col">Where to check</th></tr></thead>
+          <tbody>
+            <tr><td>One static binary</td><td><code>Cargo.toml, src/main.rs</code></td></tr>
+            <tr><td>No account, no telemetry</td><td><code>src/ — no analytics client or auth flow</code></td></tr>
+            <tr><td>Local state only</td><td><code>src/paths.rs → ~/.d-agent</code></td></tr>
+            <tr><td>Gateway binds loopback</td><td><code>src/gateway.rs, docs/GATEWAY.md</code></td></tr>
+            <tr><td>Dangerous commands gated</td><td><code>src/tools/shell.rs, approval_mode</code></td></tr>
+            <tr><td>MIT license</td><td><code>LICENSE</code></td></tr>
+            <tr><td>Third-party notices</td><td><code>THIRD_PARTY_LICENSES.md</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <nav class="legal-links" aria-label="Policies">
+        <a href="legal/privacy.html">Privacy ↗</a>
+        <a href="legal/terms.html">Terms ↗</a>
+        <a href="legal/refunds.html">Refunds ↗</a>
+        <a href="legal/cookies.html">Cookies ↗</a>
+        <a href="legal/accessibility.html">Accessibility ↗</a>
+        <a href="legal/data-requests.html">Data requests ↗</a>
+      </nav>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap">
+    <p class="footer-big">Built by one person, not a company.</p>
+    <p class="footer-note">No cookies. No trackers. No analytics. No accounts.</p>
+    <div class="footer-links">
+      <a href="https://github.com/dikaofcx/d-agent" rel="noreferrer">GitHub ↗</a>
+      <a href="https://t.me/dikaacode" rel="noreferrer">Telegram ↗</a>
+      <a href="https://github.com/dikaofcx" rel="noreferrer">@dikaofcx</a>
+      <a href="https://github.com/obitoGlory" rel="noreferrer">@obitoGlory</a>
+      <a href="legal/data-requests.html#unsubscribe">Unsubscribe</a>
+    </div>
+    <div class="footer-bottom">
+      <span>D Agent contributors · MIT · 2026</span>
+      <span>Rust · 0.12.0</span>
+    </div>
+  </div>
+</footer>
+<script src="viz.js" defer></script>
+</body>
+</html>

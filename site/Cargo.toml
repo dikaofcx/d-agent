@@ -1,0 +1,18 @@
+[package]
+name = "d-agent-site"
+version = "0.1.0"
+edition = "2021"
+description = "Static site generator for the D Agent landing page"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "d-agent-site"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

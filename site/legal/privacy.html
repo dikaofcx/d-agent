@@ -3,16 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <title>Privacy policy — D Agent</title>
 <meta name="description" content="What D Agent stores, where it stores it, who receives prompts, and how to delete everything.">
 <link rel="stylesheet" href="styles.css">
-<script src="app.js" defer></script>
+<script src="../app.js" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to main content</a>
 <header class="site">
   <div class="wrap">
-    <a class="brand" href="../index.html">D<span>·</span>Agent</a>
+    <a class="brand" href="../index.html">d<span>/</span>agent</a>
     <nav aria-label="Site">
       <ul>
         <li><a href="../index.html">Home</a></li>
@@ -64,11 +66,10 @@
     </thead>
     <tbody>
       <tr><td><code>state.db</code></td><td>SQLite database: sessions, messages, tool output, turn metrics, learning events and the turn journal.</td></tr>
-      <tr><td><code>config.toml</code></td><td>Provider names, endpoints, model choices and preferences. API keys are referenced by environment variable, not stored here.</td></tr>
+      <tr><td><code>dagent.json</code></td><td>Provider names, endpoints, model choices and preferences. API keys are referenced by environment variable, not stored here. A legacy <code>config.toml</code> is still read and migrated.</td></tr>
       <tr><td><code>memories/</code></td><td>Curated memory notes you or the agent saved.</td></tr>
       <tr><td><code>skills/</code></td><td>Skill files and their metadata.</td></tr>
-      <tr><td><code>logs/</code></td><td>Per-profile log files.</td></tr>
-      <tr><td><code>pending/</code>, <code>cache/</code></td><td>Resumable work and local caches.</td></tr>
+      <tr><td><code>logs/</code>, <code>pending/</code>, <code>cache/</code></td><td>Directories created at startup. The current version writes no files into them; diagnostics go to stderr and the TUI.</td></tr>
     </tbody>
   </table>
   <p>Session content can include your prompts, model replies, file excerpts and command output.

@@ -4,9 +4,11 @@
 .DS_Store
 
 # Site build
-site/node_modules/
 site/dist/
-site/tsconfig.tsbuildinfo
+site/target/
 
 # Local preview captures
 site-*.png
+
+# Local verification captures
+shots/

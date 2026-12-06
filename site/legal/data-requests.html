@@ -3,16 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <title>Data requests and unsubscribe — D Agent</title>
 <meta name="description" content="Delete D Agent data locally, request help through a public issue, and manage GitHub notifications.">
 <link rel="stylesheet" href="styles.css">
-<script src="app.js" defer></script>
+<script src="../app.js" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to main content</a>
 <header class="site">
   <div class="wrap">
-    <a class="brand" href="../index.html">D<span>·</span>Agent</a>
+    <a class="brand" href="../index.html">d<span>/</span>agent</a>
     <nav aria-label="Site">
       <ul>
         <li><a href="../index.html">Home</a></li>
@@ -51,9 +53,9 @@ d-agent sessions gc --days 30 --dry-run
 # export a session before deleting it
 d-agent sessions export &lt;id&gt;
 
-# delete memory notes: remove the files
+# delete memory notes: remove MEMORY.md and/or USER.md
 ls ~/.d-agent/memories
-rm ~/.d-agent/memories/&lt;name&gt;.md
+rm ~/.d-agent/memories/MEMORY.md ~/.d-agent/memories/USER.md
 
 # delete everything for the default profile
 rm -rf ~/.d-agent</code></pre>

@@ -113,27 +113,48 @@ JSON (`dagent.json`) — not a Python file, not a pile of vendor-specific enviro
 
 ## Install
 
-Requirements: **Rust 1.85+** and a C compiler (SQLite is compiled in). No system SQLite or
-`pkg-config` required.
+No toolchain is needed once a release binary exists. Building from source requires **Rust 1.85+**
+and a C compiler (SQLite is compiled in); no system SQLite or `pkg-config` required.
 
 <details open>
-<summary><b>Install from source (recommended)</b></summary>
+<summary><b>Install from source</b></summary>
 
 ```bash
 git clone https://github.com/dikaofcx/d-agent.git
 cd d-agent
-cargo install --path . --locked
+cargo install --path . --locked      # or: ./install.sh
 d-agent doctor
 ```
 
 </details>
 
 <details>
-<summary><b>One-line installer</b></summary>
+<summary><b>Install a release binary (Linux, macOS)</b></summary>
+
+Releases are cut from version tags; the `latest` URL works once a tag is published.
 
 ```bash
-git clone https://github.com/dikaofcx/d-agent.git
-cd d-agent && ./install.sh
+curl -fsSL https://raw.githubusercontent.com/dikaofcx/d-agent/main/install.sh | bash
+d-agent doctor
+```
+
+The installer detects the platform, downloads the latest release, verifies it against the
+published `SHA256SUMS`, and puts the binary in `~/.local/bin`. Pin a version with
+`D_AGENT_VERSION=v0.12.0`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
+From a checkout it builds the current source with cargo instead.
+
+</details>
+
+<details>
+<summary><b>Windows</b></summary>
+
+Download `d-agent-x86_64-pc-windows-msvc.tar.gz` from the
+[releases page](https://github.com/dikaofcx/d-agent/releases), check it against `SHA256SUMS`,
+and extract `d-agent.exe` somewhere on your `PATH`.
+
+```powershell
+curl.exe -fLO https://github.com/dikaofcx/d-agent/releases/latest/download/d-agent-x86_64-pc-windows-msvc.tar.gz
+tar -xzf d-agent-x86_64-pc-windows-msvc.tar.gz
 ```
 
 </details>
