@@ -32,7 +32,10 @@ use std::{
     collections::HashMap,
     convert::Infallible,
     net::SocketAddr,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Mutex as AsyncMutex;
@@ -44,6 +47,8 @@ pub struct GatewayOptions {
     pub port: u16,
     pub token: Option<String>,
     pub cors: bool,
+    /// Chat completions allowed to run at once; further requests get a 429.
+    pub max_concurrent: usize,
 }
 
 impl Default for GatewayOptions {
@@ -53,6 +58,7 @@ impl Default for GatewayOptions {
             port: 8642,
             token: None,
             cors: false,
+            max_concurrent: 16,
         }
     }
 }
@@ -73,24 +79,44 @@ struct AgentEntry {
 /// messages are already durable in SQLite and the next request resumes them.
 const MAX_CACHED_AGENTS: usize = 64;
 
+#[derive(Default)]
+struct Counters {
+    requests: AtomicU64,
+    completed: AtomicU64,
+    errors: AtomicU64,
+    rejected: AtomicU64,
+    prompt_tokens: AtomicU64,
+    completion_tokens: AtomicU64,
+}
+
 #[derive(Clone)]
 struct GatewayState {
     cfg: Arc<Config>,
     paths: Paths,
     token: Option<String>,
     agents: Arc<AsyncMutex<HashMap<String, AgentEntry>>>,
+    counters: Arc<Counters>,
+    inflight: Arc<tokio::sync::Semaphore>,
+    max_concurrent: usize,
+    started: Instant,
 }
 
 pub async fn start(cfg: Config, paths: Paths, options: GatewayOptions) -> Result<GatewayServer> {
+    let max_concurrent = options.max_concurrent.max(1);
     let state = Arc::new(GatewayState {
         cfg: Arc::new(cfg),
         paths,
         token: options.token.filter(|t| !t.trim().is_empty()),
         agents: Arc::new(AsyncMutex::new(HashMap::new())),
+        counters: Arc::new(Counters::default()),
+        inflight: Arc::new(tokio::sync::Semaphore::new(max_concurrent)),
+        max_concurrent,
+        started: Instant::now(),
     });
 
     let mut app = Router::new()
         .route("/health", get(health))
+        .route("/metrics", get(metrics))
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/sessions", get(list_sessions))
@@ -253,6 +279,28 @@ async fn health(State(state): State<Arc<GatewayState>>) -> Json<Value> {
     }))
 }
 
+async fn metrics(State(state): State<Arc<GatewayState>>, headers: HeaderMap) -> Response {
+    if let Err(resp) = check_auth(&state, &headers) {
+        return resp;
+    }
+    let counters = &state.counters;
+    let inflight = state
+        .max_concurrent
+        .saturating_sub(state.inflight.available_permits());
+    Json(json!({
+        "uptime_secs": state.started.elapsed().as_secs(),
+        "max_concurrent": state.max_concurrent,
+        "inflight": inflight,
+        "requests": counters.requests.load(Ordering::Relaxed),
+        "completed": counters.completed.load(Ordering::Relaxed),
+        "errors": counters.errors.load(Ordering::Relaxed),
+        "rejected": counters.rejected.load(Ordering::Relaxed),
+        "prompt_tokens": counters.prompt_tokens.load(Ordering::Relaxed),
+        "completion_tokens": counters.completion_tokens.load(Ordering::Relaxed),
+    }))
+    .into_response()
+}
+
 async fn models(State(state): State<Arc<GatewayState>>, headers: HeaderMap) -> Response {
     if let Err(resp) = check_auth(&state, &headers) {
         return resp;
@@ -387,11 +435,27 @@ async fn chat_completions(
     headers: HeaderMap,
     Json(request): Json<ChatCompletionRequest>,
 ) -> Response {
+    state.counters.requests.fetch_add(1, Ordering::Relaxed);
+    let _permit = match state.inflight.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            state.counters.rejected.fetch_add(1, Ordering::Relaxed);
+            return error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!(
+                    "gateway is at capacity ({} concurrent completions); retry shortly",
+                    state.max_concurrent
+                ),
+            );
+        }
+    };
     if let Err(resp) = check_auth(&state, &headers) {
+        state.counters.errors.fetch_add(1, Ordering::Relaxed);
         return resp;
     }
     if let Some(requested) = request.model.as_deref().filter(|m| !m.trim().is_empty()) {
         if requested != state.cfg.agent.model {
+            state.counters.errors.fetch_add(1, Ordering::Relaxed);
             return error_response(
                 StatusCode::BAD_REQUEST,
                 format!(
@@ -405,17 +469,20 @@ async fn chat_completions(
         .get("x-session-id")
         .and_then(|value| value.to_str().ok());
     let Some(prompt) = prompt_from_messages(&request.messages, requested_session.is_none()) else {
+        state.counters.errors.fetch_add(1, Ordering::Relaxed);
         return error_response(
             StatusCode::BAD_REQUEST,
             "messages must include a non-empty user message",
         );
     };
-    let (handle, session_id) = match agent_for(&state, requested_session, request.user.as_deref())
-        .await
-    {
-        Ok(value) => value,
-        Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
-    };
+    let (handle, session_id) =
+        match agent_for(&state, requested_session, request.user.as_deref()).await {
+            Ok(value) => value,
+            Err(err) => {
+                state.counters.errors.fetch_add(1, Ordering::Relaxed);
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}"));
+            }
+        };
 
     let result = {
         let mut agent = handle.lock().await;
@@ -423,8 +490,20 @@ async fn chat_completions(
     };
     let result = match result {
         Ok(result) => result,
-        Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
+        Err(err) => {
+            state.counters.errors.fetch_add(1, Ordering::Relaxed);
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}"));
+        }
     };
+    state.counters.completed.fetch_add(1, Ordering::Relaxed);
+    state
+        .counters
+        .prompt_tokens
+        .fetch_add(result.usage.prompt_tokens, Ordering::Relaxed);
+    state
+        .counters
+        .completion_tokens
+        .fetch_add(result.usage.completion_tokens, Ordering::Relaxed);
 
     let id = format!("chatcmpl_{}", new_id("cmpl").trim_start_matches("cmpl_"));
     let created = SystemTime::now()
@@ -583,6 +662,7 @@ mod tests {
                 port: 0,
                 token: Some("secret".into()),
                 cors: true,
+                max_concurrent: 16,
             },
         )
         .await
@@ -669,6 +749,26 @@ mod tests {
         let listed = sessions["data"].as_array().unwrap();
         assert!(listed.iter().any(|s| s["id"] == session_id));
 
+        let denied_metrics = client.get(format!("{base}/metrics")).send().await.unwrap();
+        assert_eq!(denied_metrics.status(), StatusCode::UNAUTHORIZED);
+        let metrics: Value = client
+            .get(format!("{base}/metrics"))
+            .bearer_auth("secret")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(metrics["requests"], 2);
+        assert_eq!(metrics["completed"], 2);
+        assert_eq!(metrics["errors"], 0);
+        assert_eq!(metrics["rejected"], 0);
+        assert_eq!(metrics["prompt_tokens"], 24);
+        assert_eq!(metrics["completion_tokens"], 4);
+        assert_eq!(metrics["inflight"], 0);
+        assert_eq!(metrics["max_concurrent"], 16);
+
         provider_task.abort();
         server.handle.abort();
     }
@@ -687,6 +787,7 @@ mod tests {
                 port: 0,
                 token: Some("secret".into()),
                 cors: false,
+                max_concurrent: 16,
             },
         )
         .await
@@ -774,6 +875,7 @@ mod tests {
                 port: 0,
                 token: None,
                 cors: false,
+                max_concurrent: 16,
             },
         )
         .await
@@ -814,6 +916,86 @@ mod tests {
         assert_eq!(one, StatusCode::OK);
         assert_eq!(two, StatusCode::OK);
         assert_eq!(max_seen.load(Ordering::SeqCst), 1);
+
+        task.abort();
+        server.handle.abort();
+    }
+
+    #[tokio::test]
+    async fn rejects_requests_over_the_concurrency_cap() {
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|Json(_body): Json<Value>| async {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                Json(json!({
+                    "id": "chatcmpl-slow",
+                    "object": "chat.completion",
+                    "model": "mock-model",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "pong"},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let home = TempDir::new().unwrap();
+        let paths =
+            Paths::discover(Some(home.path().to_path_buf()), Some("gw-cap".into())).unwrap();
+        let server = start(
+            gateway_config(format!("http://{addr}/v1")),
+            paths,
+            GatewayOptions {
+                host: "127.0.0.1".into(),
+                port: 0,
+                token: None,
+                cors: false,
+                max_concurrent: 1,
+            },
+        )
+        .await
+        .unwrap();
+        let base = format!("http://{}", server.addr);
+        let client = reqwest::Client::new();
+        let request = |content: &'static str| {
+            let client = client.clone();
+            let base = base.clone();
+            async move {
+                client
+                    .post(format!("{base}/v1/chat/completions"))
+                    .json(&json!({
+                        "messages": [{"role": "user", "content": content}]
+                    }))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status()
+            }
+        };
+        let (one, two) = tokio::join!(request("one"), request("two"));
+        let statuses = [one, two];
+        assert!(statuses.contains(&StatusCode::OK), "statuses: {statuses:?}");
+        assert!(
+            statuses.contains(&StatusCode::TOO_MANY_REQUESTS),
+            "statuses: {statuses:?}"
+        );
+        let metrics: Value = client
+            .get(format!("{base}/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(metrics["requests"], 2);
+        assert_eq!(metrics["rejected"], 1);
+        assert_eq!(metrics["completed"], 1);
 
         task.abort();
         server.handle.abort();

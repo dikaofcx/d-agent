@@ -21,6 +21,7 @@ and containers.
 | `POST` | `/v1/chat/completions` | yes* | OpenAI chat completion or SSE stream |
 | `GET` | `/v1/sessions` | yes* | `{object:"list", data:[Session…]}` |
 | `GET` | `/v1/sessions/{id}` | yes* | `{session:…, messages:n}` |
+| `GET` | `/metrics` | yes* | counters: requests, completed, errors, rejected, tokens, inflight |
 
 `*` Auth is required only when a token was configured. If no token is configured, `/v1/*` is open.
 The default bind is `127.0.0.1`; do not bind a public interface without a token.
@@ -139,6 +140,37 @@ agents are reconstructed from SQLite on the next request.
 The gateway serves exactly one configured provider/model. This is intentional: model routing belongs
 in provider configuration, and rejecting unknown ids avoids silently answering as the wrong model.
 Use several gateway processes or a fronting router for multiple models.
+
+## Limits and metrics
+
+`--max-concurrent` (default `16`) caps chat completions running at once. A request that arrives
+when every slot is busy gets an OpenAI-shaped `429` instead of queueing without bound:
+
+```bash
+d-agent gateway --port 8642 --max-concurrent 4
+```
+
+`/metrics` returns a small JSON snapshot for dashboards and alerts:
+
+```bash
+curl -sS http://127.0.0.1:8642/metrics -H "Authorization: Bearer $D_AGENT_GATEWAY_TOKEN"
+```
+
+```json
+{
+  "uptime_secs": 3600,
+  "max_concurrent": 16,
+  "inflight": 1,
+  "requests": 42,
+  "completed": 40,
+  "errors": 1,
+  "rejected": 1,
+  "prompt_tokens": 12000,
+  "completion_tokens": 3400
+}
+```
+
+Counters are process-local and reset on restart. There is no OpenTelemetry exporter by design.
 
 ## Security and deployment
 

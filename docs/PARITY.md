@@ -2,7 +2,7 @@
 
 D Agent is inspired by the learning-loop architecture of
 [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent), but it is an independent
-Rust implementation. This page describes **what D Agent 0.1 actually implements** and where it
+Rust implementation. This page describes **what D Agent 0.4 actually implements** and where it
 differs. It is not a claim of 100% feature parity.
 
 ## Core learning loop
@@ -10,11 +10,11 @@ differs. It is not a claim of 100% feature parity.
 | Capability | D Agent | Notes |
 | --- | --- | --- |
 | Frozen system prompt / prefix caching | ✅ | rendered once per session; memory/skill writes do not mutate it |
-| Curated long-term memory | ✅ | `MEMORY.md` + `USER.md`, hard budgets, atomic batches |
+| Curated long-term memory | ✅ | `MEMORY.md` + `USER.md`, hard budgets, atomic batches, `memory consolidate` planner |
 | Progressive-disclosure skills | ✅ | index + `SKILL.md` + `references/`, `templates/`, `scripts/`, `assets/`, `examples/` |
 | Skill self-improvement | ✅ | reviewer patches existing skills or creates class-level skills |
 | Read-before-write protection | ✅ | patch requires a fresh `skill_view` in the same context |
-| Post-turn learning review | ✅ | correction, complex-turn, skill-use and interval triggers |
+| Post-turn learning review | ✅ | correction, complex-turn, repeated-tool-error, skill-use and interval triggers |
 | Restricted reviewer toolset | ✅ | memory/skills plus read-only file search; no shell/web/session/delegation |
 | Learning journal and aggregates | ✅ | `journey`, `insights`, per-session review caps/cooldowns |
 | Session persistence | ✅ | SQLite with messages, tool calls, metrics, todos |
@@ -32,7 +32,8 @@ differs. It is not a claim of 100% feature parity.
 | CLI + one-shot runs | ✅ | `d-agent`, `run`, `chat -p` |
 | Interactive REPL | ✅ | slash commands, history, streaming callbacks |
 | Full-screen TUI | ✅ | `d-agent tui`, ratatui, command palette, tool/learning stream, mouse scroll |
-| OpenAI-compatible gateway | ✅ | `/v1/models`, `/v1/chat/completions`, SSE `[DONE]`, sessions |
+| OpenAI-compatible gateway | ✅ | `/v1/models`, `/v1/chat/completions`, SSE `[DONE]`, sessions, `/metrics`, concurrency cap |
+| Machine-readable output | ✅ | `--json` on `sessions`, `skills`, `cron`, `journey` and `doctor` |
 | Gateway authentication | ✅ | bearer token, loopback default, CORS option |
 | Background process management | ✅ | `process` tool: start, list, tail output, kill; bounded buffers and 8-process cap |
 | Lifecycle hooks | ✅ | shell commands on `session_start`, `turn_end`, `session_end`; JSON payload on stdin |

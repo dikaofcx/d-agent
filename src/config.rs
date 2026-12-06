@@ -303,6 +303,10 @@ pub struct LearningConfig {
     pub nudge_interval: usize,
     /// A turn with at least this many tool calls counts as "complex".
     pub min_tool_calls: usize,
+    /// Review when a turn records at least this many failed tool calls.
+    pub min_tool_errors: usize,
+    /// Treat repeated tool errors as a review trigger.
+    pub review_on_tool_errors: bool,
     /// Cooldown between automatic reviews.
     pub min_turns_between_reviews: usize,
     pub max_reviews_per_session: usize,
@@ -322,6 +326,8 @@ impl Default for LearningConfig {
             enabled: true,
             nudge_interval: 6,
             min_tool_calls: 3,
+            min_tool_errors: 2,
+            review_on_tool_errors: true,
             min_turns_between_reviews: 2,
             max_reviews_per_session: 8,
             review_on_correction: true,

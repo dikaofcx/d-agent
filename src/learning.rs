@@ -250,6 +250,9 @@ fn review_instruction(cfg: &Config) -> Option<String> {
 pub struct ReviewSignals {
     pub correction: bool,
     pub tool_calls: usize,
+    /// Failed tool calls in this turn. A repeated failure is the clearest
+    /// signal that a procedure or environment fact is missing.
+    pub tool_errors: usize,
     pub skills_used: bool,
     pub user_turns: usize,
 }
@@ -276,6 +279,9 @@ pub fn review_trigger(
     }
     if cfg.review_on_complex && signals.tool_calls >= cfg.min_tool_calls.max(1) {
         reasons.push("complex turn");
+    }
+    if cfg.review_on_tool_errors && signals.tool_errors >= cfg.min_tool_errors.max(1) {
+        reasons.push("repeated tool errors");
     }
     if signals.skills_used && cfg.review_on_skill_use {
         reasons.push("skill used");
@@ -562,6 +568,7 @@ mod tests {
         let signals = ReviewSignals {
             correction: true,
             tool_calls: 0,
+            tool_errors: 0,
             skills_used: false,
             user_turns: 1,
         };
@@ -569,6 +576,7 @@ mod tests {
         let signals = ReviewSignals {
             correction: false,
             tool_calls: 0,
+            tool_errors: 0,
             skills_used: false,
             user_turns: cfg.nudge_interval + 1,
         };
@@ -587,9 +595,30 @@ mod tests {
         let signals = ReviewSignals {
             correction: true,
             tool_calls: 10,
+            tool_errors: 5,
             skills_used: true,
             user_turns: 6,
         };
+        assert!(review_trigger(&cfg, &state, &signals).is_none());
+    }
+
+    #[test]
+    fn repeated_tool_errors_trigger_a_review() {
+        let mut cfg = Config::defaults().learning;
+        cfg.review_on_complex = false;
+        cfg.review_on_correction = false;
+        cfg.review_on_skill_use = false;
+        cfg.nudge_interval = 0;
+        let state = LearningState::default();
+        let mut signals = ReviewSignals {
+            tool_errors: cfg.min_tool_errors - 1,
+            ..Default::default()
+        };
+        assert!(review_trigger(&cfg, &state, &signals).is_none());
+        signals.tool_errors = cfg.min_tool_errors;
+        let reason = review_trigger(&cfg, &state, &signals).unwrap();
+        assert!(reason.contains("tool errors"));
+        cfg.review_on_tool_errors = false;
         assert!(review_trigger(&cfg, &state, &signals).is_none());
     }
 

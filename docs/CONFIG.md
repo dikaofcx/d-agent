@@ -116,6 +116,10 @@ See [PROVIDERS.md](PROVIDERS.md) for the full schema. Minimal example:
 
 Budgets are enforced on the final joined entry set. A failed batch leaves memory and disk unchanged.
 
+When a store fills up, `d-agent memory consolidate` finds exact duplicates (removable with `--apply`),
+near duplicates and over-long entries, and reports budget pressure. It never rewrites text: merging two
+rules stays a human decision.
+
 ### `skills`
 
 | Field | Default | Notes |
@@ -139,6 +143,8 @@ fresh `skill_view` in the same tool context.
 | `enabled` | `true` | master switch |
 | `nudge_interval` | `6` | user turns between interval reviews |
 | `min_tool_calls` | `3` | “complex turn” threshold |
+| `min_tool_errors` | `2` | failed tool calls in a turn that warrant a review |
+| `review_on_tool_errors` | `true` | review after repeated tool errors |
 | `min_turns_between_reviews` | `2` | cooldown |
 | `max_reviews_per_session` | `8` | hard cap |
 | `review_on_correction` | `true` | trigger on correction language |

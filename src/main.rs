@@ -126,6 +126,9 @@ enum Commands {
         /// Allow cross-origin browser clients.
         #[arg(long)]
         cors: bool,
+        /// Maximum concurrent chat completions before returning 429.
+        #[arg(long = "max-concurrent", default_value_t = 16)]
+        max_concurrent: usize,
     },
     /// Schedule prompts to run on a timer, or run what is due.
     Cron {
@@ -166,12 +169,18 @@ enum Commands {
     Journey {
         #[arg(long, default_value_t = 25)]
         limit: usize,
+        /// Print the events as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Check configuration, database, credentials, skills and writability.
     Doctor {
         /// Send one tiny completion to verify the provider (costs tokens).
         #[arg(long)]
         network: bool,
+        /// Print every check as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// List available tools and their toolsets.
     Tools,
@@ -197,7 +206,11 @@ enum McpCmd {
 #[derive(Subcommand, Debug, Clone)]
 enum CronCmd {
     /// List scheduled jobs with their next run.
-    List,
+    List {
+        /// Print the jobs as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Add a scheduled prompt.
     Add {
         /// Job name (unique; used by run/remove/enable).
@@ -264,6 +277,9 @@ enum SessionCmd {
         /// Include internal learning-review sessions.
         #[arg(long)]
         all: bool,
+        /// Print the sessions as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Show a session transcript.
     Show {
@@ -305,6 +321,18 @@ enum MemoryCmd {
         user: bool,
         text: Vec<String>,
     },
+    /// Find duplicates and budget pressure, and optionally remove exact duplicates.
+    Consolidate {
+        /// memory, user or all (default).
+        #[arg(long, default_value = "all")]
+        target: String,
+        /// Remove exact duplicates. Near duplicates are only reported.
+        #[arg(long)]
+        apply: bool,
+        /// Print the plan as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove an entry by unique substring (defaults to MEMORY.md).
     Remove {
         #[arg(long)]
@@ -318,7 +346,11 @@ enum MemoryCmd {
 #[derive(Subcommand, Debug, Clone)]
 enum SkillsCmd {
     /// List installed skills.
-    List,
+    List {
+        /// Print the skills as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Print a skill's SKILL.md and support files.
     View { name: String },
     /// Print the skills directory.
@@ -513,6 +545,7 @@ async fn run() -> Result<()> {
             token,
             token_env,
             cors,
+            max_concurrent,
         }) => {
             let token = token
                 .or_else(|| std::env::var(token_env).ok())
@@ -525,6 +558,7 @@ async fn run() -> Result<()> {
                     port,
                     token,
                     cors,
+                    max_concurrent,
                 },
             )
             .await
@@ -566,11 +600,11 @@ async fn run() -> Result<()> {
             let store = SessionStore::open(&paths.state_db())?;
             print_insights(&cfg, &store)
         }
-        Some(Commands::Journey { limit }) => {
+        Some(Commands::Journey { limit, json }) => {
             let store = SessionStore::open(&paths.state_db())?;
-            print_journey(&cfg, &store, limit)
+            print_journey(&cfg, &store, limit, json)
         }
-        Some(Commands::Doctor { network }) => doctor(&cfg, &paths, network).await,
+        Some(Commands::Doctor { network, json }) => doctor(&cfg, &paths, network, json).await,
         Some(Commands::Tools) => {
             cmd_tools(&cfg);
             Ok(())
@@ -814,7 +848,7 @@ async fn handle_slash(
                 print_banner(cfg, agent, paths);
             }
         }
-        "sessions" => print_sessions(&SessionStore::open(&paths.state_db())?, 20, false)?,
+        "sessions" => print_sessions(&SessionStore::open(&paths.state_db())?, 20, false, false)?,
         "status" => print_status(agent, paths)?,
         "model" => {
             if rest.is_empty() {
@@ -832,7 +866,7 @@ async fn handle_slash(
             }
         }
         "memory" => handle_memory_slash(&rest, paths, cfg)?,
-        "skills" => print_skills_list(cfg, paths, agent.cwd())?,
+        "skills" => print_skills_list(cfg, paths, agent.cwd(), false)?,
         "skill" => {
             if rest.is_empty() {
                 println!("Usage: /skill <name>");
@@ -847,7 +881,7 @@ async fn handle_slash(
         }
         "journey" => {
             let limit = rest.parse::<usize>().unwrap_or(25).clamp(1, 200);
-            print_journey(cfg, &SessionStore::open(&paths.state_db())?, limit)?;
+            print_journey(cfg, &SessionStore::open(&paths.state_db())?, limit, false)?;
         }
         "insights" => print_insights(cfg, &SessionStore::open(&paths.state_db())?)?,
         "tools" => cmd_tools(cfg),
@@ -1022,7 +1056,7 @@ fn print_status(agent: &Agent, paths: &Paths) -> Result<()> {
 fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
     let store = SessionStore::open(&paths.state_db())?;
     match cmd {
-        SessionCmd::List { limit, all } => print_sessions(&store, limit, all),
+        SessionCmd::List { limit, all, json } => print_sessions(&store, limit, all, json),
         SessionCmd::Search { query, limit } => {
             let hits = store.search(&query, limit)?;
             if hits.is_empty() {
@@ -1122,8 +1156,29 @@ fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
     }
 }
 
-fn print_sessions(store: &SessionStore, limit: usize, all: bool) -> Result<()> {
+fn print_sessions(store: &SessionStore, limit: usize, all: bool, json: bool) -> Result<()> {
     let sessions = store.list_sessions(limit, all)?;
+    if json {
+        let rows = sessions
+            .iter()
+            .map(|session| {
+                serde_json::json!({
+                    "id": session.id,
+                    "title": session.title,
+                    "created_at": session.created_at,
+                    "updated_at": session.updated_at,
+                    "parent_id": session.parent_id,
+                    "provider": session.provider,
+                    "model": session.model,
+                    "platform": session.platform,
+                    "cwd": session.cwd,
+                    "messages": store.message_count(&session.id).unwrap_or(0),
+                })
+            })
+            .collect::<Vec<_>>();
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
     if sessions.is_empty() {
         println!("No sessions yet.");
         return Ok(());
@@ -1181,6 +1236,91 @@ fn cmd_memory(cfg: &Config, paths: &Paths, cmd: MemoryCmd) -> Result<()> {
                     println!("  • {entry}");
                 }
             }
+            Ok(())
+        }
+        MemoryCmd::Consolidate {
+            target,
+            apply,
+            json,
+        } => {
+            let targets = match target.as_str() {
+                "all" => vec![MemoryTarget::Memory, MemoryTarget::User],
+                other => vec![MemoryTarget::parse(other).ok_or_else(|| {
+                    anyhow!("unknown target '{other}' — use memory, user or all")
+                })?],
+            };
+            let mut plans = Vec::new();
+            let mut applied = Vec::new();
+            for target in targets {
+                plans.push(store.consolidation_plan(target));
+                if apply {
+                    let removed = store.apply_consolidation(target)?;
+                    if removed > 0 {
+                        applied.push(format!(
+                            "removed {removed} duplicate entr{} from {}",
+                            if removed == 1 { "y" } else { "ies" },
+                            target.as_str()
+                        ));
+                    }
+                }
+            }
+            if json {
+                let report = d_agent::memory::ConsolidationReport {
+                    dry_run: !apply,
+                    plans,
+                    applied,
+                };
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
+            println!(
+                "Memory consolidation ({})",
+                if apply { "applied" } else { "dry run" }
+            );
+            let mut removable = 0usize;
+            for plan in &plans {
+                println!(
+                    "  {:<7} {}% — {}/{} chars, {} entries",
+                    plan.target.to_uppercase(),
+                    plan.percent,
+                    plan.used,
+                    plan.limit,
+                    plan.entries
+                );
+                if plan.issues.is_empty() {
+                    println!("          clean — nothing to consolidate");
+                }
+                for issue in &plan.issues {
+                    let positions = issue
+                        .entries
+                        .iter()
+                        .map(|idx| format!("#{idx}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    println!(
+                        "          {:<14} {positions}  {} → {}",
+                        issue.kind, issue.detail, issue.suggestion
+                    );
+                }
+                removable += plan.removable.len();
+            }
+            if apply {
+                if applied.is_empty() {
+                    println!("Nothing to remove: no exact duplicates.");
+                } else {
+                    for line in &applied {
+                        println!("{line}");
+                    }
+                }
+            } else if removable > 0 {
+                println!(
+                    "\n{removable} exact duplicate(s) can be removed with `d-agent memory consolidate --apply`."
+                );
+            }
+            println!(
+                "Near duplicates and long entries are never rewritten automatically; edit MEMORY.md or \
+                 USER.md after merging them."
+            );
             Ok(())
         }
         MemoryCmd::Remove { user, text } => {
@@ -1260,7 +1400,7 @@ fn cmd_skills(cfg: &Config, paths: &Paths, cmd: SkillsCmd) -> Result<()> {
     let store = SkillsStore::new(paths.clone(), cfg.skills.clone());
     store.seed_bundled().ok();
     match cmd {
-        SkillsCmd::List => print_skills_list(cfg, paths, &cwd),
+        SkillsCmd::List { json } => print_skills_list(cfg, paths, &cwd, json),
         SkillsCmd::View { name } => print_skill_view(cfg, paths, &cwd, &name),
         SkillsCmd::Path => {
             println!("{}", paths.skills_dir().display());
@@ -1280,20 +1420,41 @@ fn cmd_skills(cfg: &Config, paths: &Paths, cmd: SkillsCmd) -> Result<()> {
     }
 }
 
-fn print_skills_list(cfg: &Config, paths: &Paths, cwd: &std::path::Path) -> Result<()> {
+fn print_skills_list(cfg: &Config, paths: &Paths, cwd: &std::path::Path, json: bool) -> Result<()> {
     let store = SkillsStore::new(paths.clone(), cfg.skills.clone());
     store.seed_bundled().ok();
     let skills = store.list(cwd);
-    if skills.is_empty() {
-        println!("No skills installed.");
-        return Ok(());
-    }
     let stats: HashMap<String, _> = SessionStore::open(&paths.state_db())?
         .all_skill_stats()
         .unwrap_or_default()
         .into_iter()
         .map(|stat| (stat.name.clone(), stat))
         .collect();
+    if json {
+        let rows = skills
+            .iter()
+            .map(|skill| {
+                let stat = stats.get(&skill.name);
+                serde_json::json!({
+                    "name": skill.name,
+                    "description": skill.description,
+                    "category": skill.category,
+                    "version": skill.version,
+                    "source": skill.source.as_str(),
+                    "path": skill.skill_dir.display().to_string(),
+                    "uses": stat.map(|s| s.uses).unwrap_or(0),
+                    "successes": stat.map(|s| s.successes).unwrap_or(0),
+                    "failures": stat.map(|s| s.failures).unwrap_or(0),
+                })
+            })
+            .collect::<Vec<_>>();
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
+    if skills.is_empty() {
+        println!("No skills installed.");
+        return Ok(());
+    }
     println!("{}", store.skills_summary(cwd, &stats));
     println!("\nLoad one with /skill <name> or skill_view(name).");
     Ok(())
@@ -1432,8 +1593,34 @@ async fn cmd_cron(cfg: &Config, paths: &Paths, cmd: CronCmd) -> Result<()> {
     let store = CronStore::new(paths.cron_file());
     let color = cfg.ui.color && console::colors_enabled();
     match cmd {
-        CronCmd::List => {
+        CronCmd::List { json } => {
             let file = store.load()?;
+            let now = Local::now();
+            if json {
+                let rows = file
+                    .jobs
+                    .iter()
+                    .map(|job| {
+                        serde_json::json!({
+                            "id": job.id,
+                            "name": job.name,
+                            "prompt": job.prompt,
+                            "schedule": job.schedule,
+                            "enabled": job.enabled,
+                            "cwd": job.cwd,
+                            "created_at": job.created_at,
+                            "last_run": job.last_run,
+                            "last_status": job.last_status,
+                            "last_session": job.last_session,
+                            "next_run": job
+                                .next_run(now)
+                                .map(|when| when.to_rfc3339()),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+                return Ok(());
+            }
             if file.jobs.is_empty() {
                 println!(
                     "No cron jobs yet. Add one with `d-agent cron add nightly --prompt \"run the \
@@ -1441,7 +1628,6 @@ async fn cmd_cron(cfg: &Config, paths: &Paths, cmd: CronCmd) -> Result<()> {
                 );
                 return Ok(());
             }
-            let now = Local::now();
             println!("{}", bold(color, "Scheduled jobs"));
             for job in &file.jobs {
                 let next = job
@@ -1663,8 +1849,12 @@ fn cmd_tools(cfg: &Config) {
     }
 }
 
-fn print_journey(cfg: &Config, store: &SessionStore, limit: usize) -> Result<()> {
+fn print_journey(cfg: &Config, store: &SessionStore, limit: usize, json: bool) -> Result<()> {
     let events = store.learning_events(limit.clamp(1, 500), None)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&events)?);
+        return Ok(());
+    }
     let color = cfg.ui.color && console::colors_enabled();
     if events.is_empty() {
         println!("No learning events yet. They appear after reviews and memory/skill saves.");
@@ -1722,20 +1912,30 @@ fn print_insights(cfg: &Config, store: &SessionStore) -> Result<()> {
     Ok(())
 }
 
-async fn doctor(cfg: &Config, paths: &Paths, network: bool) -> Result<()> {
+fn push_doctor_check(checks: &mut Vec<serde_json::Value>, name: &str, ok: bool, detail: String) {
+    checks.push(serde_json::json!({
+        "check": name,
+        "ok": ok,
+        "detail": detail,
+    }));
+}
+
+async fn doctor(cfg: &Config, paths: &Paths, network: bool, json: bool) -> Result<()> {
     let color = cfg.ui.color && console::colors_enabled();
     let mut failures = 0usize;
-    println!("{} {}", bold(color, "D Agent doctor"), VERSION);
-    println!("  home      {}", paths.display_root());
-    println!("  profile   {}", paths.profile);
-    println!("  config    {}", paths.config_file().display());
-    println!("  database  {}", paths.state_db().display());
+    let mut checks: Vec<serde_json::Value> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!("{} {}", bold(color, "D Agent doctor"), VERSION));
+    lines.push(format!("  home      {}", paths.display_root()));
+    lines.push(format!("  profile   {}", paths.profile));
+    lines.push(format!("  config    {}", paths.config_file().display()));
+    lines.push(format!("  database  {}", paths.state_db().display()));
 
     match SessionStore::open(&paths.state_db()) {
         Ok(store) => match store.insights() {
             Ok(insights) => {
-                println!(
-                    "  database  ok — FTS5 {} — {} sessions, {} messages",
+                let detail = format!(
+                    "FTS5 {} — {} sessions, {} messages",
                     if store.fts_enabled() {
                         "enabled"
                     } else {
@@ -1744,15 +1944,19 @@ async fn doctor(cfg: &Config, paths: &Paths, network: bool) -> Result<()> {
                     insights.sessions,
                     insights.messages
                 );
+                push_doctor_check(&mut checks, "database", true, detail.clone());
+                lines.push(format!("  database  ok — {detail}"));
             }
             Err(err) => {
                 failures += 1;
-                println!("  database  ERROR: {err:#}");
+                push_doctor_check(&mut checks, "database", false, format!("{err:#}"));
+                lines.push(format!("  database  ERROR: {err:#}"));
             }
         },
         Err(err) => {
             failures += 1;
-            println!("  database  ERROR: {err:#}");
+            push_doctor_check(&mut checks, "database", false, format!("{err:#}"));
+            lines.push(format!("  database  ERROR: {err:#}"));
         }
     }
 
@@ -1775,47 +1979,62 @@ async fn doctor(cfg: &Config, paths: &Paths, network: bool) -> Result<()> {
                     .unwrap_or_else(|| format!("{}_API_KEY", name.to_ascii_uppercase()))
             )
         };
-        println!(
+        lines.push(format!(
             "  provider  {:<22} {:<9} {:<11} {} — {}",
             label,
             provider.kind.to_string(),
             provider.auth_style().to_string(),
             auth,
             provider.base_url
-        );
-        if key.is_none() && provider.needs_api_key() && is_active {
+        ));
+        let missing_key = key.is_none() && provider.needs_api_key() && is_active;
+        if missing_key {
             failures += 1;
         }
+        push_doctor_check(
+            &mut checks,
+            &format!("provider:{name}"),
+            !missing_key,
+            format!("{} · {} · {auth}", provider.kind, provider.auth_style()),
+        );
     }
 
     let memory = MemoryStore::load(paths.clone(), cfg.memory.clone());
     let (mem_used, mem_limit) = memory.usage(MemoryTarget::Memory);
     let (user_used, user_limit) = memory.usage(MemoryTarget::User);
-    println!("  memory    {mem_used}/{mem_limit} chars · user {user_used}/{user_limit}");
+    let memory_detail = format!("{mem_used}/{mem_limit} chars · user {user_used}/{user_limit}");
+    lines.push(format!("  memory    {memory_detail}"));
+    push_doctor_check(&mut checks, "memory", true, memory_detail);
 
     let skills = SkillsStore::new(paths.clone(), cfg.skills.clone());
     if let Err(err) = skills.seed_bundled() {
         failures += 1;
-        println!("  skills    ERROR: {err:#}");
+        push_doctor_check(&mut checks, "skills", false, format!("{err:#}"));
+        lines.push(format!("  skills    ERROR: {err:#}"));
     } else {
         let cwd = std::env::current_dir().unwrap_or_else(|_| paths.root.clone());
-        println!("  skills    {} installed", skills.list(&cwd).len());
+        let count = skills.list(&cwd).len();
+        push_doctor_check(&mut checks, "skills", true, format!("{count} installed"));
+        lines.push(format!("  skills    {count} installed"));
     }
 
     let probe = paths.root.join(".d-agent-doctor-write");
     match std::fs::write(&probe, "ok") {
         Ok(()) => {
             let _ = std::fs::remove_file(&probe);
-            println!("  writable  yes");
+            push_doctor_check(&mut checks, "writable", true, "yes".into());
+            lines.push("  writable  yes".into());
         }
         Err(err) => {
             failures += 1;
-            println!("  writable  ERROR: {err}");
+            push_doctor_check(&mut checks, "writable", false, format!("{err}"));
+            lines.push(format!("  writable  ERROR: {err}"));
         }
     }
 
     if network {
-        println!("\n  checking provider with one small completion…");
+        lines.push(String::new());
+        lines.push("  checking provider with one small completion…".into());
         match d_agent::provider::build_chain(cfg, None) {
             Ok(chain) => {
                 let request = ChatRequest {
@@ -1829,28 +2048,51 @@ async fn doctor(cfg: &Config, paths: &Paths, network: bool) -> Result<()> {
                 let started = std::time::Instant::now();
                 match chain.complete(request).await {
                     Ok(response) => {
-                        println!(
-                            "  network   ok — {}/{} replied in {} ms",
+                        let detail = format!(
+                            "{}/{} replied in {} ms",
                             response.provider,
                             response.model,
                             started.elapsed().as_millis()
                         );
+                        push_doctor_check(&mut checks, "network", true, detail.clone());
+                        lines.push(format!("  network   ok — {detail}"));
                     }
                     Err(err) => {
                         failures += 1;
-                        println!("  network   ERROR: {err:#}");
+                        push_doctor_check(&mut checks, "network", false, format!("{err:#}"));
+                        lines.push(format!("  network   ERROR: {err:#}"));
                     }
                 }
             }
             Err(err) => {
                 failures += 1;
-                println!("  network   ERROR: {err:#}");
+                push_doctor_check(&mut checks, "network", false, format!("{err:#}"));
+                lines.push(format!("  network   ERROR: {err:#}"));
             }
         }
     }
 
+    if json {
+        let payload = serde_json::json!({
+            "version": VERSION,
+            "home": paths.display_root(),
+            "profile": paths.profile,
+            "config": paths.config_file().display().to_string(),
+            "database": paths.state_db().display().to_string(),
+            "failures": failures,
+            "checks": checks,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        for line in &lines {
+            println!("{line}");
+        }
+        if failures == 0 {
+            println!("\nAll checks passed.");
+        }
+    }
+
     if failures == 0 {
-        println!("\nAll checks passed.");
         Ok(())
     } else {
         bail!("{failures} check(s) failed");

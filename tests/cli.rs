@@ -351,6 +351,113 @@ fn mcp_list_without_servers_explains_how_to_add_one() {
 }
 
 #[test]
+fn memory_consolidate_dry_run_then_apply() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args(["memory", "add", "Cargo test is offline"])
+        .assert()
+        .success();
+    cli(&home)
+        .args(["memory", "add", "cargo   test is offline."])
+        .assert()
+        .success();
+    cli(&home)
+        .args(["memory", "consolidate"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("duplicate"))
+        .stdout(predicate::str::contains(
+            "exact duplicate(s) can be removed",
+        ));
+    cli(&home)
+        .args(["memory", "consolidate", "--apply"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "removed 1 duplicate entry from memory",
+        ));
+    cli(&home)
+        .args(["memory", "show"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Cargo test is offline"));
+}
+
+#[test]
+fn listing_commands_support_json() {
+    let home = TempDir::new().unwrap();
+    let output = cli(&home)
+        .args(["sessions", "list", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let sessions: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(sessions.as_array().unwrap().is_empty());
+
+    let output = cli(&home)
+        .args(["skills", "list", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let skills: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(skills
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|skill| skill["name"] == "d-agent-help"));
+    assert!(skills[0]["source"].is_string());
+
+    cli(&home)
+        .args([
+            "cron",
+            "add",
+            "nightly",
+            "--prompt",
+            "run the tests",
+            "--every",
+            "3600",
+        ])
+        .assert()
+        .success();
+    let output = cli(&home)
+        .args(["cron", "list", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let jobs: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(jobs[0]["name"], "nightly");
+    assert_eq!(jobs[0]["schedule"]["kind"], "every");
+    assert!(jobs[0]["next_run"].is_string());
+
+    let output = cli(&home)
+        .args(["journey", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let events: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(events.as_array().is_some());
+
+    let output = cli(&home)
+        .args(["--provider", "ollama", "doctor", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["failures"], 0);
+    let checks = report["checks"].as_array().unwrap();
+    assert!(checks.iter().any(|check| check["check"] == "database"));
+    assert!(checks.iter().any(|check| check["check"] == "skills"));
+    assert!(checks
+        .iter()
+        .any(|check| check["check"] == "provider:ollama"));
+}
+
+#[test]
 fn config_show_redacts_literal_keys_and_auth_headers() {
     let home = TempDir::new().unwrap();
     cli(&home)

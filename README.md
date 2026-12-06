@@ -566,7 +566,7 @@ Commands:
   chat       line-based REPL, or one-shot with -p
   run        send one prompt, print the answer, exit
   sessions   list | show | search | delete
-  memory     show | add | remove | path
+  memory     show | add | remove | consolidate | path
   skills     list | view | path | archive
   config     show | get | set | path
   provider   list | add | remove | test
@@ -593,6 +593,9 @@ d-agent sessions show <session-id>
 d-agent sessions export <session-id> --format md
 d-agent memory add "This repo uses pnpm, not npm"
 d-agent memory add --user "User prefers terse answers"
+d-agent memory consolidate            # dry run: duplicates, near-duplicates, budget
+d-agent memory consolidate --apply    # remove exact duplicates only
+d-agent sessions list --json          # scripts never parse tables
 d-agent skills view systematic-debugging
 d-agent config get providers.openai.base_url
 d-agent config set learning.nudge_interval 4
@@ -642,6 +645,10 @@ report and provider-level streaming ([Automation and reports](#automation-and-re
 | Usage dashboard (`d-agent report`) | shipped |
 | Token-level streaming from providers | shipped for CLI/TUI; gateway SSE stays transport-level |
 | MCP client (stdio servers as tools) | shipped — [docs/MCP.md](docs/MCP.md) |
+| `--json` for `sessions`, `skills`, `cron`, `journey`, `doctor` | shipped |
+| Memory consolidation planner (`memory consolidate`) | shipped — dry run by default |
+| Review on repeated tool errors | shipped — `learning.min_tool_errors` |
+| Gateway concurrency cap and `/metrics` | shipped — [docs/GATEWAY.md](docs/GATEWAY.md) |
 | Multi-platform chat gateways (Telegram/Discord/Slack) | planned |
 | Web UI, browser automation, voice, multi-machine sync | out of scope for now |
 

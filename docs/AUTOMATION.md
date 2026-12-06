@@ -59,6 +59,68 @@ journal, so `d-agent journey` shows unattended work next to interactive work.
 Approval-required commands are refused in an unattended run, exactly like the
 TUI. Use `--yolo` on the daemon only in a trusted workspace.
 
+Both `cron daemon` and `gateway` stop when their terminal closes. Install them as
+a service when they must survive logout.
+
+**systemd (Linux, user unit):**
+
+```ini
+# ~/.config/systemd/user/d-agent-cron.service
+[Unit]
+Description=D Agent cron daemon
+After=network-online.target
+
+[Service]
+ExecStart=%h/.cargo/bin/d-agent cron daemon --interval 60
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now d-agent-cron.service
+journalctl --user -u d-agent-cron -f
+```
+
+For the gateway, use the same unit shape with
+`ExecStart=%h/.cargo/bin/d-agent gateway --port 8642` and put
+`Environment=D_AGENT_GATEWAY_TOKEN=…` in the `[Service]` section (or an
+`EnvironmentFile=` that only your user can read).
+
+**launchd (macOS):**
+
+```xml
+<!-- ~/Library/LaunchAgents/dev.d-agent.cron.plist -->
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.d-agent.cron</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/d-agent</string>
+    <string>cron</string><string>daemon</string>
+    <string>--interval</string><string>60</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/tmp/d-agent-cron.log</string>
+  <key>StandardErrorPath</key><string>/tmp/d-agent-cron.err</string>
+</dict>
+</plist>
+```
+
+```bash
+launchctl load ~/Library/LaunchAgents/dev.d-agent.cron.plist
+```
+
+Both units run as your user, so they read the same profile, memory, skills and
+session database as your terminal.
+
 ## HTML report (`d-agent report`)
 
 ```bash

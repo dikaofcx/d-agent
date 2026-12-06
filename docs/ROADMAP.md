@@ -7,14 +7,16 @@ problem, the shape of the change, the risk, and what "done" means. Items move to
 Guiding rule: **the learning loop is the product.** Anything that does not make a
 future session measurably better, cheaper or safer is a toy.
 
-## Where the harness stands (0.2)
+## Where the harness stands (0.4)
 
 Shipped: frozen prompt, curated memory (`USER.md` + `MEMORY.md`), progressive
 skills with read-before-write, post-turn reviewer with a restricted toolset,
 learning journal and insights, SQLite sessions with FTS5, compression, subagents,
 approvals, universal providers, TUI, REPL, OpenAI-compatible gateway, lifecycle
-hooks, custom slash commands, session export, scheduled prompts, HTML report, and
-provider-level streaming.
+hooks, custom slash commands, session export, scheduled prompts, HTML report,
+provider-level streaming, the MCP stdio client, `--json` on the listing and
+inspection commands, a memory consolidation planner, a review trigger for
+repeated tool errors, and gateway concurrency limits with `/metrics`.
 
 Open, in priority order.
 
@@ -45,8 +47,8 @@ HTTP/SSE transport, long-lived sessions, approval gating for MCP writes
 
 | Idea | Problem it fixes |
 | --- | --- |
-| Trigger a review on repeated tool errors (`min_tool_errors`, default 2) | The agent repeats the same broken command across sessions |
-| `d-agent memory consolidate` | Memory hits its budget and silently stops accepting facts |
+| ~~Trigger a review on repeated tool errors (`min_tool_errors`, default 2)~~ — shipped in 0.4 | The agent repeats the same broken command across sessions |
+| ~~`d-agent memory consolidate`~~ — shipped in 0.4 (dry run by default) | Memory hits its budget and silently stops accepting facts |
 | Skill confidence decay | A skill that failed twice is still ranked as if it were fresh |
 | Review budget accounting in `insights` | Review cost is invisible; it is the main token expense |
 | Journal `lesson` events with the triggering turn id | `journey` shows what changed but not why |
@@ -61,8 +63,8 @@ math, or cost aggregation.
   model on the same prompt.
 - **Session HTML export**: the report generator already renders sessions; a
   single-session variant is a small win.
-- **`--json` everywhere**: `sessions list`, `skills list`, `cron list`,
-  `doctor`, `journey`. Scripts should never parse tables.
+- **`--json` everywhere**: shipped in 0.4 for `sessions list`, `skills list`,
+  `cron list`, `doctor` and `journey`. Scripts never parse tables.
 - **`d-agent gateway --live-stream`**: forward provider deltas instead of
   transport-level SSE. Requires an agent-level callback bridge; medium risk.
 
@@ -70,8 +72,9 @@ math, or cost aggregation.
 
 - **Sandbox boundary**: run shell tools in a container or a `bwrap` jail when the
   platform allows it, behind `security.sandbox`. This is the largest safety gap.
-- **Gateway limits**: per-token request caps, a small queue, and a `/metrics`
-  endpoint with counters (requests, tokens, errors) — not OpenTelemetry.
+- **Gateway limits**: shipped in 0.4 as a global `--max-concurrent` cap with a
+  `429`, plus `/metrics` counters (requests, completed, errors, rejected,
+  tokens, inflight) — not OpenTelemetry. Per-token caps remain open.
 - **Crash safety**: `cron daemon` and `gateway` currently die with the terminal;
   add a `--pidfile` and an install example for systemd/launchd.
 - **Publish artifacts**: signed release binaries, a Homebrew tap, a container
@@ -99,12 +102,12 @@ math, or cost aggregation.
 5. Document every gap that remains. A shipped-looking surface with no tests is
    worse than a missing feature.
 
-## Release checklist (0.3)
+## Release checklist (0.4)
 
 - [x] MCP client with discovery, calls and a fake-server test
-- [ ] `--json` on the listing commands
-- [ ] `memory consolidate` planner (dry-run first)
-- [ ] Review-on-error trigger with a threshold
-- [ ] Gateway request caps and counters
-- [ ] systemd/launchd examples for `cron daemon` and `gateway`
-- [ ] CHANGELOG entry and a version bump
+- [x] `--json` on the listing commands
+- [x] `memory consolidate` planner (dry-run first)
+- [x] Review-on-error trigger with a threshold
+- [x] Gateway request caps and counters
+- [x] systemd/launchd examples for `cron daemon` and `gateway`
+- [x] CHANGELOG entry and a version bump

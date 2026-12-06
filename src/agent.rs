@@ -597,6 +597,7 @@ impl Agent {
             let signals = ReviewSignals {
                 correction: looks_like_correction(input),
                 tool_calls: tool_calls_total,
+                tool_errors,
                 skills_used: !viewed.is_empty(),
                 user_turns,
             };
