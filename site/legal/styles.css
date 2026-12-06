@@ -391,6 +391,25 @@ footer.site li {
   }
 }
 
+footer.site a {
+  color: var(--text);
+}
+
+footer.site a:hover {
+  border-bottom-color: var(--text);
+}
+
+@media (max-width: 47.5rem) {
+  pre code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  #consent-banner {
+    padding: 0.9rem 1rem;
+  }
+}
+
 @media (max-width: 40rem) {
   table {
     display: block;
