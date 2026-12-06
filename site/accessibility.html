@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Accessibility statement — D Agent</title>
+<meta name="description" content="Keyboard navigation, contrast ratios, text alternatives and honest limitations for this site.">
+<link rel="stylesheet" href="styles.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="index.html">D<span>·</span>Agent</a>
+    <nav aria-label="Site">
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="privacy.html">Privacy</a></li>
+        <li><a href="terms.html">Terms</a></li>
+        <li><a href="refunds.html">Refunds</a></li>
+        <li><a href="cookies.html">Cookies</a></li>
+        <li><a href="accessibility.html">Accessibility</a></li>
+        <li><a href="data-requests.html">Data requests</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <h1>Accessibility statement</h1>
+  <p class="meta">Last updated 6 December 2026.</p>
+
+  <p class="lede">This site targets WCAG 2.2 level AA. The measures below are implemented in the
+  markup and stylesheet, not promised for a later release. The statement also lists what has not
+  been verified, so it makes no claim it cannot support.</p>
+
+  <h2>Keyboard navigation</h2>
+  <ul class="checks">
+    <li>Every page starts with a “Skip to main content” link that becomes visible on focus and
+      jumps to <code>#main</code>.</li>
+    <li>All navigation, links, form controls and banner buttons are native elements in DOM order,
+      reachable with Tab and operable with Enter or Space.</li>
+    <li>Focus is always visible: a 3 px <code>#ffd166</code> outline with 3 px offset on
+      <code>:focus-visible</code>, including inside the consent banner.</li>
+    <li>The banner is a labelled region, not a modal. It never traps focus, never blocks scrolling
+      and can be dismissed without a pointer.</li>
+    <li>The data-request form submits from the keyboard; validation messages appear in an
+      <code>aria-live</code> region as text, not colour alone.</li>
+    <li>No interaction depends on hover, drag, or a timer.</li>
+  </ul>
+
+  <h2>Colour contrast</h2>
+  <p>Measured against WCAG relative luminance, not estimated:</p>
+  <table>
+    <thead>
+      <tr><th scope="col">Foreground / background</th><th scope="col">Ratio</th><th scope="col">Required</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Body text <code>#e8eef5</code> on <code>#0b0f14</code></td><td>16.45:1</td><td>4.5:1</td></tr>
+      <tr><td>Muted text <code>#a7b4c2</code> on <code>#0b0f14</code></td><td>9.11:1</td><td>4.5:1</td></tr>
+      <tr><td>Muted text on panel <code>#131a22</code></td><td>8.30:1</td><td>4.5:1</td></tr>
+      <tr><td>Links <code>#4fd1e0</code> on <code>#0b0f14</code></td><td>10.55:1</td><td>4.5:1</td></tr>
+      <tr><td>Button text <code>#06181c</code> on <code>#4fd1e0</code></td><td>9.98:1</td><td>4.5:1</td></tr>
+      <tr><td>Focus ring <code>#ffd166</code> on <code>#0b0f14</code></td><td>13.33:1</td><td>3:1</td></tr>
+      <tr><td>Error text <code>#ff6b6b</code> on <code>#0b0f14</code></td><td>6.93:1</td><td>4.5:1</td></tr>
+    </tbody>
+  </table>
+  <p>Links are underlined on hover and focus, so colour is never the only signal. Errors carry
+  wording, not just red.</p>
+
+  <h2>Text alternatives</h2>
+  <p>The home page architecture diagram is an inline SVG with <code>role="img"</code> and both
+  <code>title</code> and <code>desc</code> elements, so its meaning is available to a screen reader
+  without reading shape coordinates.</p>
+  <p>The site contains no photographs, stock images, icons-as-images or decorative graphics. Text
+  labels carry every action; no icon font is loaded. Any image added later must ship with meaningful
+  <code>alt</code> text, or <code>alt=""</code> when purely decorative.</p>
+
+  <h2>Structure and reflow</h2>
+  <ul class="checks">
+    <li>One <code>h1</code> per page, headings in order, landmarks for header, navigation, main and
+      footer.</li>
+    <li>Language declared as English; text reflows to a narrow viewport and 200% zoom without loss
+      of content. Wide tables scroll horizontally inside their container.</li>
+    <li>Tables use header cells with <code>scope</code>.</li>
+    <li>Motion is limited to a hover brightness change; <code>prefers-reduced-motion</code>
+      disables transitions and smooth scrolling.</li>
+  </ul>
+
+  <h2>Images and licensing</h2>
+  <p>No stock photography or third-party illustrations are used on this site. The only graphic is
+  the hand-written SVG diagram in this repository, covered by the project's MIT licence. Fonts are
+  system fonts, so nothing is licensed from a font foundry or fetched from a CDN. Third-party Rust
+  crates are listed with their licences in
+  <a href="https://github.com/dikaofcx/d-agent/blob/main/THIRD_PARTY_LICENSES.md">THIRD_PARTY_LICENSES.md</a>.</p>
+
+  <h2>Not verified</h2>
+  <p>No independent accessibility audit has been carried out, and no screen-reader matrix
+  (NVDA, JAWS, VoiceOver, TalkBack) has been run against these pages. Automated contrast values
+  above were computed from the stylesheet, but automated tools do not catch every barrier. If a
+  barrier blocks you, open an issue and describe the page, the assistive technology and the
+  step where it failed.</p>
+
+  <h2>Feedback</h2>
+  <p>Report accessibility problems through
+  <a href="https://github.com/dikaofcx/d-agent/issues">GitHub issues</a>, or use the
+  <a href="data-requests.html">data request form</a> and choose “Accessibility” as the type.</p>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <div class="cols">
+      <section aria-labelledby="f-policies">
+        <h2 id="f-policies">Policies</h2>
+        <ul>
+          <li><a href="privacy.html">Privacy</a></li>
+          <li><a href="terms.html">Terms</a></li>
+          <li><a href="refunds.html">Refunds</a></li>
+          <li><a href="cookies.html">Cookies</a></li>
+          <li><a href="accessibility.html">Accessibility</a></li>
+        </ul>
+      </section>
+      <section aria-labelledby="f-project">
+        <h2 id="f-project">Project</h2>
+        <ul>
+          <li><a href="https://github.com/dikaofcx/d-agent">Repository</a></li>
+          <li><a href="https://github.com/dikaofcx/d-agent/blob/main/LICENSE">MIT licence</a></li>
+          <li><a href="https://github.com/dikaofcx/d-agent/blob/main/THIRD_PARTY_LICENSES.md">Third-party licences</a></li>
+          <li><a href="data-requests.html">Data requests</a></li>
+          <li><a href="data-requests.html#unsubscribe">Unsubscribe</a></li>
+        </ul>
+      </section>
+      <section aria-labelledby="f-who">
+        <h2 id="f-who">Who runs this</h2>
+        <p>D Agent contributors. Open-source project, no registered company, no postal address.
+        Contact via <a href="https://github.com/dikaofcx/d-agent/issues">GitHub issues</a>.</p>
+      </section>
+    </div>
+    <p class="legal-note">This site is static, sets no cookies and loads nothing from other
+    domains. <a href="cookies.html">Details</a>.</p>
+  </div>
+</footer>
+</body>
+</html>

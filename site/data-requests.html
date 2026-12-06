@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data requests and unsubscribe — D Agent</title>
+<meta name="description" content="Delete D Agent data locally, request help through a public issue, and manage GitHub notifications.">
+<link rel="stylesheet" href="styles.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="index.html">D<span>·</span>Agent</a>
+    <nav aria-label="Site">
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="privacy.html">Privacy</a></li>
+        <li><a href="terms.html">Terms</a></li>
+        <li><a href="refunds.html">Refunds</a></li>
+        <li><a href="cookies.html">Cookies</a></li>
+        <li><a href="accessibility.html">Accessibility</a></li>
+        <li><a href="data-requests.html">Data requests</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <h1>Data requests and unsubscribe</h1>
+  <p class="meta">Last updated 6 December 2026.</p>
+
+  <p class="lede">The project holds no personal data about you, so most requests are completed by
+  you, on your machine, in seconds. The form below opens a public GitHub issue for anything that
+  needs a maintainer.</p>
+
+  <h2>Delete data yourself</h2>
+  <p>All D Agent data lives under <code>~/.d-agent</code> (or
+  <code>~/.d-agent/profiles/&lt;name&gt;</code>). No server holds a copy.</p>
+  <pre><code># delete one session and its messages
+d-agent sessions list
+d-agent sessions delete &lt;id&gt;
+
+# prune sessions untouched for 30 days, keep the 5 newest
+d-agent sessions gc --days 30 --keep 5
+
+# see what a prune would remove, without removing it
+d-agent sessions gc --days 30 --dry-run
+
+# export a session before deleting it
+d-agent sessions export &lt;id&gt;
+
+# delete memory notes: remove the files
+ls ~/.d-agent/memories
+rm ~/.d-agent/memories/&lt;name&gt;.md
+
+# delete everything for the default profile
+rm -rf ~/.d-agent</code></pre>
+  <p>The last command removes config, keys references, memory, skills, sessions and logs. It cannot
+  be undone. A named profile lives under <code>~/.d-agent/profiles/</code>; remove that directory
+  instead.</p>
+  <p>Model providers may retain prompts they received under their own policy. Request deletion
+  from that provider directly; the project has no access to it.</p>
+
+  <h2>What the project can and cannot do</h2>
+  <table>
+    <thead>
+      <tr><th scope="col">Request</th><th scope="col">How it is handled</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Access or export</td><td>Run <code>d-agent sessions export &lt;id&gt;</code> or read <code>state.db</code> locally. Nothing is held remotely.</td></tr>
+      <tr><td>Deletion</td><td>Commands above. Maintainers cannot delete files on your disk.</td></tr>
+      <tr><td>Correction</td><td>Edit memory, skills and session data locally.</td></tr>
+      <tr><td>Question about this site</td><td>Open an issue using the form below; the site itself stores nothing to disclose.</td></tr>
+      <tr><td>GitHub issue you opened</td><td>Edit or delete it on GitHub, or ask in the issue for it to be removed.</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="unsubscribe">Unsubscribe</h2>
+  <p><strong>There is no D Agent mailing list, newsletter or marketing email, so there is nothing
+  to unsubscribe from.</strong> The project will never add you to one through this site. The only
+  emails involved come from GitHub because you watch or opened an issue or repository:</p>
+  <ul class="checks">
+    <li><a href="https://github.com/settings/notifications">GitHub notification settings</a> —
+      turn off watching, participating and mention emails.</li>
+    <li>On the repository page, use <strong>Watch → Ignore</strong> or
+      <strong>Unwatch</strong> to stop notifications for it.</li>
+    <li>Every GitHub notification email includes an unsubscribe link for that thread or
+      repository, and GitHub honours it immediately.</li>
+  </ul>
+
+  <h2>Send a request</h2>
+  <p>The form opens a new GitHub issue with your text. GitHub issues are public and permanent:
+  anyone can read them, including search engines. Do not include API keys, tokens, private source
+  code, your address or anyone else's personal data.</p>
+
+  <form id="data-request-form" action="https://github.com/dikaofcx/d-agent/issues/new" method="get">
+    <div class="field">
+      <label for="kind">Request type</label>
+      <select id="kind" name="kind" required>
+        <option value="Data question">Data question</option>
+        <option value="Deletion request">Deletion request</option>
+        <option value="Accessibility">Accessibility</option>
+        <option value="Security">Security</option>
+        <option value="Other">Other</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="details">Describe the request</label>
+      <textarea id="details" name="details" required minlength="20"
+        aria-describedby="details-help" placeholder="What data, which session or file, and what outcome you want."></textarea>
+      <p id="details-help" class="meta">At least 20 characters. No secrets or personal data.</p>
+    </div>
+
+    <div class="check">
+      <input type="checkbox" id="read_policy" name="read_policy" required>
+      <label for="read_policy">I have read the <a href="privacy.html">privacy policy</a> and
+      understand that the project holds no data about me unless I post it.</label>
+    </div>
+
+    <div class="check">
+      <input type="checkbox" id="public_issue" name="public_issue" required>
+      <label for="public_issue">I understand this creates a public GitHub issue, and I consent to
+      my text being published there under GitHub's terms.</label>
+    </div>
+
+    <button type="submit">Open public issue on GitHub</button>
+    <p class="errors" id="form-errors" role="alert" aria-live="polite"></p>
+  </form>
+  <noscript>
+    <p>This form needs JavaScript to prefill the issue. You can
+    <a href="https://github.com/dikaofcx/d-agent/issues/new?labels=privacy">open a new issue
+    directly</a> instead.</p>
+  </noscript>
+
+  <h2>Contact details</h2>
+  <p>D Agent contributors. Open-source project under the MIT licence; no registered company, no
+  postal address, no phone number, no support inbox, no VAT number. The public issue tracker is the
+  only channel.</p>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <div class="cols">
+      <section aria-labelledby="f-policies">
+        <h2 id="f-policies">Policies</h2>
+        <ul>
+          <li><a href="privacy.html">Privacy</a></li>
+          <li><a href="terms.html">Terms</a></li>
+          <li><a href="refunds.html">Refunds</a></li>
+          <li><a href="cookies.html">Cookies</a></li>
+          <li><a href="accessibility.html">Accessibility</a></li>
+        </ul>
+      </section>
+      <section aria-labelledby="f-project">
+        <h2 id="f-project">Project</h2>
+        <ul>
+          <li><a href="https://github.com/dikaofcx/d-agent">Repository</a></li>
+          <li><a href="https://github.com/dikaofcx/d-agent/blob/main/LICENSE">MIT licence</a></li>
+          <li><a href="https://github.com/dikaofcx/d-agent/blob/main/THIRD_PARTY_LICENSES.md">Third-party licences</a></li>
+          <li><a href="data-requests.html">Data requests</a></li>
+          <li><a href="data-requests.html#unsubscribe">Unsubscribe</a></li>
+        </ul>
+      </section>
+      <section aria-labelledby="f-who">
+        <h2 id="f-who">Who runs this</h2>
+        <p>D Agent contributors. Open-source project, no registered company, no postal address.
+        Contact via <a href="https://github.com/dikaofcx/d-agent/issues">GitHub issues</a>.</p>
+      </section>
+    </div>
+    <p class="legal-note">This site is static, sets no cookies and loads nothing from other
+    domains. <a href="cookies.html">Details</a>.</p>
+  </div>
+</footer>
+</body>
+</html>

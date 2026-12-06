@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terms of service — D Agent</title>
+<meta name="description" content="Terms for using the D Agent software and this site, under the MIT licence.">
+<link rel="stylesheet" href="styles.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="index.html">D<span>·</span>Agent</a>
+    <nav aria-label="Site">
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="privacy.html">Privacy</a></li>
+        <li><a href="terms.html">Terms</a></li>
+        <li><a href="refunds.html">Refunds</a></li>
+        <li><a href="cookies.html">Cookies</a></li>
+        <li><a href="accessibility.html">Accessibility</a></li>
+        <li><a href="data-requests.html">Data requests</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <h1>Terms of service</h1>
+  <p class="meta">Applies to the D Agent software and this website. Last updated 6 December 2026.</p>
+
+  <p class="lede">These terms are short because the arrangement is short: MIT-licensed software,
+  run by you, on your machine, with your own provider key. The licence controls the code; this page
+  covers the site and the conduct expected around the project.</p>
+
+  <h2>1. Agreement</h2>
+  <p>By using the software or this site you accept these terms and the
+  <a href="https://github.com/dikaofcx/d-agent/blob/main/LICENSE">MIT licence</a>. If you do not
+  accept them, do not use the software or the site.</p>
+
+  <h2>2. Licence</h2>
+  <p>The source is released under the MIT licence. You may use, copy, modify, merge, publish,
+  distribute, sublicense and sell copies, provided the copyright notice and permission notice are
+  included. The software is provided “as is”, without warranty of any kind.</p>
+
+  <h2>3. No fees</h2>
+  <p>D Agent itself is free. There is no paid edition, trial, seat limit or in-app purchase, and no
+  hidden fee. Costs you may still incur are outside this project: the model provider bills you
+  directly at its own rates, and your own infrastructure costs what it costs.</p>
+
+  <h2>4. Your responsibilities</h2>
+  <ul class="checks">
+    <li>Keep your API keys in environment variables or your provider's vault. The project never
+      asks for them and cannot recover them.</li>
+    <li>The gateway binds loopback by default. If you expose it, add a bearer token, keep
+      <code>--cors</code> off unless needed, and put it behind transport security you control.</li>
+    <li>Review commands before approving them, especially with <code>--yolo</code>, which skips
+      approval prompts for that run.</li>
+    <li>Follow the terms of the model provider and MCP servers you connect.</li>
+    <li>Do not use the software to break the law, to attack systems you do not own or have
+      permission to test, or to violate another person's rights.</li>
+  </ul>
+
+  <h2>5. Your content</h2>
+  <p>You keep all rights to prompts, code, files and other content you process. The project claims
+  no licence over it and never receives it. You are responsible for having the right to send that
+  content to your provider.</p>
+
+  <h2>6. Third-party services</h2>
+  <p>Model providers, MCP servers, package registries and GitHub are independent services with
+  their own terms and privacy policies. The project does not control them and is not responsible
+  for their availability, output or data handling. Model output can be wrong; verify it before
+  relying on it.</p>
+
+  <h2>7. Eligibility</h2>
+  <p>You must be at least 13 years old, or the age of digital consent in your jurisdiction if that
+  is higher. There are no accounts, so no age verification is performed. If you are below that age,
+  do not use the software or submit information through the issue tracker.</p>
+
+  <h2>8. This website</h2>
+  <p>The site is provided for information. It sets no cookies and collects nothing (see
+  <a href="privacy.html">privacy</a> and <a href="cookies.html">cookies</a>). Content may change or
+  be removed at any time. Links to third-party sites are not endorsements.</p>
+
+  <h2>9. Disclaimer and liability</h2>
+  <p>The software and site are provided without warranty of merchantability, fitness for a
+  particular purpose or non-infringement. To the maximum extent permitted by law, the contributors
+  are not liable for indirect, incidental, special or consequential damages, or for lost data,
+  profits or business, arising from use of the software or site. Nothing here limits liability that
+  cannot be limited by law.</p>
+
+  <h2>10. Changes</h2>
+  <p>These terms may be updated in the repository. The dated line above changes with them, and the
+  commit history is the record. Continued use after a change means the new terms apply.</p>
+
+  <h2>11. Contact</h2>
+  <p>D Agent contributors, via
+  <a href="https://github.com/dikaofcx/d-agent/issues">GitHub issues</a>. No company, postal
+  address or support inbox exists.</p>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <div class="cols">
+      <section aria-labelledby="f-policies">
+        <h2 id="f-policies">Policies</h2>
+        <ul>
+          <li><a href="privacy.html">Privacy</a></li>
+          <li><a href="terms.html">Terms</a></li>
+          <li><a href="refunds.html">Refunds</a></li>
+          <li><a href="cookies.html">Cookies</a></li>
+          <li><a href="accessibility.html">Accessibility</a></li>
+        </ul>
+      </section>
+      <section aria-labelledby="f-project">
+        <h2 id="f-project">Project</h2>
+        <ul>
+          <li><a href="https://github.com/dikaofcx/d-agent">Repository</a></li>
+          <li><a href="https://github.com/dikaofcx/d-agent/blob/main/LICENSE">MIT licence</a></li>
+          <li><a href="https://github.com/dikaofcx/d-agent/blob/main/THIRD_PARTY_LICENSES.md">Third-party licences</a></li>
+          <li><a href="data-requests.html">Data requests</a></li>
+          <li><a href="data-requests.html#unsubscribe">Unsubscribe</a></li>
+        </ul>
+      </section>
+      <section aria-labelledby="f-who">
+        <h2 id="f-who">Who runs this</h2>
+        <p>D Agent contributors. Open-source project, no registered company, no postal address.
+        Contact via <a href="https://github.com/dikaofcx/d-agent/issues">GitHub issues</a>.</p>
+      </section>
+    </div>
+    <p class="legal-note">This site is static, sets no cookies and loads nothing from other
+    domains. <a href="cookies.html">Details</a>.</p>
+  </div>
+</footer>
+</body>
+</html>

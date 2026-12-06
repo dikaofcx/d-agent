@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cookie policy — D Agent</title>
+<meta name="description" content="This site sets zero cookies. One optional localStorage flag records your consent choice.">
+<link rel="stylesheet" href="styles.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="index.html">D<span>·</span>Agent</a>
+    <nav aria-label="Site">
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="privacy.html">Privacy</a></li>
+        <li><a href="terms.html">Terms</a></li>
+        <li><a href="refunds.html">Refunds</a></li>
+        <li><a href="cookies.html">Cookies</a></li>
+        <li><a href="accessibility.html">Accessibility</a></li>
+        <li><a href="data-requests.html">Data requests</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <h1>Cookie policy</h1>
+  <p class="meta">Last updated 6 December 2026.</p>
+
+  <p class="lede">This site sets no cookies at all — not essential, not analytics, not marketing.
+  It has no advertising, no embedded video, no social widget and no third-party script.</p>
+
+  <h2>Cookies used</h2>
+  <p><strong>None.</strong> No <code>Set-Cookie</code> header is produced by this site's own code,
+  and no client-side script writes a cookie.</p>
+
+  <h2>Local storage</h2>
+  <p>One optional key can exist in your browser's <code>localStorage</code> for this site's origin,
+  and only after you press “Allow local storage” in the consent banner:</p>
+  <table>
+    <thead>
+      <tr><th scope="col">Key</th><th scope="col">Value</th><th scope="col">Purpose</th><th scope="col">Expires</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>d-agent-consent</code></td>
+        <td><code>granted</code></td>
+        <td>Remembers that the banner can stay dismissed.</td>
+        <td>Never; you clear it.</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>If you press “No thanks — ask again”, nothing is stored. The banner then reappears on the
+  next page load, and no key is written. If browser storage is blocked, the banner simply appears
+  every time.</p>
+
+  <h2>Consent banner</h2>
+  <p>The banner is a labelled region, not a modal: the page stays scrollable and keyboard
+  navigable while it is visible. Both buttons are real: “Allow local storage” writes the key
+  above; the decline button writes nothing. No cookie wall blocks the content, and no choice is
+  preselected.</p>
+
+  <h2>Third-party requests</h2>
+  <p>None. Styles, script and markup are served from this site. There are no remote fonts, no CDN,
+  no analytics beacon and no tracking pixel. Your browser makes no request to another domain
+  merely by reading these pages.</p>
+
+  <h2>Clearing the stored preference</h2>
+  <p>Clear site data for this origin in your browser settings, or run this in the browser console
+  while on this site:</p>
+  <pre><code>localStorage.removeItem("d-agent-consent");</code></pre>
+  <p>The banner returns on the next load. Nothing else is removed because nothing else is stored.</p>
+
+  <h2>Do Not Track and Global Privacy Control</h2>
+  <p>Because no tracking occurs, there is nothing for these signals to switch off. They are
+  respected trivially: no data is collected with or without them.</p>
+
+  <h2>Contact</h2>
+  <p>Questions about this policy go to
+  <a href="https://github.com/dikaofcx/d-agent/issues">GitHub issues</a>. See also the
+  <a href="privacy.html">privacy policy</a>.</p>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <div class="cols">
+      <section aria-labelledby="f-policies">
+        <h2 id="f-policies">Policies</h2>
+        <ul>
+          <li><a href="privacy.html">Privacy</a></li>
+          <li><a href="terms.html">Terms</a></li>
+          <li><a href="refunds.html">Refunds</a></li>
+          <li><a href="cookies.html">Cookies</a></li>
+          <li><a href="accessibility.html">Accessibility</a></li>
+        </ul>
+      </section>
+      <section aria-labelledby="f-project">
+        <h2 id="f-project">Project</h2>
+        <ul>
+          <li><a href="https://github.com/dikaofcx/d-agent">Repository</a></li>
+          <li><a href="https://github.com/dikaofcx/d-agent/blob/main/LICENSE">MIT licence</a></li>
+          <li><a href="https://github.com/dikaofcx/d-agent/blob/main/THIRD_PARTY_LICENSES.md">Third-party licences</a></li>
+          <li><a href="data-requests.html">Data requests</a></li>
+          <li><a href="data-requests.html#unsubscribe">Unsubscribe</a></li>
+        </ul>
+      </section>
+      <section aria-labelledby="f-who">
+        <h2 id="f-who">Who runs this</h2>
+        <p>D Agent contributors. Open-source project, no registered company, no postal address.
+        Contact via <a href="https://github.com/dikaofcx/d-agent/issues">GitHub issues</a>.</p>
+      </section>
+    </div>
+    <p class="legal-note">This site is static, sets no cookies and loads nothing from other
+    domains. <a href="cookies.html">Details</a>.</p>
+  </div>
+</footer>
+</body>
+</html>
