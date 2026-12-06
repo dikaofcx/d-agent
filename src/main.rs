@@ -2006,26 +2006,6 @@ fn print_insights(cfg: &Config, store: &SessionStore, json: bool) -> Result<()> 
     Ok(())
 }
 
-/// Resolves an MCP command without starting it: an explicit path must exist,
-/// a bare name is looked up on `PATH` (with `.exe` on Windows).
-fn command_on_path(command: &str) -> bool {
-    let command = command.trim();
-    if command.is_empty() {
-        return false;
-    }
-    if command.contains('/') || command.contains('\\') {
-        return std::path::Path::new(command).is_file();
-    }
-    std::env::var_os("PATH")
-        .map(|paths| {
-            std::env::split_paths(&paths).any(|dir| {
-                dir.join(command).is_file()
-                    || (cfg!(windows) && dir.join(format!("{command}.exe")).is_file())
-            })
-        })
-        .unwrap_or(false)
-}
-
 fn push_doctor_check(checks: &mut Vec<serde_json::Value>, name: &str, ok: bool, detail: String) {
     checks.push(serde_json::json!({
         "check": name,
@@ -2044,6 +2024,9 @@ async fn doctor(cfg: &Config, paths: &Paths, network: bool, json: bool) -> Resul
     lines.push(format!("  profile   {}", paths.profile));
     lines.push(format!("  config    {}", paths.config_file().display()));
     lines.push(format!("  database  {}", paths.state_db().display()));
+    let platform = d_agent::util::platform_label();
+    push_doctor_check(&mut checks, "platform", true, platform.clone());
+    lines.push(format!("  platform  {platform}"));
 
     match SessionStore::open(&paths.state_db()) {
         Ok(store) => match store.insights() {
@@ -2127,7 +2110,7 @@ async fn doctor(cfg: &Config, paths: &Paths, network: bool, json: bool) -> Resul
             .mcp
             .servers
             .iter()
-            .filter(|server| server.enabled && !command_on_path(&server.command))
+            .filter(|server| server.enabled && !d_agent::util::command_exists(&server.command))
             .map(|server| server.name.as_str())
             .collect();
         let detail = format!(

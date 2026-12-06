@@ -52,8 +52,8 @@ is truncated for display but remains complete in the session transcript.
 | `PgUp` / `PgDn` | scroll the transcript |
 | mouse wheel | scroll the transcript |
 | `Esc` | dismiss the command palette |
-| `Ctrl+C` | quit when idle; asks you to wait while a turn is running |
-| `Ctrl+D` | quit when idle |
+| `Ctrl+C` | cancel the running turn; quit when idle |
+| `Ctrl+D` | cancel the running turn; quit when idle |
 
 When the palette is open, typing a complete command and pressing `Enter` runs it immediately; `Tab`
 or `Enter` on a partial command fills it in.
@@ -94,8 +94,11 @@ blocking terminal prompt inside the full-screen UI. Therefore:
   fail in the TUI.
 - Use the CLI (`d-agent`) when you want to approve a dangerous action interactively.
 
-The TUI does not expose a cancel button. `Ctrl+C` asks you to wait for the current turn, so a
-long-running tool call cannot leave the terminal in a partially rendered state.
+`Ctrl+C` aborts the in-flight turn and returns to the prompt. Messages written before the abort
+are already persisted, so the session stays consistent; the unfinished assistant reply is not
+saved. Slash commands that would take the agent lock (`/new`, `/session`, `/model`, `/skill`,
+`/compact`, `/refine`) are refused while a turn runs, so the interface never blocks on the lock.
+`/tools` builds its own read-only registry instead of waiting for the agent.
 
 ## Persistence
 

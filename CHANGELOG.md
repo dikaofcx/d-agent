@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.5.0 — 2026-12-06
+
+### Added
+
+- `list_dir` read-only tool: one directory with type, size and modification
+  time, directories first, dotfiles opt-in, bounded entry count.
+- `system_info` read-only tool and a `platform` line in `doctor`: OS, arch,
+  shell, Termux flag, CPU count, working/home/temp directories. The agent no
+  longer guesses the platform from an error string.
+- Two bundled skills, `cross-platform-cli` and `performance-profiling` (eight
+  total): shell fallbacks, path/encoding rules, Termux storage, measurement
+  discipline and honest speedup reporting.
+
+### Changed
+
+- Shell-backed tools (`terminal`, background processes) pick `bash -lc` when
+  bash exists and fall back to `sh -c`, so Alpine/minimal images and Termux
+  setups without bash work. Windows keeps PowerShell.
+- TUI: `Ctrl+C` cancels the running turn instead of waiting; the footer says
+  so. Slash commands that need the agent lock are refused while busy.
+
+### Performance
+
+- `insights` aggregates review tokens in SQLite with `json_extract` instead of
+  parsing every review payload in Rust.
+- TUI transcript is bounded to 400 entries, scroll paging clamps to the real
+  wrapped-line count, and input height/cursor follow display width (CJK and
+  emoji take two columns).
+
+### Fixed
+
+- TUI cursor drifted inside wide characters and long wrapped lines.
+- PageDown turned on follow mode before reaching the bottom of a wrapped
+  transcript.
+- `/tools` froze the interface while a turn held the agent lock.
+
 ## 0.4.0 — 2026-12-06
 
 ### Added

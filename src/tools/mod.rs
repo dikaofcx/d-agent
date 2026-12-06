@@ -8,6 +8,7 @@
 
 pub mod delegate;
 pub mod files;
+pub mod inspect;
 pub mod memory_tool;
 pub mod process;
 pub mod search;
@@ -160,7 +161,9 @@ impl ToolRegistry {
         registry.add(Arc::new(files::ReadFileTool));
         registry.add(Arc::new(files::WriteFileTool));
         registry.add(Arc::new(files::PatchTool));
+        registry.add(Arc::new(inspect::ListDirTool));
         registry.add(Arc::new(search::SearchFilesTool));
+        registry.add(Arc::new(inspect::SystemInfoTool));
         // Web.
         registry.add(Arc::new(web::WebFetchTool));
         registry.add(Arc::new(web::WebSearchTool));

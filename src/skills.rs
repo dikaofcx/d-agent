@@ -48,6 +48,14 @@ pub const BUNDLED_SKILLS: &[(&str, &str)] = &[
         "web-research",
         include_str!("../assets/skills/web-research/SKILL.md"),
     ),
+    (
+        "cross-platform-cli",
+        include_str!("../assets/skills/cross-platform-cli/SKILL.md"),
+    ),
+    (
+        "performance-profiling",
+        include_str!("../assets/skills/performance-profiling/SKILL.md"),
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

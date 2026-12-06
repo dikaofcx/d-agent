@@ -13,7 +13,7 @@ use crate::memory::MemoryStore;
 use crate::paths::Paths;
 use crate::session::SessionStore;
 use crate::skills::SkillsStore;
-use crate::tools::Approver;
+use crate::tools::{Approver, ToolRegistry};
 use crate::util::truncate_chars;
 use anyhow::{bail, Context, Result};
 use crossterm::{
@@ -338,6 +338,47 @@ struct App {
     popup_index: usize,
     popup_dismissed: bool,
     status: String,
+    /// In-flight turn, so Ctrl+C can cancel instead of waiting forever.
+    turn_task: Option<tokio::task::JoinHandle<()>>,
+    /// Last wrapped-line count, used to clamp paging against real content.
+    max_scroll: usize,
+}
+
+/// Columns a character occupies in a terminal. Wide CJK and emoji take two,
+/// combining marks take none, everything else takes one. This keeps the input
+/// cursor on the glyph the user is editing without pulling in a new crate.
+fn char_width(ch: char) -> usize {
+    let code = ch as u32;
+    if code < 32 || (0x7f..0xa0).contains(&code) {
+        return 0;
+    }
+    if (0x0300..=0x036f).contains(&code)
+        || (0x200b..=0x200f).contains(&code)
+        || (0xfe00..=0xfe0f).contains(&code)
+        || (0xfe20..=0xfe2f).contains(&code)
+    {
+        return 0;
+    }
+    if (0x1100..=0x115f).contains(&code)
+        || (0x2e80..=0xa4cf).contains(&code)
+        || (0xa960..=0xa97f).contains(&code)
+        || (0xac00..=0xd7a3).contains(&code)
+        || (0xf900..=0xfaff).contains(&code)
+        || (0xfe10..=0xfe19).contains(&code)
+        || (0xfe30..=0xfe6f).contains(&code)
+        || (0xff00..=0xff60).contains(&code)
+        || (0xffe0..=0xffe6).contains(&code)
+        || (0x1f300..=0x1faff).contains(&code)
+        || (0x20000..=0x3fffd).contains(&code)
+    {
+        2
+    } else {
+        1
+    }
+}
+
+fn text_width(text: &str) -> usize {
+    text.chars().map(char_width).sum()
 }
 
 impl App {
@@ -346,8 +387,8 @@ impl App {
             kind,
             text: text.into(),
         });
-        if self.entries.len() > 2_000 {
-            self.entries.drain(0..500);
+        if self.entries.len() > 400 {
+            self.entries.drain(0..100);
         }
         if self.follow {
             self.scroll = usize::MAX;
@@ -455,6 +496,8 @@ pub async fn run(cfg: Config, paths: Paths, options: TuiOptions) -> Result<()> {
         popup_index: 0,
         popup_dismissed: false,
         status: "ready".into(),
+        turn_task: None,
+        max_scroll: 0,
     };
     app.push(
         EntryKind::Info,
@@ -556,8 +599,8 @@ impl App {
                     self.scroll = self.scroll.min(self.entries.len()).saturating_sub(3);
                 }
                 MouseEventKind::ScrollDown => {
-                    self.scroll = self.scroll.saturating_add(3);
-                    if self.scroll >= self.max_scroll_estimate() {
+                    self.scroll = self.scroll.saturating_add(3).min(self.max_scroll);
+                    if self.scroll >= self.max_scroll {
                         self.follow = true;
                     }
                 }
@@ -568,30 +611,17 @@ impl App {
         }
     }
 
-    fn max_scroll_estimate(&self) -> usize {
-        self.entries.len().saturating_sub(1)
-    }
-
     async fn handle_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<TuiEvent>) {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
-                KeyCode::Char('c') => {
+                KeyCode::Char('c') | KeyCode::Char('d') => {
                     if self.busy {
-                        self.push(
-                            EntryKind::Info,
-                            "A turn is running. Wait for it to finish before quitting.",
-                        );
-                    } else {
-                        self.quit = true;
-                    }
-                    return;
-                }
-                KeyCode::Char('d') => {
-                    if self.busy {
-                        self.push(
-                            EntryKind::Info,
-                            "A turn is running. Wait for it to finish before quitting.",
-                        );
+                        if let Some(task) = self.turn_task.take() {
+                            task.abort();
+                        }
+                        self.busy = false;
+                        self.status = "ready".into();
+                        self.push(EntryKind::Info, "Turn cancelled.");
                     } else {
                         self.quit = true;
                     }
@@ -674,8 +704,8 @@ impl App {
                 self.scroll = self.scroll.saturating_sub(10);
             }
             KeyCode::PageDown => {
-                self.scroll = self.scroll.saturating_add(10);
-                if self.scroll >= self.max_scroll_estimate() {
+                self.scroll = self.scroll.saturating_add(10).min(self.max_scroll);
+                if self.scroll >= self.max_scroll {
                     self.follow = true;
                 }
             }
@@ -710,7 +740,7 @@ impl App {
         self.status = "working…".into();
         let agent = self.agent.clone();
         let tx = tx.clone();
-        tokio::spawn(async move {
+        self.turn_task = Some(tokio::spawn(async move {
             let mut guard = agent.lock().await;
             let callbacks = TuiCallbacks { tx: tx.clone() };
             let result = guard.run_turn(&prompt, &callbacks).await;
@@ -718,7 +748,7 @@ impl App {
                 .map(|result| summarize(&guard, result))
                 .map_err(|err| format!("{err:#}"));
             let _ = tx.send(TuiEvent::TurnDone(summary));
-        });
+        }));
     }
 
     fn handle_agent_event(&mut self, event: TuiEvent) {
@@ -765,6 +795,7 @@ impl App {
             TuiEvent::Notice(text) => self.push(EntryKind::Info, text),
             TuiEvent::TurnDone(result) => {
                 self.busy = false;
+                self.turn_task = None;
                 self.status = "ready".into();
                 match result {
                     Ok(summary) => {
@@ -796,6 +827,20 @@ impl App {
         let body = line.trim_start_matches('/');
         let (command, args) = body.split_once(char::is_whitespace).unwrap_or((body, ""));
         let args = args.trim();
+        // These commands take the agent lock; running them while a turn holds it
+        // would freeze the interface until the turn ends.
+        if self.busy
+            && matches!(
+                command,
+                "new" | "session" | "model" | "skill" | "compact" | "refine"
+            )
+        {
+            self.push(
+                EntryKind::Info,
+                "A turn is running. Wait for it or press Ctrl+C to cancel.",
+            );
+            return;
+        }
         match command {
             "exit" | "quit" => self.quit = true,
             "help" => {
@@ -992,14 +1037,14 @@ impl App {
                 }
             }
             "tools" => {
-                let agent = self.agent.lock().await;
-                let names = agent
-                    .tool_registry()
+                // Build a read-only view instead of locking a busy agent.
+                let mut registry = ToolRegistry::standard(&self.cfg);
+                crate::mcp::attach(&self.cfg, &mut registry);
+                let names = registry
                     .tools()
                     .map(|(name, tool)| format!("{name} [{}]", tool.toolset()))
                     .collect::<Vec<_>>()
                     .join(", ");
-                drop(agent);
                 self.push(EntryKind::Info, names);
             }
             "status" => self.push(
@@ -1014,6 +1059,13 @@ impl App {
                 ),
             ),
             other => {
+                if self.busy {
+                    self.push(
+                        EntryKind::Info,
+                        "A turn is running. Wait for it or press Ctrl+C to cancel.",
+                    );
+                    return;
+                }
                 let mut agent = self.agent.lock().await;
                 match agent.inject_skill(other) {
                     Ok(name) => {
@@ -1076,7 +1128,7 @@ impl App {
         self.status = "compacting…".into();
         let agent = self.agent.clone();
         let tx = tx.clone();
-        tokio::spawn(async move {
+        self.turn_task = Some(tokio::spawn(async move {
             let mut guard = agent.lock().await;
             let callbacks = TuiCallbacks { tx: tx.clone() };
             let result = guard.compact(&callbacks).await;
@@ -1093,7 +1145,7 @@ impl App {
             };
             let _ = tx.send(TuiEvent::Notice(text));
             let _ = tx.send(TuiEvent::TurnDone(Ok(summary)));
-        });
+        }));
     }
 
     fn spawn_review(&mut self, tx: &mpsc::UnboundedSender<TuiEvent>) {
@@ -1105,7 +1157,7 @@ impl App {
         self.status = "reviewing…".into();
         let agent = self.agent.clone();
         let tx = tx.clone();
-        tokio::spawn(async move {
+        self.turn_task = Some(tokio::spawn(async move {
             let mut guard = agent.lock().await;
             let callbacks = TuiCallbacks { tx: tx.clone() };
             let result = guard.manual_review(&callbacks).await;
@@ -1121,7 +1173,7 @@ impl App {
             };
             let _ = tx.send(TuiEvent::Notice(text));
             let _ = tx.send(TuiEvent::TurnDone(Ok(summary)));
-        });
+        }));
     }
 }
 
@@ -1129,14 +1181,28 @@ impl App {
     fn render(&mut self, frame: &mut Frame) {
         let matches = command_matches(&self.input.text);
         let popup_open = !matches.is_empty() && !self.popup_dismissed;
-        let input_lines = self.input.text.lines().count().max(1);
-        let input_height = (input_lines as u16 + 2).clamp(3, 8);
+        let area = frame.area();
+        let input_width = area.width.saturating_sub(2).max(1) as usize;
+        let input_rows = self
+            .input
+            .text
+            .split('\n')
+            .map(|line| {
+                let width = text_width(line);
+                if width == 0 {
+                    1
+                } else {
+                    width.div_ceil(input_width)
+                }
+            })
+            .sum::<usize>()
+            .max(1);
+        let input_height = (input_rows as u16 + 2).clamp(3, 8);
         let popup_height = if popup_open {
             (matches.len() as u16 + 2).clamp(3, 12)
         } else {
             0
         };
-        let area = frame.area();
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -1223,6 +1289,7 @@ impl App {
         let inner_height = area.height.saturating_sub(2) as usize;
         let total = paragraph.line_count(inner_width);
         let max = total.saturating_sub(inner_height);
+        self.max_scroll = max;
         if self.follow {
             self.scroll = max;
         } else {
@@ -1273,7 +1340,28 @@ impl App {
         let inner = block.inner(area);
         let inner_height = inner.height as usize;
         let (line, column) = self.input.line_and_column();
-        let scroll = line.saturating_sub(inner_height.saturating_sub(1));
+        let inner_width = inner.width.max(1) as usize;
+        let input_lines: Vec<&str> = self.input.text.split('\n').collect();
+        let before_caret: String = input_lines
+            .get(line)
+            .map(|text| text.chars().take(column).collect())
+            .unwrap_or_default();
+        let caret_column = text_width(&before_caret);
+        let mut caret_row = 0usize;
+        let mut rows_before = 0usize;
+        for (index, text) in input_lines.iter().enumerate() {
+            let width = text_width(text);
+            let rows = if width == 0 {
+                1
+            } else {
+                width.div_ceil(inner_width)
+            };
+            if index == line {
+                caret_row = rows_before + caret_column / inner_width;
+            }
+            rows_before += rows;
+        }
+        let scroll = caret_row.saturating_sub(inner_height.saturating_sub(1));
         let paragraph = Paragraph::new(self.input.text.clone())
             .block(block)
             .wrap(Wrap { trim: false });
@@ -1283,17 +1371,17 @@ impl App {
         );
 
         if inner.width > 0 && inner.height > 0 {
-            let row = line.saturating_sub(scroll) as u16;
-            let col = (column as u16).min(inner.width.saturating_sub(1));
-            if row < inner.height {
-                frame.set_cursor_position((inner.x + col, inner.y + row));
+            let row = caret_row.saturating_sub(scroll);
+            let col = (caret_column % inner_width).min(inner_width - 1);
+            if row < inner_height {
+                frame.set_cursor_position((inner.x + col as u16, inner.y + row as u16));
             }
         }
     }
 
     fn render_footer(&self, frame: &mut Frame, area: Rect) {
         let hint = if self.busy {
-            "working… · Ctrl+C waits for the turn · PgUp/PgDn scroll"
+            "working… · Ctrl+C cancels · PgUp/PgDn scroll"
         } else if self.follow {
             "Enter send · Shift+Enter newline · / commands · Ctrl+C quit · PgUp/PgDn scroll"
         } else {
@@ -1357,6 +1445,14 @@ mod tests {
         assert_eq!(input.text, "another");
         input.history_next();
         assert_eq!(input.text, "draft");
+    }
+
+    #[test]
+    fn wide_characters_take_two_columns() {
+        assert_eq!(text_width("hello"), 5);
+        assert_eq!(text_width("日本語"), 6);
+        assert_eq!(text_width("e\u{301}"), 1);
+        assert_eq!(text_width("🙂"), 2);
     }
 
     #[test]

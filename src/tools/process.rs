@@ -87,16 +87,10 @@ impl ProcessManager {
             }
         }
 
-        #[cfg(unix)]
+        let shell = crate::util::shell_command_line();
         let mut cmd = {
-            let mut cmd = Command::new("bash");
-            cmd.arg("-lc").arg(command);
-            cmd
-        };
-        #[cfg(windows)]
-        let mut cmd = {
-            let mut cmd = Command::new("powershell");
-            cmd.arg("-NoProfile").arg("-Command").arg(command);
+            let mut cmd = Command::new(&shell.program);
+            cmd.args(&shell.args).arg(command);
             cmd
         };
 

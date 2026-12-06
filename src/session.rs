@@ -708,27 +708,17 @@ impl SessionStore {
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
-        let (review_prompt_tokens, review_completion_tokens) = {
-            let mut stmt = conn.prepare(
-                "SELECT detail FROM learning_events WHERE kind='review' AND detail IS NOT NULL",
-            )?;
-            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-            let mut prompt = 0u64;
-            let mut completion = 0u64;
-            for detail in rows.flatten() {
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&detail) {
-                    prompt += value
-                        .get("prompt_tokens")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
-                    completion += value
-                        .get("completion_tokens")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
-                }
-            }
-            (prompt, completion)
-        };
+        // Aggregate in SQLite instead of parsing every review detail in Rust.
+        // json_extract is part of bundled SQLite; a NULL entry sums as 0.
+        let (review_prompt_tokens, review_completion_tokens): (i64, i64) = conn.query_row(
+            "SELECT COALESCE(SUM(json_extract(detail,'$.prompt_tokens')),0),
+                    COALESCE(SUM(json_extract(detail,'$.completion_tokens')),0)
+             FROM learning_events WHERE kind='review' AND detail IS NOT NULL",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let review_prompt_tokens = review_prompt_tokens.max(0) as u64;
+        let review_completion_tokens = review_completion_tokens.max(0) as u64;
         Ok(Insights {
             sessions,
             messages,

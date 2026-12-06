@@ -39,8 +39,9 @@ fn offline_doctor_checks_use_local_provider() {
         .assert()
         .success()
         .stdout(predicate::str::contains("FTS5 enabled"))
-        .stdout(predicate::str::contains("skills    6 installed"))
+        .stdout(predicate::str::contains("skills    8 installed"))
         .stdout(predicate::str::contains("mcp       0 server(s) configured"))
+        .stdout(predicate::str::contains("platform  "))
         .stdout(predicate::str::contains("All checks passed"));
 }
 

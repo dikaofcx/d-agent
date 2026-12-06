@@ -170,7 +170,7 @@ OPENAI_API_KEY=sk-...
 ```
 
 Existing environment variables are never overwritten by `.env` values. On first run D Agent
-creates `~/.d-agent/dagent.json`, `state.db`, memory files and six bundled skills. A legacy
+creates `~/.d-agent/dagent.json`, `state.db`, memory files and eight bundled skills. A legacy
 `config.toml` is read once and migrated to JSON; the old file is left untouched.
 
 ## Universal providers
@@ -266,8 +266,8 @@ completion and mouse scrolling.
 | `Tab` | complete the selected slash command |
 | `↑` / `↓` | history, or command-palette selection |
 | `PgUp` / `PgDn`, mouse wheel | scroll transcript |
-| `Ctrl+C` | quit when idle; waits for the current turn |
-| `Ctrl+D` | quit |
+| `Ctrl+C` | cancel the running turn; quit when idle |
+| `Ctrl+D` | cancel the running turn; quit when idle |
 
 Slash commands: `/help`, `/new`, `/session <id>`, `/model [provider/model]`, `/memory`,
 `/skills`, `/skill <name>`, `/learn <topic>`, `/refine`, `/compact`, `/journey`, `/insights`,
@@ -434,6 +434,7 @@ One fact lives in exactly one place. Task procedures do not go to memory; they g
 | Toolset | Tools |
 | --- | --- |
 | `files` | `read_file`, `write_file`, `patch_file`, `list_dir`, `search_files` (glob + grep) |
+| `utility` | `system_info` (OS, arch, shell, Termux, CPU count, paths) |
 | `terminal` | `terminal` with timeout, output truncation and dangerous-command approval |
 | `web` | `web_fetch`, `web_search` with injection scanning |
 | `tasks` | `todo_write` persistent task list |

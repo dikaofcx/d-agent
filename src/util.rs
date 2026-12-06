@@ -21,6 +21,81 @@ pub fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// True when `name` is an existing file or resolves on `PATH`.
+pub fn command_exists(name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() {
+        return false;
+    }
+    if name.contains('/') || name.contains('\\') {
+        return Path::new(name).is_file();
+    }
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                dir.join(name).is_file()
+                    || (cfg!(windows)
+                        && (dir.join(format!("{name}.exe")).is_file()
+                            || dir.join(format!("{name}.cmd")).is_file()))
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// A shell invocation for non-interactive commands. Bash is preferred for its
+/// login profile (`-lc`), but minimal Linux images and some Termux setups only
+/// ship `sh`, so it falls back to `sh -c`. Windows uses PowerShell.
+pub struct ShellCommand {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+pub fn shell_command_line() -> ShellCommand {
+    #[cfg(windows)]
+    {
+        ShellCommand {
+            program: "powershell".into(),
+            args: vec!["-NoProfile".into(), "-Command".into()],
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if command_exists("bash") {
+            ShellCommand {
+                program: "bash".into(),
+                args: vec!["-lc".into()],
+            }
+        } else {
+            ShellCommand {
+                program: "sh".into(),
+                args: vec!["-c".into()],
+            }
+        }
+    }
+}
+
+/// Android/Termux reports Linux but has a different filesystem layout.
+pub fn is_termux() -> bool {
+    std::env::var_os("TERMUX_VERSION").is_some()
+        || std::env::var_os("PREFIX")
+            .map(|prefix| prefix.to_string_lossy().contains("com.termux"))
+            .unwrap_or(false)
+}
+
+pub fn platform_label() -> String {
+    let shell = shell_command_line();
+    format!(
+        "{}/{} · {} · {} CPU(s){}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        shell.program,
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1),
+        if is_termux() { " · termux" } else { "" }
+    )
+}
+
 /// Character-safe truncation. Never splits a UTF-8 code point.
 pub fn truncate_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
