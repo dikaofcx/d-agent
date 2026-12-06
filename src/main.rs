@@ -284,6 +284,11 @@ struct RunArgs {
     /// Print the turn result as JSON instead of the answer text.
     #[arg(long)]
     json: bool,
+    /// Emit one JSON event per line (turns, tools, approvals, errors).
+    /// Machine mode: stdout carries only events. Exit codes: 0 finished,
+    /// 1 failed, 2 bad usage, 3 finished with approvals denied.
+    #[arg(long, conflicts_with = "json")]
+    jsonl: bool,
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -568,7 +573,9 @@ async fn run() -> Result<()> {
                 SessionChoice::New
             };
             if let Some(prompt) = args.prompt {
-                one_shot(&cfg, &paths, &cli, &prompt, choice, false).await
+                one_shot(&cfg, &paths, &cli, &prompt, choice, false, false)
+                    .await
+                    .map(|_| ())
             } else {
                 interactive(cfg, paths, cli).await
             }
@@ -578,15 +585,20 @@ async fn run() -> Result<()> {
                 .session
                 .map(SessionChoice::Id)
                 .unwrap_or(SessionChoice::New);
-            one_shot(
+            let code = one_shot(
                 &cfg,
                 &paths,
                 &cli,
                 &args.prompt.join(" "),
                 choice,
                 args.json,
+                args.jsonl,
             )
-            .await
+            .await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
         }
         Some(Commands::Sessions { cmd }) => cmd_sessions(&paths, cmd),
         Some(Commands::Memory { cmd }) => cmd_memory(&cfg, &paths, cmd),
@@ -672,7 +684,17 @@ async fn run() -> Result<()> {
                 bail!("usage: d-agent learn <topic>");
             }
             let prompt = learn_prompt(&topic.join(" "));
-            one_shot(&cfg, &paths, &cli, &prompt, SessionChoice::New, false).await
+            one_shot(
+                &cfg,
+                &paths,
+                &cli,
+                &prompt,
+                SessionChoice::New,
+                false,
+                false,
+            )
+            .await
+            .map(|_| ())
         }
         Some(Commands::Refine { session }) => {
             let choice = session
@@ -705,14 +727,26 @@ fn create_agent(
     interactive: bool,
     choice: SessionChoice,
 ) -> Result<Agent> {
+    let approver = if interactive {
+        Some(Arc::new(StdinApprover) as Arc<dyn Approver>)
+    } else {
+        None
+    };
+    create_agent_with_approver(cfg, paths, cli, interactive, choice, approver)
+}
+
+fn create_agent_with_approver(
+    cfg: &Config,
+    paths: &Paths,
+    cli: &Cli,
+    interactive: bool,
+    choice: SessionChoice,
+    approver: Option<Arc<dyn Approver>>,
+) -> Result<Agent> {
     let options = AgentOptions {
         interactive,
         automatic_learning: !cli.no_learning,
-        approver: if interactive {
-            Some(Arc::new(StdinApprover) as Arc<dyn Approver>)
-        } else {
-            None
-        },
+        approver,
         delegate_depth: 0,
         cwd: None,
         title: None,
@@ -733,7 +767,11 @@ async fn one_shot(
     prompt: &str,
     choice: SessionChoice,
     json: bool,
-) -> Result<()> {
+    jsonl: bool,
+) -> Result<i32> {
+    if jsonl {
+        return one_shot_events(cfg, paths, cli, prompt, choice).await;
+    }
     let mut agent = create_agent(cfg, paths, cli, false, choice)?;
     fire_session_event(
         cfg,
@@ -794,7 +832,174 @@ async fn one_shot(
         &agent.model(),
     )
     .await;
-    Ok(())
+    Ok(0)
+}
+
+/// `run --jsonl`: stdout carries typed events only. Human output, warnings and
+/// notices are suppressed (hooks still report on stderr) so a consumer can read
+/// the stream without scraping. Every outcome is reported in-stream and as an
+/// exit code instead of an `anyhow` error, except failures before the sink
+/// exists.
+async fn one_shot_events(
+    cfg: &Config,
+    paths: &Paths,
+    cli: &Cli,
+    prompt: &str,
+    choice: SessionChoice,
+) -> Result<i32> {
+    use d_agent::headless::{
+        DenyApprover, EventSink, JsonlCallbacks, EXIT_APPROVAL_DENIED, EXIT_ERROR, EXIT_OK,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let sink = EventSink::stdout();
+    let denied = Arc::new(AtomicUsize::new(0));
+    let approver =
+        Some(Arc::new(DenyApprover::new(sink.clone(), denied.clone())) as Arc<dyn Approver>);
+    let agent = create_agent_with_approver(cfg, paths, cli, false, choice, approver);
+    let mut agent = match agent {
+        Ok(agent) => agent,
+        Err(err) => {
+            sink.error("config", format!("{err:#}"));
+            sink.run_end("error", serde_json::Map::new());
+            return Ok(EXIT_ERROR);
+        }
+    };
+    sink.set_session(agent.session_id());
+    let cwd = std::env::current_dir()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    sink.emit(
+        "run.start",
+        serde_json::json!({
+            "prompt": prompt,
+            "cwd": cwd,
+            "provider": agent.provider(),
+            "model": agent.model(),
+            "version": VERSION,
+            "interactive": false,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+    );
+    fire_session_event(
+        cfg,
+        "session_start",
+        agent.session_id(),
+        &agent.provider(),
+        &agent.model(),
+    )
+    .await;
+
+    let callbacks = JsonlCallbacks::new(sink.clone());
+    let prompt = match commands::resolve_prompt(paths, prompt) {
+        Ok(prompt) => prompt,
+        Err(err) => {
+            sink.error("prompt", format!("{err:#}"));
+            sink.run_end("error", serde_json::Map::new());
+            fire_session_event(
+                cfg,
+                "session_end",
+                agent.session_id(),
+                &agent.provider(),
+                &agent.model(),
+            )
+            .await;
+            return Ok(EXIT_ERROR);
+        }
+    };
+    let outcome = agent.run_turn(&prompt, &callbacks).await;
+    let result = match outcome {
+        Ok(result) => result,
+        Err(err) => {
+            sink.error("agent", format!("{err:#}"));
+            sink.run_end(
+                "error",
+                serde_json::json!({ "approvals_denied": denied.load(Ordering::Relaxed) })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            fire_session_event(
+                cfg,
+                "session_end",
+                agent.session_id(),
+                &agent.provider(),
+                &agent.model(),
+            )
+            .await;
+            return Ok(EXIT_ERROR);
+        }
+    };
+    if result.text.trim().is_empty() {
+        sink.error(
+            "empty_answer",
+            format!(
+                "the model produced no final answer ({} turns, {} tool calls)",
+                result.turns, result.tool_calls
+            ),
+        );
+        sink.run_end(
+            "error",
+            serde_json::json!({ "approvals_denied": denied.load(Ordering::Relaxed) })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        fire_session_event(
+            cfg,
+            "session_end",
+            agent.session_id(),
+            &agent.provider(),
+            &agent.model(),
+        )
+        .await;
+        return Ok(EXIT_ERROR);
+    }
+
+    let denied_count = denied.load(Ordering::Relaxed);
+    let status = if denied_count > 0 { "denied" } else { "ok" };
+    sink.run_end(
+        status,
+        serde_json::json!({
+            "text": result.text,
+            "turns": result.turns,
+            "tool_calls": result.tool_calls,
+            "approvals_denied": denied_count,
+            "provider": result.provider,
+            "model": result.model,
+            "duration_ms": result.duration_ms,
+            "usage": {
+                "prompt_tokens": result.usage.prompt_tokens,
+                "completion_tokens": result.usage.completion_tokens,
+                "total_tokens": result.usage.total_tokens,
+            },
+            "learning": result.learning.as_ref().map(|learning| serde_json::json!({
+                "ran": learning.ran,
+                "reason": learning.reason,
+                "changes": learning.changes,
+                "prompt_tokens": learning.prompt_tokens,
+                "completion_tokens": learning.completion_tokens,
+            })),
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+    );
+    fire_session_event(
+        cfg,
+        "session_end",
+        agent.session_id(),
+        &agent.provider(),
+        &agent.model(),
+    )
+    .await;
+    Ok(if denied_count > 0 {
+        EXIT_APPROVAL_DENIED
+    } else {
+        EXIT_OK
+    })
 }
 
 /// Fire a session-level hook event. Failures are reported on stderr and never

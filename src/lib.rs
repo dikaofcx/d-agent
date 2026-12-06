@@ -11,6 +11,7 @@ pub mod config;
 pub mod cron;
 pub mod export;
 pub mod gateway;
+pub mod headless;
 pub mod hooks;
 pub mod learning;
 pub mod mcp;

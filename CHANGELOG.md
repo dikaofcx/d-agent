@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.12.0 — unreleased
+
+### Added
+
+- Headless event stream: `d-agent run --jsonl` prints one typed JSON object per
+  line (`run.start`, `turn.start`/`turn.end`, `tool.start`/`tool.end`,
+  `approval.requested`/`approval.denied`, `status`, `learning`, `error`,
+  `run.end`) with schema version 1 and session ids. Exit codes are stable: `0`
+  finished, `1` failed, `2` bad usage, `3` approvals denied. `--json` is
+  unchanged and conflicts with `--jsonl`. See
+  [docs/HEADLESS.md](docs/HEADLESS.md).
+- Composite GitHub Action (`action.yml`) that downloads the matching release,
+  runs a prompt headlessly, writes `events.jsonl` and exposes `exit-code`,
+  `events`, `session-id`, `status` and `text`. A release workflow builds the
+  per-target archives it downloads.
+
 ## 0.11.0 — 2026-12-06
 
 ### Added

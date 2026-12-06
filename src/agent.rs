@@ -33,6 +33,11 @@ pub trait AgentCallbacks: Send + Sync {
     /// [`AgentCallbacks::on_assistant_text`].
     fn on_assistant_delta(&self, _text: &str) {}
     fn on_reasoning(&self, _text: &str) {}
+    /// One provider round is about to start. `index` counts from 1 within the
+    /// current `run_turn` call.
+    fn on_turn_start(&self, _index: usize) {}
+    /// One provider round finished; `tool_calls` is how many it requested.
+    fn on_turn_end(&self, _index: usize, _tool_calls: usize) {}
     fn on_tool_start(&self, _name: &str, _args: &str) {}
     fn on_tool_result(&self, _name: &str, _output: &str, _is_error: bool) {}
     fn on_status(&self, _text: &str) {}
@@ -515,6 +520,7 @@ impl Agent {
                      The session is saved; raise agent.max_turns or ask the agent to continue."
                 ));
             }
+            callbacks.on_turn_start(turns);
             self.maybe_compress(callbacks, false).await?;
             let request = ChatRequest {
                 model: self.providers.primary_model(),
@@ -562,6 +568,7 @@ impl Agent {
             self.persist(message)?;
 
             if assistant.tool_calls.is_empty() {
+                callbacks.on_turn_end(turns, 0);
                 final_text = assistant.content;
                 break;
             }
@@ -577,6 +584,7 @@ impl Agent {
                 callbacks.on_tool_result(&call.name, &result.output, result.is_error);
                 self.persist(Message::tool(call, result.to_message()))?;
             }
+            callbacks.on_turn_end(turns, assistant.tool_calls.len());
         }
 
         let viewed = {

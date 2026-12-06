@@ -358,6 +358,13 @@ review — and its outcome is journaled, so `d-agent journey` shows unattended w
 next to interactive work. The report is one self-contained HTML file: usage
 totals, skill reliability, recent sessions and the learning journal.
 
+For machines, `d-agent run --jsonl "..."` streams typed events (`run.start`,
+`turn.start`/`turn.end`, `tool.start`/`tool.end`, `approval.requested`/
+`approval.denied`, `error`, `run.end`) as one JSON object per line, with stable
+exit codes: `0` finished, `1` failed, `2` bad usage, `3` approvals denied. The
+repository also ships a composite GitHub Action around it. Schema, field list
+and action inputs: [docs/HEADLESS.md](docs/HEADLESS.md).
+
 Assistant text also streams: OpenAI-compatible and Anthropic adapters emit text
 and tool-call fragments as they arrive, and fall back to a buffered request when
 an endpoint rejects `stream`. Details: [docs/AUTOMATION.md](docs/AUTOMATION.md).
@@ -575,7 +582,7 @@ d-agent [OPTIONS] [COMMAND]
 Commands:
   (none)     full-screen TUI (default on a terminal)
   chat       line-based REPL, or one-shot with -p
-  run        send one prompt, print the answer, exit (--json for the turn result)
+  run        send one prompt, print the answer, exit (--json result, --jsonl stream)
   sessions   list | show | search | export | delete | fork
   memory     show | add | remove | consolidate | path
   skills     list | view | path | archive
@@ -618,6 +625,7 @@ d-agent model openrouter/anthropic/claude-sonnet-4.5
 d-agent learn "how to release this crate"
 d-agent refine --session <session-id>
 d-agent run "summarize the diff" --json
+d-agent run "summarize the diff" --jsonl > events.jsonl
 d-agent doctor --network   # also sends one tiny paid completion
 ```
 

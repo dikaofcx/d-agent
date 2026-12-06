@@ -1,0 +1,54 @@
+name: D Agent
+description: Run d-agent headlessly, stream typed JSONL events, and propagate its exit code.
+author: dikaofcx
+branding:
+  icon: terminal
+  color: purple
+
+inputs:
+  prompt:
+    description: Prompt to send to the agent.
+    required: true
+  version:
+    description: Release tag to download (for example v0.12.0). Empty means the latest release.
+    required: false
+    default: ""
+  args:
+    description: Extra flags passed before `run`, for example `--model openai/gpt-5 --no-learning`.
+    required: false
+    default: ""
+  binary:
+    description: Use this d-agent binary instead of downloading a release.
+    required: false
+    default: ""
+
+outputs:
+  exit-code:
+    description: 'd-agent exit code: 0 finished, 1 failed, 2 bad usage, 3 approvals denied.'
+    value: ${{ steps.run.outputs.exit-code }}
+  events:
+    description: Path to the JSONL event file.
+    value: ${{ steps.run.outputs.events }}
+  session-id:
+    description: Session id from the last run.end event.
+    value: ${{ steps.run.outputs.session-id }}
+  status:
+    description: '`ok`, `denied` or `error` from the last run.end event.'
+    value: ${{ steps.run.outputs.status }}
+  text:
+    description: Final answer from the last run.end event (may be multi-line).
+    value: ${{ steps.run.outputs.text }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        INPUT_PROMPT: ${{ inputs.prompt }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_ARGS: ${{ inputs.args }}
+        INPUT_BINARY: ${{ inputs.binary }}
+        GH_TOKEN: ${{ github.token }}
+        ACTION_REPOSITORY: ${{ github.action_repository }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/run.sh"
