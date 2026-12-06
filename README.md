@@ -98,6 +98,7 @@ JSON (`dagent.json`) — not a Python file, not a pile of vendor-specific enviro
 | Learning | Correction/complex/skill-use/interval triggers, restricted reviewer, journal and insights |
 | Sessions | SQLite persistence, FTS5 search (with LIKE fallback), resume, delete, cross-session recall |
 | Tools | Shell, background processes, file read/write/patch, glob/grep, web fetch/search, todos, delegation, memory, skills, sessions |
+| MCP | Stdio MCP servers expose namespaced external tools with read-only hints |
 | Providers | OpenAI-compatible + Anthropic Messages, generic auth styles, headers, env or literal keys |
 | Interfaces | TUI, CLI/REPL, OpenAI-compatible HTTP/SSE gateway, embeddable library |
 | Safety | Dangerous-command approval, reviewer whitelist, secret redaction, `.env` without overwrites |
@@ -315,6 +316,25 @@ d-agent run "/review the auth module"   # expands the template before sending
 ```
 
 Inside the TUI, `/commands` lists every discovered command and `/<name>` runs it.
+
+### MCP stdio tools
+
+Configure external tools that speak the Model Context Protocol over newline-delimited JSON-RPC:
+
+```json
+"mcp": {
+  "filesystem": {
+    "enabled": true,
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+    "env": {}
+  }
+}
+```
+
+D Agent discovers each server's tools at startup and exposes them with names such as
+`mcp_filesystem_read_text_file`. MCP tools can be listed with `d-agent tools`; tools that advertise
+`readOnlyHint: true` participate in parallel read-only batches.
 
 ### Session export
 
@@ -605,13 +625,13 @@ d-agent doctor --network   # also sends one tiny paid completion
 
 Honest status — nothing on this list is claimed as shipped:
 
-Lifecycle hooks, custom slash commands and session export are shipped — see
+Lifecycle hooks, custom slash commands, session export and MCP stdio tools are shipped — see
 [Extending the harness](#extending-the-harness).
 
 | Item | Status |
 | --- | --- |
 | Scheduled prompts (`d-agent cron`) | planned |
-| MCP client (stdio servers as tools) | planned |
+| MCP client (stdio servers as tools) | shipped |
 | Usage dashboard | planned |
 | Token-level gateway streaming | planned |
 | Browser automation, voice, multi-machine sync | out of scope for now |

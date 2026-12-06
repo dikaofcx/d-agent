@@ -38,6 +38,7 @@ differs. It is not a claim of 100% feature parity.
 | Lifecycle hooks | ✅ | shell commands on `session_start`, `turn_end`, `session_end`; JSON payload on stdin |
 | Custom slash commands | ✅ | `~/.d-agent/commands/*.md` and project templates with `{{args}}`; project overrides home |
 | Session export | ✅ | `sessions export --format md\|json`, versioned JSON document |
+| MCP stdio tools | ✅ | configured stdio servers are discovered at startup and exposed as namespaced tools |
 | Library embedding | ✅ | `d_agent` lib with callbacks and provider injection |
 | Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ❌ | not implemented |
 | Web UI | ❌ | not implemented |
@@ -96,7 +97,7 @@ The project would rather document a gap than ship a surface that looks complete 
 
 - Token streaming from provider adapters into the gateway and TUI.
 - Provider-native multimodal content (images) and an image tool.
-- MCP client support for external tools.
+- MCP HTTP/SSE transports and OAuth; stdio MCP servers are supported.
 - A browser automation tool with a sandbox boundary.
 - Optional scheduled reviews/automations.
 - Multi-platform gateway adapters, separate from the OpenAI-compatible API.

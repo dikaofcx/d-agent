@@ -8,6 +8,7 @@
 
 pub mod delegate;
 pub mod files;
+pub mod mcp;
 pub mod memory_tool;
 pub mod process;
 pub mod search;
@@ -177,6 +178,18 @@ impl ToolRegistry {
         registry.add(Arc::new(session_search::SessionReadTool));
         registry.add(Arc::new(todo::TodoTool));
         registry.add(Arc::new(delegate::DelegateTool));
+        for (server_name, server) in &cfg.mcp {
+            if !server.enabled {
+                continue;
+            }
+            for tool in mcp::discover(server_name, server) {
+                let schema = tool.schema();
+                if registry.contains(&schema.name) {
+                    continue;
+                }
+                registry.add(Arc::new(tool));
+            }
+        }
 
         registry.apply_config(cfg);
         registry

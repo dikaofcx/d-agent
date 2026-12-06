@@ -428,11 +428,32 @@ impl Default for UiConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpServerConfig {
+    pub enabled: bool,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            command: String::new(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
     pub agent: AgentConfig,
     pub providers: BTreeMap<String, ProviderConfig>,
+    pub mcp: BTreeMap<String, McpServerConfig>,
     pub memory: MemoryConfig,
     pub skills: SkillsConfig,
     pub learning: LearningConfig,
@@ -531,6 +552,7 @@ impl Config {
         Self {
             agent: AgentConfig::default(),
             providers,
+            mcp: BTreeMap::new(),
             memory: MemoryConfig::default(),
             skills: SkillsConfig::default(),
             learning: LearningConfig::default(),
@@ -699,6 +721,14 @@ impl Config {
             }
             if provider.context_window < 1_024 {
                 bail!("provider '{name}' context_window must be at least 1024");
+            }
+        }
+        for (name, server) in &self.mcp {
+            if name.trim().is_empty() {
+                bail!("MCP server names must not be empty");
+            }
+            if server.enabled && server.command.trim().is_empty() {
+                bail!("MCP server '{name}' has an empty command");
             }
         }
         if self.agent.max_turns == 0 {

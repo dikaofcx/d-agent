@@ -45,6 +45,7 @@ For the active provider, values are resolved in this order:
 {
   "agent": {},
   "providers": {},
+  "mcp": {},
   "memory": {},
   "skills": {},
   "learning": {},
@@ -83,6 +84,27 @@ min(provider.context_window, max(agent.context_window, 8000))
 
 Fallback providers are tried after retryable primary failures. A fallback that cannot be built is
 skipped; configuration validation rejects unknown fallback names.
+
+### `mcp`
+
+Stdio MCP servers are discovered through `initialize` and `tools/list` at agent startup:
+
+```json
+{
+  "mcp": {
+    "filesystem": {
+      "enabled": true,
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+      "env": {}
+    }
+  }
+}
+```
+
+Server names and remote tool names are sanitized and combined as `mcp_<server>_<tool>`.
+Set `enabled` to `false` to keep the server configured without starting it. External tools inherit
+the process environment and receive the values from `env` on top of it.
 
 ### `providers`
 
