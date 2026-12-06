@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.1 — 2026-12-06
+
+### Fixed
+
+- `list_dir` reports a symlink to a directory as `link … name@` instead of a
+  plain directory, and no longer sorts it with directories.
+- `system_info` printed `shell:` twice when `SHELL` was set; environment values
+  now use `env_<name>` keys, and a test asserts every key appears once.
+
 ## 0.6.0 — 2026-12-06
 
 ### Added

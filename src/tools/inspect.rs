@@ -105,15 +105,24 @@ impl ListDirTool {
                 continue;
             }
             let path = entry.path();
-            let is_symlink = fs::symlink_metadata(&path)
-                .map(|meta| meta.file_type().is_symlink())
-                .unwrap_or(false);
-            let Ok(meta) = entry.metadata() else {
+            let Ok(link_meta) = fs::symlink_metadata(&path) else {
                 continue;
+            };
+            // `entry.metadata()` follows symlinks, so a link to a directory
+            // would be reported as a plain directory. Record the link itself
+            // and never let it count as a directory entry.
+            let is_symlink = link_meta.file_type().is_symlink();
+            let meta = if is_symlink {
+                link_meta
+            } else {
+                match entry.metadata() {
+                    Ok(meta) => meta,
+                    Err(_) => continue,
+                }
             };
             entries.push((
                 name,
-                meta.is_dir(),
+                !is_symlink && meta.is_dir(),
                 is_symlink,
                 meta.len(),
                 meta.modified().ok(),
@@ -211,10 +220,16 @@ impl SystemInfoTool {
             ("home".into(), crate::util::home_dir().display().to_string()),
             ("temp".into(), std::env::temp_dir().display().to_string()),
         ];
+        // Prefix environment entries so they can never collide with the
+        // structural keys above (SHELL used to duplicate `shell`).
         for key in ["TERM", "LANG", "CI", "SHELL", "TERMUX_VERSION"] {
             if let Ok(value) = std::env::var(key) {
-                if !value.trim().is_empty() {
-                    rows.push((key.to_ascii_lowercase(), value));
+                let value = value.trim();
+                if !value.is_empty() {
+                    rows.push((
+                        format!("env_{}", key.to_ascii_lowercase()),
+                        value.to_string(),
+                    ));
                 }
             }
         }
@@ -279,6 +294,31 @@ mod tests {
         assert!(out.output.contains(".secret"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlink_to_directory_is_reported_as_a_link() {
+        let workspace = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        fs::create_dir(workspace.path().join("real")).unwrap();
+        std::os::unix::fs::symlink("real", workspace.path().join("dirlink")).unwrap();
+        let ctx = context(workspace.path(), home.path());
+        let out = ListDirTool.execute(json!({}), &ctx).await;
+        assert!(!out.is_error, "{}", out.output);
+        let line = out
+            .output
+            .lines()
+            .find(|line| line.contains("dirlink"))
+            .expect("dirlink entry");
+        assert!(line.starts_with("link"), "{line}");
+        assert!(line.ends_with("dirlink@"), "{line}");
+        let real = out
+            .output
+            .lines()
+            .find(|line| line.contains("real"))
+            .expect("real entry");
+        assert!(real.starts_with("dir"), "{real}");
+    }
+
     #[tokio::test]
     async fn reports_platform_details() {
         let workspace = TempDir::new().unwrap();
@@ -290,5 +330,16 @@ mod tests {
         assert!(out.output.contains("shell:"));
         assert!(out.output.contains("termux:"));
         assert!(out.output.contains("d-agent:"));
+
+        // Every key is printed once: SHELL used to duplicate `shell`.
+        let mut keys = std::collections::HashSet::new();
+        for line in out.output.lines() {
+            let key = line.split(':').next().unwrap_or_default();
+            assert!(
+                keys.insert(key.to_string()),
+                "duplicate key {key:?} in:\n{}",
+                out.output
+            );
+        }
     }
 }
