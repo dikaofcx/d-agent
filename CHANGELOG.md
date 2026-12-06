@@ -16,6 +16,10 @@
   when every slot is busy, and a `GET /metrics` endpoint with request,
   completion, error, rejection, token and inflight counters.
 - systemd and launchd examples for `cron daemon` and `gateway`.
+- Adaptive skill ranking: Bayesian reliability, reuse and 30-day freshness,
+  adopted from the MCP/ranking work pushed to `main`.
+- `mcp` accepts the older map-shaped config (`{"filesystem": {"command": …}}`)
+  and converts it to `servers`, so existing configs keep working.
 
 ## 0.3.0 — 2026-12-06
 

@@ -48,7 +48,12 @@ d-agent config set mcp.servers '[{"name":"fs","command":"npx","args":["-y","@mod
 ```
 
 A legacy config without an `mcp` section loads unchanged: the section is
-optional and defaults to no servers.
+optional and defaults to no servers. An older map-shaped section is also
+accepted and converted to `servers` on load:
+
+```json
+{"mcp": {"fs": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]}}}
+```
 
 ## Tool naming
 

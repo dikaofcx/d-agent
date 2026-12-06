@@ -99,7 +99,7 @@ The project would rather document a gap than ship a surface that looks complete 
 
 - Token streaming from provider adapters into the gateway and TUI.
 - Provider-native multimodal content (images) and an image tool.
-- MCP client support for external tools.
+- MCP HTTP/SSE transports and OAuth; stdio MCP servers are supported.
 - A browser automation tool with a sandbox boundary.
 - Optional scheduled reviews/automations.
 - Multi-platform gateway adapters, separate from the OpenAI-compatible API.

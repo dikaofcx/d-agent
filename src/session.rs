@@ -1,6 +1,7 @@
 use crate::message::{Message, Role, ToolCall};
 use crate::util::{new_id, now_rfc3339};
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -91,16 +92,26 @@ pub struct SkillStat {
 }
 
 impl SkillStat {
-    /// Ranking used by the skills index: reliability first, then reuse. New or
-    /// unused skills stay visible (they are listed by category, not hidden).
+    /// Ranking combines Bayesian reliability, reuse and freshness. A few uses
+    /// therefore do not outweigh a long, consistently successful record.
     pub fn score(&self) -> f64 {
         let attempts = (self.successes + self.failures) as f64;
-        let reliability = if attempts > 0.0 {
-            self.successes as f64 / attempts
-        } else {
-            0.5
+        let reliability = (self.successes as f64 + 1.0) / (attempts + 2.0);
+        let reuse = (self.uses as f64).ln_1p() * 0.03;
+
+        let freshness = match self.last_used.as_deref() {
+            Some(raw) => match DateTime::parse_from_rfc3339(raw) {
+                Ok(last) => {
+                    let age_days = (Utc::now() - last.with_timezone(&Utc)).num_seconds().max(0)
+                        as f64
+                        / 86_400.0;
+                    0.12 * (-age_days / 30.0).exp()
+                }
+                Err(_) => 0.0,
+            },
+            None => 0.0,
         };
-        reliability + (self.uses as f64).ln_1p() * 0.08
+        (reliability * 0.85 + reuse + freshness).clamp(0.0, 1.0)
     }
 }
 

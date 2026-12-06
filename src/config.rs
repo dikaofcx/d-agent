@@ -444,7 +444,11 @@ fn default_enabled() -> bool {
 }
 
 /// MCP (Model Context Protocol) stdio servers exposed as tools.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// The canonical shape is `{"servers": [{"name": ...}]}`. Older configs used a
+/// map keyed by server name (`{"filesystem": {"command": ...}}`); that form is
+/// still accepted so an existing `dagent.json` keeps working.
+#[derive(Debug, Clone, Serialize)]
 #[serde(default)]
 pub struct McpConfig {
     pub enabled: bool,
@@ -465,6 +469,90 @@ impl Default for McpConfig {
             max_tools_per_server: 64,
             servers: Vec::new(),
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for McpConfig {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(default)]
+        struct Canonical {
+            enabled: bool,
+            startup_timeout_secs: u64,
+            call_timeout_secs: u64,
+            max_tools_per_server: usize,
+            servers: Vec<McpServerConfig>,
+        }
+
+        impl Default for Canonical {
+            fn default() -> Self {
+                let cfg = McpConfig::default();
+                Self {
+                    enabled: cfg.enabled,
+                    startup_timeout_secs: cfg.startup_timeout_secs,
+                    call_timeout_secs: cfg.call_timeout_secs,
+                    max_tools_per_server: cfg.max_tools_per_server,
+                    servers: cfg.servers,
+                }
+            }
+        }
+
+        #[derive(Deserialize)]
+        #[serde(default)]
+        struct LegacyServer {
+            enabled: bool,
+            command: String,
+            args: Vec<String>,
+            env: BTreeMap<String, String>,
+        }
+
+        impl Default for LegacyServer {
+            fn default() -> Self {
+                Self {
+                    enabled: true,
+                    command: String::new(),
+                    args: Vec::new(),
+                    env: BTreeMap::new(),
+                }
+            }
+        }
+
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let canonical = value.get("servers").is_some()
+            || value.get("startup_timeout_secs").is_some()
+            || value.get("call_timeout_secs").is_some()
+            || value.get("max_tools_per_server").is_some()
+            || value.get("enabled").is_some();
+        if canonical {
+            let parsed: Canonical =
+                serde_json::from_value(value).map_err(<D::Error as serde::de::Error>::custom)?;
+            return Ok(McpConfig {
+                enabled: parsed.enabled,
+                startup_timeout_secs: parsed.startup_timeout_secs,
+                call_timeout_secs: parsed.call_timeout_secs,
+                max_tools_per_server: parsed.max_tools_per_server,
+                servers: parsed.servers,
+            });
+        }
+        let map: BTreeMap<String, LegacyServer> =
+            serde_json::from_value(value).map_err(<D::Error as serde::de::Error>::custom)?;
+        let servers = map
+            .into_iter()
+            .map(|(name, server)| McpServerConfig {
+                name,
+                command: server.command,
+                args: server.args,
+                env: server.env,
+                enabled: server.enabled,
+            })
+            .collect();
+        Ok(McpConfig {
+            servers,
+            ..McpConfig::default()
+        })
     }
 }
 
@@ -930,6 +1018,30 @@ mod tests {
     #[test]
     fn defaults_are_valid() {
         Config::defaults().validate().unwrap();
+    }
+
+    #[test]
+    fn mcp_config_accepts_both_shapes() {
+        let canonical: McpConfig = serde_json::from_str(
+            r#"{"servers":[{"name":"fs","command":"npx","args":["-y","server"]}],"call_timeout_secs":30}"#,
+        )
+        .unwrap();
+        assert_eq!(canonical.servers.len(), 1);
+        assert_eq!(canonical.servers[0].name, "fs");
+        assert_eq!(canonical.call_timeout_secs, 30);
+
+        let legacy: McpConfig = serde_json::from_str(
+            r#"{"filesystem":{"command":"npx","args":["server"],"enabled":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.servers.len(), 1);
+        assert_eq!(legacy.servers[0].name, "filesystem");
+        assert_eq!(legacy.servers[0].command, "npx");
+        assert!(!legacy.servers[0].enabled);
+        assert_eq!(
+            legacy.startup_timeout_secs,
+            McpConfig::default().startup_timeout_secs
+        );
     }
 
     #[test]

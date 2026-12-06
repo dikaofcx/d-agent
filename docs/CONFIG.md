@@ -45,6 +45,7 @@ For the active provider, values are resolved in this order:
 {
   "agent": {},
   "providers": {},
+  "mcp": {},
   "memory": {},
   "skills": {},
   "learning": {},
@@ -204,6 +205,13 @@ d-agent config set hooks.timeout_secs 10
 Server names must be unique and commands non-empty; both are checked by
 `config set` and at load time. Tools are named `mcp__<server>__<tool>` and are
 never handed to the learning reviewer. Details: [MCP.md](MCP.md).
+
+Older configs used a map keyed by server name, which is still accepted and
+converted to the `servers` list on load:
+
+```json
+{"mcp": {"filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."], "env": {}}}}
+```
 
 ### `security`
 
