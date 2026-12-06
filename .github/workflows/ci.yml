@@ -10,7 +10,12 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -24,4 +29,5 @@ jobs:
       - name: Test
         run: cargo test --all
       - name: Build release
+        if: runner.os == 'Linux'
         run: cargo build --release --locked

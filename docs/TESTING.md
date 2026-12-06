@@ -129,8 +129,11 @@ same command must fail with `requires an interactive terminal`.
 
 ## CI
 
-`.github/workflows/ci.yml` runs formatting, clippy with warnings denied, the full offline test suite
-and a locked release build on every push and pull request. No secrets are configured in CI.
+`.github/workflows/ci.yml` runs a `ubuntu-latest` / `windows-latest` / `macos-latest` matrix on
+every push and pull request. Each leg runs `cargo fmt --all -- --check`, clippy with warnings
+denied and the full offline test suite; the Linux leg also builds the locked release binary.
+`fail-fast` is off, so a Windows-only regression still reports the other platforms. No secrets
+are configured in CI.
 
 ## Reproducing a bug
 

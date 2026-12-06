@@ -158,7 +158,14 @@ mod tests {
     #[tokio::test]
     async fn runs_commands_and_feeds_payload() {
         // Prints the event name parsed from stdin to prove the payload arrived.
-        let commands = vec!["tr ',\"{}' '\\n' | grep -o 'turn_end' | head -1".to_string()];
+        // Unix pipes need `tr`/`grep`; cmd has neither, so Windows matches the
+        // raw JSON line with `findstr`.
+        let command = if cfg!(windows) {
+            "findstr /C:\"turn_end\""
+        } else {
+            "tr ',\"{}' '\\n' | grep -o 'turn_end' | head -1"
+        };
+        let commands = vec![command.to_string()];
         let outcomes = fire(&commands, "turn_end", &sample(), Duration::from_secs(5)).await;
         assert_eq!(outcomes.len(), 1);
         assert!(outcomes[0].ok, "outcome: {:?}", outcomes[0].detail);
@@ -180,7 +187,13 @@ mod tests {
 
     #[tokio::test]
     async fn timeout_is_reported() {
-        let commands = vec!["sleep 5".to_string()];
+        // `sleep` is not a cmd builtin; ping blocks on every supported platform.
+        let command = if cfg!(windows) {
+            "ping -n 10 127.0.0.1 > nul"
+        } else {
+            "sleep 5"
+        };
+        let commands = vec![command.to_string()];
         let outcomes = fire(
             &commands,
             "session_start",

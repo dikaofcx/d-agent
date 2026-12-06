@@ -423,10 +423,12 @@ mod tests {
     #[tokio::test]
     async fn starts_reads_and_reports_exit() {
         let manager = ProcessManager::new();
-        let (id, pid) = manager
-            .start("echo hello; echo oops >&2; exit 3", std::env::temp_dir())
-            .await
-            .unwrap();
+        let command = if cfg!(windows) {
+            "Write-Output hello; [Console]::Error.WriteLine('oops'); exit 3"
+        } else {
+            "echo hello; echo oops >&2; exit 3"
+        };
+        let (id, pid) = manager.start(command, std::env::temp_dir()).await.unwrap();
         assert!(pid > 0);
         wait_for_output(&manager, &id, "hello").await;
         wait_for_output(&manager, &id, "oops").await;
@@ -446,10 +448,12 @@ mod tests {
     #[tokio::test]
     async fn kills_a_running_process() {
         let manager = ProcessManager::new();
-        let (id, _) = manager
-            .start("sleep 30", std::env::temp_dir())
-            .await
-            .unwrap();
+        let command = if cfg!(windows) {
+            "Start-Sleep -Seconds 30"
+        } else {
+            "sleep 30"
+        };
+        let (id, _) = manager.start(command, std::env::temp_dir()).await.unwrap();
         assert!(manager.list().await.contains("running"));
         let stopped = manager.kill(&id).await.unwrap();
         assert!(stopped.contains("stopped"), "{stopped}");
