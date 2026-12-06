@@ -326,7 +326,11 @@ Inside the TUI, `/commands` lists every discovered command and `/<name>` runs it
 ```bash
 d-agent sessions export <session-id> --format md
 d-agent sessions export <session-id> --format json --out session.json
+d-agent sessions fork <session-id> --at 12 --title "try another model"
 ```
+
+`fork` copies the first `--at` messages into a child session (`parent_id`, platform
+`fork`); resume it with `--session <child-id>` to continue from the same point.
 
 The Markdown export preserves messages, tool calls, reasoning and token usage; the JSON export is
 the versioned `d-agent.session.v1` document consumed by scripts.
@@ -565,7 +569,7 @@ Commands:
   (none)     full-screen TUI (default on a terminal)
   chat       line-based REPL, or one-shot with -p
   run        send one prompt, print the answer, exit
-  sessions   list | show | search | delete
+  sessions   list | show | search | export | delete | fork
   memory     show | add | remove | consolidate | path
   skills     list | view | path | archive
   config     show | get | set | path
@@ -591,6 +595,7 @@ Commands:
 d-agent sessions search "migration"
 d-agent sessions show <session-id>
 d-agent sessions export <session-id> --format md
+d-agent sessions fork <session-id> --at 12
 d-agent memory add "This repo uses pnpm, not npm"
 d-agent memory add --user "User prefers terse answers"
 d-agent memory consolidate            # dry run: duplicates, near-duplicates, budget
@@ -643,7 +648,8 @@ report and provider-level streaming ([Automation and reports](#automation-and-re
 | --- | --- |
 | Scheduled prompts (`d-agent cron`) | shipped |
 | Usage dashboard (`d-agent report`) | shipped |
-| Token-level streaming from providers | shipped for CLI/TUI; gateway SSE stays transport-level |
+| Token-level streaming from providers | shipped for CLI/TUI; `gateway --live-stream` forwards deltas as SSE |
+| Session fork at a message cutoff | shipped — `sessions fork <id> --at N` |
 | MCP client (stdio servers as tools) | shipped — [docs/MCP.md](docs/MCP.md) |
 | `--json` for `sessions`, `skills`, `cron`, `journey`, `doctor` | shipped |
 | Memory consolidation planner (`memory consolidate`) | shipped — dry run by default |

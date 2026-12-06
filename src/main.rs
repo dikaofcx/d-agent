@@ -129,6 +129,9 @@ enum Commands {
         /// Maximum concurrent chat completions before returning 429.
         #[arg(long = "max-concurrent", default_value_t = 16)]
         max_concurrent: usize,
+        /// Forward provider deltas into the SSE body while the turn runs.
+        #[arg(long = "live-stream")]
+        live_stream: bool,
     },
     /// Schedule prompts to run on a timer, or run what is due.
     Cron {
@@ -308,6 +311,19 @@ enum SessionCmd {
         id: String,
         #[arg(long)]
         yes: bool,
+    },
+    /// Copy a session into a child session at a message cutoff.
+    Fork {
+        id: String,
+        /// Keep only the first N messages.
+        #[arg(long)]
+        at: Option<usize>,
+        /// Title for the child session.
+        #[arg(long)]
+        title: Option<String>,
+        /// Print the child session as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -546,6 +562,7 @@ async fn run() -> Result<()> {
             token_env,
             cors,
             max_concurrent,
+            live_stream,
         }) => {
             let token = token
                 .or_else(|| std::env::var(token_env).ok())
@@ -559,6 +576,7 @@ async fn run() -> Result<()> {
                     token,
                     cors,
                     max_concurrent,
+                    live_stream,
                 },
             )
             .await
@@ -1151,6 +1169,27 @@ fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
             }
             store.delete_session(&id)?;
             println!("Deleted session {id}.");
+            Ok(())
+        }
+        SessionCmd::Fork {
+            id,
+            at,
+            title,
+            json,
+        } => {
+            let child = store.fork_session(&id, at, title.as_deref())?;
+            let count = store.message_count(&child.id).unwrap_or(0);
+            if json {
+                let mut value = serde_json::to_value(&child)?;
+                value["messages"] = serde_json::json!(count);
+                println!("{}", serde_json::to_string_pretty(&value)?);
+            } else {
+                println!("Forked {id} → {} ({count} message(s))", child.id);
+                println!(
+                    "Resume it with `d-agent tui --resume {}` or `d-agent run --session {} \"...\"`.",
+                    child.id, child.id
+                );
+            }
             Ok(())
         }
     }
@@ -1893,6 +1932,10 @@ fn print_insights(cfg: &Config, store: &SessionStore) -> Result<()> {
         insights.prompt_tokens, insights.completion_tokens
     );
     println!("  learning reviews  {}", insights.reviews);
+    println!(
+        "  review tokens     {} prompt + {} completion",
+        insights.review_prompt_tokens, insights.review_completion_tokens
+    );
     println!("  facts saved       {}", insights.facts_saved);
     println!("  skills created    {}", insights.skills_created);
     println!("  skills patched    {}", insights.skills_patched);
@@ -1910,6 +1953,26 @@ fn print_insights(cfg: &Config, store: &SessionStore) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Resolves an MCP command without starting it: an explicit path must exist,
+/// a bare name is looked up on `PATH` (with `.exe` on Windows).
+fn command_on_path(command: &str) -> bool {
+    let command = command.trim();
+    if command.is_empty() {
+        return false;
+    }
+    if command.contains('/') || command.contains('\\') {
+        return std::path::Path::new(command).is_file();
+    }
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                dir.join(command).is_file()
+                    || (cfg!(windows) && dir.join(format!("{command}.exe")).is_file())
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn push_doctor_check(checks: &mut Vec<serde_json::Value>, name: &str, ok: bool, detail: String) {
@@ -1997,6 +2060,43 @@ async fn doctor(cfg: &Config, paths: &Paths, network: bool, json: bool) -> Resul
             !missing_key,
             format!("{} · {} · {auth}", provider.kind, provider.auth_style()),
         );
+    }
+
+    let enabled_mcp = cfg
+        .mcp
+        .servers
+        .iter()
+        .filter(|server| server.enabled)
+        .count();
+    if !cfg.mcp.enabled {
+        push_doctor_check(&mut checks, "mcp", true, "disabled in config".into());
+        lines.push("  mcp       disabled".into());
+    } else {
+        let missing: Vec<&str> = cfg
+            .mcp
+            .servers
+            .iter()
+            .filter(|server| server.enabled && !command_on_path(&server.command))
+            .map(|server| server.name.as_str())
+            .collect();
+        let detail = format!(
+            "{} server(s) configured, {enabled_mcp} enabled",
+            cfg.mcp.servers.len()
+        );
+        if missing.is_empty() {
+            push_doctor_check(
+                &mut checks,
+                "mcp",
+                true,
+                format!("{detail} — commands found"),
+            );
+            lines.push(format!("  mcp       {detail}"));
+        } else {
+            failures += 1;
+            let detail = format!("{detail} — missing command: {}", missing.join(", "));
+            push_doctor_check(&mut checks, "mcp", false, detail.clone());
+            lines.push(format!("  mcp       ERROR: {detail}"));
+        }
     }
 
     let memory = MemoryStore::load(paths.clone(), cfg.memory.clone());

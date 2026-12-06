@@ -40,6 +40,7 @@ fn offline_doctor_checks_use_local_provider() {
         .success()
         .stdout(predicate::str::contains("FTS5 enabled"))
         .stdout(predicate::str::contains("skills    6 installed"))
+        .stdout(predicate::str::contains("mcp       0 server(s) configured"))
         .stdout(predicate::str::contains("All checks passed"));
 }
 
@@ -145,6 +146,11 @@ fn sessions_export_rejects_unknown_session() {
         .success()
         .stdout(predicate::str::contains("--format"))
         .stdout(predicate::str::contains("--out"));
+    cli(&home)
+        .args(["sessions", "fork", "ses_missing"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not found"));
 }
 
 #[test]
@@ -244,6 +250,7 @@ fn gateway_help_documents_transport_options() {
         .success()
         .stdout(predicate::str::contains("token-env"))
         .stdout(predicate::str::contains("cors"))
+        .stdout(predicate::str::contains("live-stream"))
         .stdout(predicate::str::contains("ephemeral port"));
 }
 

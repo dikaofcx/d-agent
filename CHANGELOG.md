@@ -20,6 +20,12 @@
   adopted from the MCP/ranking work pushed to `main`.
 - `mcp` accepts the older map-shaped config (`{"filesystem": {"command": …}}`)
   and converts it to `servers`, so existing configs keep working.
+- `d-agent sessions fork <id> [--at N] [--title …] [--json]`: copy a message
+  prefix into a child session for trying another model or prompt.
+- `d-agent gateway --live-stream`: forward provider deltas as SSE chunks while
+  the turn runs, with a single-chunk fallback for non-streaming providers.
+- Review token cost in `insights` and the HTML report (`review_prompt_tokens`,
+  `review_completion_tokens`), plus an MCP command check in `doctor`.
 
 ## 0.3.0 — 2026-12-06
 

@@ -131,6 +131,11 @@ pub fn render(input: &ReportInput<'_>) -> String {
             "post-turn reviewers",
         ),
         (
+            "Review tokens",
+            human(insights.review_prompt_tokens + insights.review_completion_tokens),
+            "spent learning, not answering",
+        ),
+        (
             "Facts saved",
             insights.facts_saved.to_string(),
             "memory entries",
@@ -460,6 +465,8 @@ mod tests {
             skills_created: 1,
             skills_patched: 2,
             skill_uses: 5,
+            review_prompt_tokens: 900,
+            review_completion_tokens: 100,
         };
         let sessions = vec![sample_session("<script>alert(1)</script>")];
         let skills = vec![SkillStat {

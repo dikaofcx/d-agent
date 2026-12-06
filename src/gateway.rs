@@ -8,7 +8,7 @@
 //! token-streaming yet, so the completed answer is emitted as content chunks;
 //! clients receive a standards-compliant stream and a final `[DONE]`.
 
-use crate::agent::{Agent, AgentOptions, NoopCallbacks};
+use crate::agent::{Agent, AgentCallbacks, AgentOptions, NoopCallbacks};
 use crate::config::Config;
 use crate::hooks as hook_api;
 use crate::paths::Paths;
@@ -25,7 +25,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use futures::stream;
+use futures::{stream, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -33,7 +33,7 @@ use std::{
     convert::Infallible,
     net::SocketAddr,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -49,6 +49,8 @@ pub struct GatewayOptions {
     pub cors: bool,
     /// Chat completions allowed to run at once; further requests get a 429.
     pub max_concurrent: usize,
+    /// Forward provider deltas into the SSE body as the turn runs.
+    pub live_stream: bool,
 }
 
 impl Default for GatewayOptions {
@@ -59,6 +61,7 @@ impl Default for GatewayOptions {
             token: None,
             cors: false,
             max_concurrent: 16,
+            live_stream: false,
         }
     }
 }
@@ -98,6 +101,7 @@ struct GatewayState {
     counters: Arc<Counters>,
     inflight: Arc<tokio::sync::Semaphore>,
     max_concurrent: usize,
+    live_stream: bool,
     started: Instant,
 }
 
@@ -111,6 +115,7 @@ pub async fn start(cfg: Config, paths: Paths, options: GatewayOptions) -> Result
         counters: Arc::new(Counters::default()),
         inflight: Arc::new(tokio::sync::Semaphore::new(max_concurrent)),
         max_concurrent,
+        live_stream: options.live_stream,
         started: Instant::now(),
     });
 
@@ -484,6 +489,10 @@ async fn chat_completions(
             }
         };
 
+    if request.stream.unwrap_or(false) && state.live_stream {
+        return live_stream_response(state.clone(), handle, session_id, prompt, _permit).await;
+    }
+
     let result = {
         let mut agent = handle.lock().await;
         agent.run_turn(&prompt, &NoopCallbacks).await
@@ -581,6 +590,150 @@ async fn chat_completions(
     response
 }
 
+enum LiveEvent {
+    Delta(String),
+    Done {
+        prompt_tokens: u64,
+        completion_tokens: u64,
+    },
+    Failed(String),
+}
+
+/// Bridges agent callbacks into an unbounded channel so the HTTP handler can
+/// write SSE chunks while the turn is still running.
+struct LiveCallbacks {
+    tx: tokio::sync::mpsc::UnboundedSender<LiveEvent>,
+    deltas: AtomicBool,
+}
+
+impl AgentCallbacks for LiveCallbacks {
+    fn on_assistant_delta(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.deltas.store(true, Ordering::Relaxed);
+        let _ = self.tx.send(LiveEvent::Delta(text.to_string()));
+    }
+}
+
+async fn live_stream_response(
+    state: Arc<GatewayState>,
+    handle: AgentHandle,
+    session_id: String,
+    prompt: String,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Response {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<LiveEvent>();
+    let model = state.cfg.agent.model.clone();
+    let counters = state.counters.clone();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let callbacks = LiveCallbacks {
+            tx: tx.clone(),
+            deltas: AtomicBool::new(false),
+        };
+        let mut agent = handle.lock().await;
+        match agent.run_turn(&prompt, &callbacks).await {
+            Ok(result) => {
+                // A provider that cannot stream still produces a complete
+                // answer; send it once so the client sees content.
+                if !callbacks.deltas.load(Ordering::Relaxed) && !result.text.is_empty() {
+                    let _ = tx.send(LiveEvent::Delta(result.text.clone()));
+                }
+                let _ = tx.send(LiveEvent::Done {
+                    prompt_tokens: result.usage.prompt_tokens,
+                    completion_tokens: result.usage.completion_tokens,
+                });
+            }
+            Err(err) => {
+                let _ = tx.send(LiveEvent::Failed(format!("{err:#}")));
+            }
+        }
+    });
+
+    let created = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let id = format!("chatcmpl_{}", new_id("cmpl").trim_start_matches("cmpl_"));
+    let base = json!({
+        "id": id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "d_agent_session_id": session_id
+    });
+    let mut first = base.clone();
+    first["choices"] = json!([{
+        "index": 0,
+        "delta": {"role": "assistant"},
+        "finish_reason": null
+    }]);
+
+    let events =
+        stream::once(
+            async move { Ok::<Event, Infallible>(Event::default().data(first.to_string())) },
+        )
+        .chain(stream::unfold(rx, move |mut rx| {
+            let base = base.clone();
+            let counters = counters.clone();
+            async move {
+                match rx.recv().await {
+                    Some(LiveEvent::Delta(text)) => {
+                        let mut event = base.clone();
+                        event["choices"] = json!([{
+                            "index": 0,
+                            "delta": {"content": text},
+                            "finish_reason": null
+                        }]);
+                        Some((Ok(Event::default().data(event.to_string())), rx))
+                    }
+                    Some(LiveEvent::Done {
+                        prompt_tokens,
+                        completion_tokens,
+                    }) => {
+                        counters.completed.fetch_add(1, Ordering::Relaxed);
+                        counters
+                            .prompt_tokens
+                            .fetch_add(prompt_tokens, Ordering::Relaxed);
+                        counters
+                            .completion_tokens
+                            .fetch_add(completion_tokens, Ordering::Relaxed);
+                        let mut last = base.clone();
+                        last["choices"] = json!([{
+                            "index": 0,
+                            "delta": {},
+                            "finish_reason": "stop"
+                        }]);
+                        last["usage"] = json!({
+                            "prompt_tokens": prompt_tokens,
+                            "completion_tokens": completion_tokens,
+                            "total_tokens": prompt_tokens + completion_tokens
+                        });
+                        Some((Ok(Event::default().data(last.to_string())), rx))
+                    }
+                    Some(LiveEvent::Failed(message)) => {
+                        counters.errors.fetch_add(1, Ordering::Relaxed);
+                        let event = json!({
+                            "error": {"message": message, "type": "d_agent_error"}
+                        });
+                        Some((Ok(Event::default().data(event.to_string())), rx))
+                    }
+                    None => None,
+                }
+            }
+        }))
+        .chain(stream::once(async {
+            Ok::<Event, Infallible>(Event::default().data("[DONE]"))
+        }));
+
+    let mut response = Sse::new(events).into_response();
+    if let Ok(value) = HeaderValue::from_str(&session_id) {
+        response.headers_mut().insert("x-session-id", value);
+    }
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,6 +816,7 @@ mod tests {
                 token: Some("secret".into()),
                 cors: true,
                 max_concurrent: 16,
+                live_stream: false,
             },
         )
         .await
@@ -788,6 +942,7 @@ mod tests {
                 token: Some("secret".into()),
                 cors: false,
                 max_concurrent: 16,
+                live_stream: false,
             },
         )
         .await
@@ -876,6 +1031,7 @@ mod tests {
                 token: None,
                 cors: false,
                 max_concurrent: 16,
+                live_stream: false,
             },
         )
         .await
@@ -957,6 +1113,7 @@ mod tests {
                 token: None,
                 cors: false,
                 max_concurrent: 1,
+                live_stream: false,
             },
         )
         .await
@@ -998,6 +1155,63 @@ mod tests {
         assert_eq!(metrics["completed"], 1);
 
         task.abort();
+        server.handle.abort();
+    }
+
+    #[tokio::test]
+    async fn live_stream_forwards_deltas_and_metrics() {
+        let (provider_url, _seen, provider_task) = mock_openai().await;
+        let home = TempDir::new().unwrap();
+        let paths =
+            Paths::discover(Some(home.path().to_path_buf()), Some("gw-live".into())).unwrap();
+        let server = start(
+            gateway_config(provider_url),
+            paths,
+            GatewayOptions {
+                host: "127.0.0.1".into(),
+                port: 0,
+                token: None,
+                cors: false,
+                max_concurrent: 16,
+                live_stream: true,
+            },
+        )
+        .await
+        .unwrap();
+        let base = format!("http://{}", server.addr);
+        let client = reqwest::Client::new();
+        let response = client
+            .post(format!("{base}/v1/chat/completions"))
+            .json(&json!({
+                "model": "mock-model",
+                "stream": true,
+                "messages": [{"role": "user", "content": "ping"}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get("x-session-id").is_some());
+        let body = response.text().await.unwrap();
+        assert!(body.contains("chat.completion.chunk"));
+        assert!(body.contains("pong"));
+        assert!(body.contains("\"finish_reason\":\"stop\""));
+        assert!(body.ends_with("data: [DONE]\n\n") || body.contains("data: [DONE]"));
+
+        let metrics: Value = client
+            .get(format!("{base}/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(metrics["completed"], 1);
+        assert_eq!(metrics["errors"], 0);
+        assert_eq!(metrics["prompt_tokens"], 12);
+        assert_eq!(metrics["completion_tokens"], 2);
+
+        provider_task.abort();
         server.handle.abort();
     }
 

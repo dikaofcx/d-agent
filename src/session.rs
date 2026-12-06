@@ -1,6 +1,6 @@
 use crate::message::{Message, Role, ToolCall};
 use crate::util::{new_id, now_rfc3339};
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -128,6 +128,9 @@ pub struct Insights {
     pub skills_created: u64,
     pub skills_patched: u64,
     pub skill_uses: u64,
+    /// Tokens spent by learning reviews, split out from real turns.
+    pub review_prompt_tokens: u64,
+    pub review_completion_tokens: u64,
 }
 
 pub struct SessionStore {
@@ -356,6 +359,42 @@ impl SessionStore {
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(params![limit as i64], row_to_session)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Copies a session into a new child so a different model or prompt can be
+    /// tried from the same point. `at` keeps the first N messages (all when
+    /// `None`); the child records `parent_id` and platform `fork`.
+    pub fn fork_session(
+        &self,
+        parent_id: &str,
+        at: Option<usize>,
+        title: Option<&str>,
+    ) -> Result<Session> {
+        let parent = self
+            .get_session(parent_id)?
+            .ok_or_else(|| anyhow!("session '{parent_id}' not found"))?;
+        let messages = self.session_messages_all(parent_id)?;
+        let keep = match at {
+            Some(0) => return Err(anyhow!("--at must be at least 1")),
+            Some(n) => n.min(messages.len()),
+            None => messages.len(),
+        };
+        let child_title = match title.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(title) => title.to_string(),
+            None => format!("Fork of {}", parent.title),
+        };
+        let child = self.create_session(
+            &child_title,
+            &parent.model,
+            &parent.provider,
+            Path::new(&parent.cwd),
+            "fork",
+            Some(parent_id),
+        )?;
+        for message in messages.iter().take(keep) {
+            self.append_message(&child.id, message)?;
+        }
+        Ok(child)
     }
 
     pub fn set_title(&self, session_id: &str, title: &str) -> Result<()> {
@@ -669,6 +708,27 @@ impl SessionStore {
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
+        let (review_prompt_tokens, review_completion_tokens) = {
+            let mut stmt = conn.prepare(
+                "SELECT detail FROM learning_events WHERE kind='review' AND detail IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let mut prompt = 0u64;
+            let mut completion = 0u64;
+            for detail in rows.flatten() {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&detail) {
+                    prompt += value
+                        .get("prompt_tokens")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    completion += value
+                        .get("completion_tokens")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                }
+            }
+            (prompt, completion)
+        };
         Ok(Insights {
             sessions,
             messages,
@@ -693,6 +753,8 @@ impl SessionStore {
                 "SELECT COUNT(*) FROM learning_events WHERE kind IN ('skill_patch','skill_update')",
             )? as u64,
             skill_uses: scalar(&conn, "SELECT COALESCE(SUM(uses),0) FROM skill_usage")? as u64,
+            review_prompt_tokens,
+            review_completion_tokens,
         })
     }
 
@@ -1017,5 +1079,61 @@ mod tests {
         assert_eq!(usage.prompt_tokens, 100);
         let insights = store.insights().unwrap();
         assert_eq!(insights.tool_calls, 2);
+    }
+
+    #[test]
+    fn insights_sum_review_tokens_from_events() {
+        let store = store();
+        store
+            .record_learning_event(
+                None,
+                "review",
+                "review — 1 change(s)",
+                Some(r#"{"prompt_tokens":10,"completion_tokens":4}"#),
+            )
+            .unwrap();
+        store
+            .record_learning_event(None, "review_error", "failed", None)
+            .unwrap();
+        let insights = store.insights().unwrap();
+        assert_eq!(insights.reviews, 1);
+        assert_eq!(insights.review_prompt_tokens, 10);
+        assert_eq!(insights.review_completion_tokens, 4);
+    }
+
+    #[test]
+    fn fork_copies_a_message_prefix_into_a_child_session() {
+        let store = store();
+        let parent = store
+            .create_session(
+                "Parent",
+                "model",
+                "provider",
+                Path::new("/tmp"),
+                "cli",
+                None,
+            )
+            .unwrap();
+        for text in ["one", "two", "three"] {
+            store
+                .append_message(&parent.id, &Message::user(text))
+                .unwrap();
+        }
+        let child = store.fork_session(&parent.id, Some(2), None).unwrap();
+        assert_eq!(child.parent_id.as_deref(), Some(parent.id.as_str()));
+        assert_eq!(child.platform, "fork");
+        assert_eq!(child.title, "Fork of Parent");
+        let copied = store.session_messages_all(&child.id).unwrap();
+        assert_eq!(copied.len(), 2);
+        assert_eq!(copied[0].content, "one");
+        assert_eq!(copied[1].content, "two");
+        assert_eq!(store.session_messages_all(&parent.id).unwrap().len(), 3);
+
+        let whole = store
+            .fork_session(&parent.id, None, Some("Alt model"))
+            .unwrap();
+        assert_eq!(whole.title, "Alt model");
+        assert_eq!(store.session_messages_all(&whole.id).unwrap().len(), 3);
+        assert!(store.fork_session(&parent.id, Some(0), None).is_err());
     }
 }

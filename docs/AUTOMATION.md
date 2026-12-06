@@ -150,9 +150,9 @@ finished:
   half-printed answer is never printed twice.
 
 Surfaces: the CLI prints deltas as they arrive (`d-agent run`, `d-agent chat`)
-and the TUI renders the finished answer as before. The HTTP gateway still sends
-transport-level SSE — the provider completes, then the chunks are written — which
-is documented in [GATEWAY.md](GATEWAY.md).
+and the TUI renders the finished answer as before. The HTTP gateway sends
+transport-level SSE by default; `d-agent gateway --live-stream` forwards the same
+deltas while the turn runs. Both shapes are documented in [GATEWAY.md](GATEWAY.md).
 
 Streaming is transport only: it never changes tool execution, approvals,
 persistence or the learning loop.

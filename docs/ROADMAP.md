@@ -50,7 +50,7 @@ HTTP/SSE transport, long-lived sessions, approval gating for MCP writes
 | ~~Trigger a review on repeated tool errors (`min_tool_errors`, default 2)~~ — shipped in 0.4 | The agent repeats the same broken command across sessions |
 | ~~`d-agent memory consolidate`~~ — shipped in 0.4 (dry run by default) | Memory hits its budget and silently stops accepting facts |
 | Skill confidence decay | A skill that failed twice is still ranked as if it were fresh |
-| Review budget accounting in `insights` | Review cost is invisible; it is the main token expense |
+| ~~Review budget accounting in `insights`~~ — shipped in 0.4 (also in the HTML report) | Review cost is invisible; it is the main token expense |
 | Journal `lesson` events with the triggering turn id | `journey` shows what changed but not why |
 
 All offline-testable: no provider is needed for the consolidation planner, decay
@@ -58,15 +58,16 @@ math, or cost aggregation.
 
 ## 3. Session ergonomics
 
-- **Fork/rewind**: `d-agent sessions fork <id>` creates a child session at a
-  message cutoff. Pairs naturally with compression and with trying a different
-  model on the same prompt.
+- **Fork/rewind**: shipped in 0.4. `d-agent sessions fork <id> --at N` copies a
+  message prefix into a child session (`parent_id`, platform `fork`) so another
+  model or prompt can start from the same point.
 - **Session HTML export**: the report generator already renders sessions; a
   single-session variant is a small win.
 - **`--json` everywhere**: shipped in 0.4 for `sessions list`, `skills list`,
   `cron list`, `doctor` and `journey`. Scripts never parse tables.
-- **`d-agent gateway --live-stream`**: forward provider deltas instead of
-  transport-level SSE. Requires an agent-level callback bridge; medium risk.
+- **`d-agent gateway --live-stream`**: shipped in 0.4. Provider deltas are
+  bridged through an agent callback channel; a non-streaming provider sends the
+  whole answer as one chunk.
 
 ## 4. Production hardening
 
@@ -111,3 +112,5 @@ math, or cost aggregation.
 - [x] Gateway request caps and counters
 - [x] systemd/launchd examples for `cron daemon` and `gateway`
 - [x] CHANGELOG entry and a version bump
+- [x] `sessions fork`, gateway `--live-stream`, review-token accounting
+- [x] MCP status in `doctor`

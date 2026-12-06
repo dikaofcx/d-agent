@@ -94,8 +94,18 @@ Events use `chat.completion.chunk` with a `delta.role` first, content deltas nex
 data: [DONE]
 ```
 
-The provider adapter currently returns a complete response before SSE is written. Streaming is a
-transport/compatibility feature, not token-by-token model streaming.
+By default the agent finishes the turn before SSE is written: the stream is a compatibility
+feature. Add `--live-stream` to forward provider deltas while the turn runs:
+
+```bash
+d-agent gateway --port 8642 --live-stream
+```
+
+With live streaming the first event carries `delta.role`, each provider delta becomes a
+`delta.content` chunk, tool calls still run inside the same turn, and the final event carries
+`finish_reason: "stop"` plus usage. A provider without a streaming transport sends the complete
+answer as one chunk, so clients do not need a separate code path. An error after the stream has
+started arrives as a JSON `error` event before `[DONE]`.
 
 ## Sessions
 
