@@ -132,6 +132,9 @@ enum Commands {
         /// Forward provider deltas into the SSE body while the turn runs.
         #[arg(long = "live-stream")]
         live_stream: bool,
+        /// Chat completions allowed per minute per client address (0 disables).
+        #[arg(long = "rate-limit", default_value_t = 0)]
+        rate_limit: usize,
     },
     /// Schedule prompts to run on a timer, or run what is due.
     Cron {
@@ -598,6 +601,7 @@ async fn run() -> Result<()> {
             cors,
             max_concurrent,
             live_stream,
+            rate_limit,
         }) => {
             let token = token
                 .or_else(|| std::env::var(token_env).ok())
@@ -612,6 +616,7 @@ async fn run() -> Result<()> {
                     cors,
                     max_concurrent,
                     live_stream,
+                    rate_limit_per_minute: rate_limit,
                 },
             )
             .await

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 — 2026-12-06
+
+### Added
+
+- `gateway --rate-limit N`: per-client fixed window (60 s) on chat completions,
+  returning `429` with `Retry-After`. `0` keeps it disabled. `/metrics` reports
+  the configured limit.
+
 ## 0.7.0 — 2026-12-06
 
 ### Added

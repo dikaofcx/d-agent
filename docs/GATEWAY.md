@@ -160,6 +160,15 @@ when every slot is busy gets an OpenAI-shaped `429` instead of queueing without 
 d-agent gateway --port 8642 --max-concurrent 4
 ```
 
+`--rate-limit N` (default `0`, disabled) allows `N` chat completions per minute per client
+address. The excess gets a `429` with `Retry-After` in seconds, so a looping client cannot spend
+the owner's budget in a tight retry loop. The window resets every 60 seconds and is tracked per
+source IP, separately from the concurrency cap:
+
+```bash
+d-agent gateway --port 8642 --rate-limit 30
+```
+
 `/metrics` returns a small JSON snapshot for dashboards and alerts:
 
 ```bash

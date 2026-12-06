@@ -36,7 +36,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Mutex as AsyncMutex;
 use tower_http::cors::CorsLayer;
@@ -51,6 +51,8 @@ pub struct GatewayOptions {
     pub max_concurrent: usize,
     /// Forward provider deltas into the SSE body as the turn runs.
     pub live_stream: bool,
+    /// Chat completions allowed per minute per client address; 0 disables.
+    pub rate_limit_per_minute: usize,
 }
 
 impl Default for GatewayOptions {
@@ -62,7 +64,62 @@ impl Default for GatewayOptions {
             cors: false,
             max_concurrent: 16,
             live_stream: false,
+            rate_limit_per_minute: 0,
         }
+    }
+}
+
+struct RateWindow {
+    started: Instant,
+    count: usize,
+}
+
+/// Fixed-window per-client limiter for chat completions. Kept separate from the
+/// concurrency semaphore: the semaphore protects the machine, this protects the
+/// budget against a looping client.
+struct RateLimiter {
+    limit: usize,
+    windows: std::sync::Mutex<HashMap<String, RateWindow>>,
+}
+
+impl RateLimiter {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            windows: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn check(&self, key: &str) -> Option<u64> {
+        self.check_at(key, Instant::now())
+    }
+
+    fn check_at(&self, key: &str, now: Instant) -> Option<u64> {
+        if self.limit == 0 {
+            return None;
+        }
+        let mut windows = self
+            .windows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if windows.len() > 2_048 {
+            windows.retain(|_, window| now.duration_since(window.started).as_secs() < 120);
+        }
+        let window = windows.entry(key.to_string()).or_insert(RateWindow {
+            started: now,
+            count: 0,
+        });
+        let elapsed = now.duration_since(window.started);
+        if elapsed >= Duration::from_secs(60) {
+            window.started = now;
+            window.count = 0;
+        }
+        if window.count >= self.limit {
+            let remaining = 60u64.saturating_sub(elapsed.as_secs());
+            return Some(remaining.max(1));
+        }
+        window.count += 1;
+        None
     }
 }
 
@@ -102,6 +159,7 @@ struct GatewayState {
     inflight: Arc<tokio::sync::Semaphore>,
     max_concurrent: usize,
     live_stream: bool,
+    rate: Arc<RateLimiter>,
     started: Instant,
 }
 
@@ -116,6 +174,7 @@ pub async fn start(cfg: Config, paths: Paths, options: GatewayOptions) -> Result
         inflight: Arc::new(tokio::sync::Semaphore::new(max_concurrent)),
         max_concurrent,
         live_stream: options.live_stream,
+        rate: Arc::new(RateLimiter::new(options.rate_limit_per_minute)),
         started: Instant::now(),
     });
 
@@ -135,8 +194,14 @@ pub async fn start(cfg: Config, paths: Paths, options: GatewayOptions) -> Result
         .await
         .with_context(|| format!("binding gateway on {}:{}", options.host, options.port))?;
     let addr = listener.local_addr()?;
-    let handle =
-        tokio::spawn(async move { axum::serve(listener, app).await.context("serving gateway") });
+    let handle = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .context("serving gateway")
+    });
     Ok(GatewayServer { addr, handle })
 }
 
@@ -295,6 +360,7 @@ async fn metrics(State(state): State<Arc<GatewayState>>, headers: HeaderMap) -> 
     Json(json!({
         "uptime_secs": state.started.elapsed().as_secs(),
         "max_concurrent": state.max_concurrent,
+        "rate_limit_per_minute": state.rate.limit,
         "inflight": inflight,
         "requests": counters.requests.load(Ordering::Relaxed),
         "completed": counters.completed.load(Ordering::Relaxed),
@@ -437,10 +503,22 @@ async fn agent_for(
 
 async fn chat_completions(
     State(state): State<Arc<GatewayState>>,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(request): Json<ChatCompletionRequest>,
 ) -> Response {
     state.counters.requests.fetch_add(1, Ordering::Relaxed);
+    if let Some(retry) = state.rate.check(&addr.ip().to_string()) {
+        state.counters.rejected.fetch_add(1, Ordering::Relaxed);
+        let mut response = error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("rate limit exceeded for {}; retry in {retry}s", addr.ip()),
+        );
+        if let Ok(value) = HeaderValue::from_str(&retry.to_string()) {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        return response;
+    }
     let _permit = match state.inflight.clone().try_acquire_owned() {
         Ok(permit) => permit,
         Err(_) => {
@@ -802,6 +880,67 @@ mod tests {
         cfg
     }
 
+    #[test]
+    fn rate_limiter_blocks_per_client_then_resets() {
+        let limiter = RateLimiter::new(2);
+        let start = Instant::now();
+        assert!(limiter.check_at("a", start).is_none());
+        assert!(limiter.check_at("a", start).is_none());
+        assert_eq!(limiter.check_at("a", start), Some(60));
+        // A different client has its own window.
+        assert!(limiter.check_at("b", start).is_none());
+        // After the window, the same client is allowed again.
+        assert!(limiter
+            .check_at("a", start + Duration::from_secs(61))
+            .is_none());
+        // Zero disables the limiter entirely.
+        assert!(RateLimiter::new(0).check_at("a", start).is_none());
+    }
+
+    #[tokio::test]
+    async fn gateway_rate_limit_returns_429_with_retry_after() {
+        let (provider_url, _seen, provider_task) = mock_openai().await;
+        let home = TempDir::new().unwrap();
+        let paths = Paths::discover(Some(home.path().to_path_buf()), Some("gw".into())).unwrap();
+        let server = start(
+            gateway_config(provider_url),
+            paths,
+            GatewayOptions {
+                host: "127.0.0.1".into(),
+                port: 0,
+                token: None,
+                cors: false,
+                max_concurrent: 16,
+                live_stream: false,
+                rate_limit_per_minute: 1,
+            },
+        )
+        .await
+        .unwrap();
+        let base = format!("http://{}", server.addr);
+        let client = reqwest::Client::new();
+        let body = json!({
+            "model": "mock-model",
+            "messages": [{"role": "user", "content": "ping"}]
+        });
+        let first = client
+            .post(format!("{base}/v1/chat/completions"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let second = client
+            .post(format!("{base}/v1/chat/completions"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(second.headers().get(header::RETRY_AFTER).is_some());
+        provider_task.abort();
+    }
+
     #[tokio::test]
     async fn gateway_health_auth_chat_and_sessions() {
         let (provider_url, seen, provider_task) = mock_openai().await;
@@ -817,6 +956,7 @@ mod tests {
                 cors: true,
                 max_concurrent: 16,
                 live_stream: false,
+                rate_limit_per_minute: 0,
             },
         )
         .await
@@ -943,6 +1083,7 @@ mod tests {
                 cors: false,
                 max_concurrent: 16,
                 live_stream: false,
+                rate_limit_per_minute: 0,
             },
         )
         .await
@@ -1032,6 +1173,7 @@ mod tests {
                 cors: false,
                 max_concurrent: 16,
                 live_stream: false,
+                rate_limit_per_minute: 0,
             },
         )
         .await
@@ -1114,6 +1256,7 @@ mod tests {
                 cors: false,
                 max_concurrent: 1,
                 live_stream: false,
+                rate_limit_per_minute: 0,
             },
         )
         .await
@@ -1174,6 +1317,7 @@ mod tests {
                 cors: false,
                 max_concurrent: 16,
                 live_stream: true,
+                rate_limit_per_minute: 0,
             },
         )
         .await
