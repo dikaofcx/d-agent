@@ -8,6 +8,7 @@
 
 pub mod delegate;
 pub mod files;
+pub mod git;
 pub mod inspect;
 pub mod memory_tool;
 pub mod process;
@@ -164,6 +165,8 @@ impl ToolRegistry {
         registry.add(Arc::new(inspect::ListDirTool));
         registry.add(Arc::new(search::SearchFilesTool));
         registry.add(Arc::new(inspect::SystemInfoTool));
+        registry.add(Arc::new(git::GitStatusTool));
+        registry.add(Arc::new(git::GitDiffTool));
         // Web.
         registry.add(Arc::new(web::WebFetchTool));
         registry.add(Arc::new(web::WebSearchTool));

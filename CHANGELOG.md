@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.0 — 2026-12-06
+
+### Added
+
+- `git_status` and `git_diff` read-only tools: branch, porcelain changes, and
+  capped staged/unstaged diffs without a shell or pager.
+- `d-agent completion <bash|zsh|fish|powershell>` prints a completion script
+  generated from the live command tree.
+- `d-agent sessions gc [--days N] [--keep N] [--dry-run] [--json]` prunes old
+  sessions with their messages, turn metrics, learning events and todos.
+  `--days 0` removes everything except the newest `--keep` sessions.
+- `docs/FOLLOWUPS.md`: ranked follow-up work with rationale and scope.
+
+### Fixed
+
+- `sessions delete` now also removes turn metrics and learning events, and
+  clears `parent_id` on forks of the deleted session instead of leaving
+  dangling references.
+
 ## 0.5.0 — 2026-12-06
 
 ### Added

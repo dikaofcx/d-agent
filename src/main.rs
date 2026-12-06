@@ -1,6 +1,6 @@
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Local;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use d_agent::agent::{Agent, AgentOptions, ConsoleCallbacks, NoopCallbacks};
 use d_agent::commands;
 use d_agent::config::{AuthStyle, Config};
@@ -198,6 +198,11 @@ enum Commands {
         #[arg(long)]
         session: Option<String>,
     },
+    /// Print a shell completion script for bash, zsh, fish or powershell.
+    Completion {
+        /// Target shell: bash, zsh, fish or powershell.
+        shell: String,
+    },
     /// Print version information.
     Version,
 }
@@ -318,6 +323,21 @@ enum SessionCmd {
         id: String,
         #[arg(long)]
         yes: bool,
+    },
+    /// Prune old sessions and their messages.
+    Gc {
+        /// Remove sessions not updated in this many days.
+        #[arg(long, default_value_t = 30)]
+        days: u32,
+        /// Always keep this many of the most recent sessions.
+        #[arg(long, default_value_t = 5)]
+        keep: usize,
+        /// Report what would be removed without deleting.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Copy a session into a child session at a message cutoff.
     Fork {
@@ -658,6 +678,7 @@ async fn run() -> Result<()> {
             println!("{}", outcome.notice());
             Ok(())
         }
+        Some(Commands::Completion { shell }) => cmd_completion(&shell),
         Some(Commands::Version) => {
             println!("D Agent {VERSION}");
             Ok(())
@@ -1116,6 +1137,79 @@ fn print_status(agent: &Agent, paths: &Paths) -> Result<()> {
     Ok(())
 }
 
+fn cmd_completion(shell: &str) -> Result<()> {
+    let root = Cli::command();
+    let commands: Vec<(String, String)> = root
+        .get_subcommands()
+        .filter(|command| !command.is_hide_set())
+        .map(|command| {
+            (
+                command.get_name().to_string(),
+                command
+                    .get_about()
+                    .map(|about| about.to_string().replace('\n', " ").replace('\'', ""))
+                    .unwrap_or_default(),
+            )
+        })
+        .collect();
+    let names = commands
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let script = match shell.trim().to_ascii_lowercase().as_str() {
+        "bash" => format!(
+            "# bash completion for d-agent\n\
+             _d_agent() {{\n\
+             \x20   local cur\n\
+             \x20   cur=\"${{COMP_WORDS[COMP_CWORD]}}\"\n\
+             \x20   if [ \"$COMP_CWORD\" -eq 1 ]; then\n\
+             \x20       COMPREPLY=( $(compgen -W \"{names}\" -- \"$cur\") )\n\
+             \x20   fi\n\
+             }}\n\
+             complete -F _d_agent d-agent\n"
+        ),
+        "zsh" => {
+            let entries = commands
+                .iter()
+                .map(|(name, about)| format!("    '{name}:{about}'"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!(
+                "#compdef d-agent\n_d_agent() {{\n  local -a commands\n  commands=(\n{entries}\n  )\n\
+                 \x20 _describe -t commands 'd-agent command' commands\n}}\n_d_agent \"$@\"\n"
+            )
+        }
+        "fish" => {
+            let mut script = String::from("complete -c d-agent -f\n");
+            for (name, about) in &commands {
+                script.push_str(&format!(
+                    "complete -c d-agent -n \"__fish_use_subcommand\" -a '{name}' -d '{about}'\n"
+                ));
+            }
+            script
+        }
+        "powershell" | "pwsh" => {
+            let list = commands
+                .iter()
+                .map(|(name, _)| format!("'{name}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "Register-ArgumentCompleter -Native -CommandName 'd-agent' -ScriptBlock {{\n\
+                 \x20   param($wordToComplete, $commandAst, $cursorPosition)\n\
+                 \x20   @({list}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{\n\
+                 \x20       [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)\n\
+                 \x20   }}\n\
+                 }}\n"
+            )
+        }
+        other => bail!("unsupported shell '{other}'; use bash, zsh, fish or powershell"),
+    };
+    print!("{script}");
+    Ok(())
+}
+
 fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
     let store = SessionStore::open(&paths.state_db())?;
     match cmd {
@@ -1216,6 +1310,28 @@ fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
             }
             store.delete_session(&id)?;
             println!("Deleted session {id}.");
+            Ok(())
+        }
+        SessionCmd::Gc {
+            days,
+            keep,
+            dry_run,
+            json,
+        } => {
+            let report = store.gc(days, keep, dry_run)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else if dry_run {
+                println!(
+                    "Would remove {} session(s), {} message(s), {} learning event(s).",
+                    report.sessions, report.messages, report.events
+                );
+            } else {
+                println!(
+                    "Removed {} session(s), {} message(s), {} learning event(s).",
+                    report.sessions, report.messages, report.events
+                );
+            }
             Ok(())
         }
         SessionCmd::Fork {

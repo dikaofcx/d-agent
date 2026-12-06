@@ -328,6 +328,7 @@ d-agent sessions export <session-id> --format md
 d-agent sessions export <session-id> --format json --out session.json
 d-agent sessions export <session-id> --format html --out session.html
 d-agent sessions fork <session-id> --at 12 --title "try another model"
+d-agent sessions gc --days 30 --keep 5 --dry-run
 ```
 
 `fork` copies the first `--at` messages into a child session (`parent_id`, platform
@@ -435,6 +436,7 @@ One fact lives in exactly one place. Task procedures do not go to memory; they g
 | --- | --- |
 | `files` | `read_file`, `write_file`, `patch_file`, `list_dir`, `search_files` (glob + grep) |
 | `utility` | `system_info` (OS, arch, shell, Termux, CPU count, paths) |
+| `git` | `git_status`, `git_diff` (read-only, capped, no shell or pager) |
 | `terminal` | `terminal` with timeout, output truncation and dangerous-command approval |
 | `web` | `web_fetch`, `web_search` with injection scanning |
 | `tasks` | `todo_write` persistent task list |
@@ -598,6 +600,8 @@ d-agent sessions search "migration"
 d-agent sessions show <session-id>
 d-agent sessions export <session-id> --format md
 d-agent sessions fork <session-id> --at 12
+d-agent sessions gc --days 30 --keep 5   # prune old transcripts
+d-agent completion bash > ~/.d-agent-completion.bash
 d-agent memory add "This repo uses pnpm, not npm"
 d-agent memory add --user "User prefers terse answers"
 d-agent memory consolidate            # dry run: duplicates, near-duplicates, budget

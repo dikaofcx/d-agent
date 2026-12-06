@@ -22,6 +22,52 @@ pub struct Session {
     pub compacted_through: Option<i64>,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct GcReport {
+    pub sessions: usize,
+    pub messages: usize,
+    pub events: usize,
+    pub dry_run: bool,
+}
+
+fn delete_session_rows(tx: &rusqlite::Transaction<'_>, fts: bool, session_id: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM messages_fts WHERE session_id=?1",
+        params![session_id],
+    )
+    .ok();
+    if !fts {
+        tx.execute(
+            "DELETE FROM messages_plain_search WHERE session_id=?1",
+            params![session_id],
+        )
+        .ok();
+    }
+    tx.execute(
+        "DELETE FROM messages WHERE session_id=?1",
+        params![session_id],
+    )?;
+    tx.execute(
+        "DELETE FROM turn_metrics WHERE session_id=?1",
+        params![session_id],
+    )?;
+    tx.execute(
+        "DELETE FROM learning_events WHERE session_id=?1",
+        params![session_id],
+    )?;
+    tx.execute("DELETE FROM todos WHERE session_id=?1", params![session_id])?;
+    tx.execute(
+        "DELETE FROM learning_state WHERE session_id=?1",
+        params![session_id],
+    )?;
+    tx.execute(
+        "UPDATE sessions SET parent_id=NULL WHERE parent_id=?1",
+        params![session_id],
+    )?;
+    tx.execute("DELETE FROM sessions WHERE id=?1", params![session_id])?;
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct ActiveHistory {
     pub summary: Option<String>,
@@ -409,30 +455,61 @@ impl SessionStore {
     pub fn delete_session(&self, session_id: &str) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM messages_fts WHERE session_id=?1",
-            params![session_id],
-        )
-        .ok();
-        if !self.fts {
-            tx.execute(
-                "DELETE FROM messages_plain_search WHERE session_id=?1",
-                params![session_id],
-            )
-            .ok();
-        }
-        tx.execute(
-            "DELETE FROM messages WHERE session_id=?1",
-            params![session_id],
-        )?;
-        tx.execute("DELETE FROM sessions WHERE id=?1", params![session_id])?;
-        tx.execute("DELETE FROM todos WHERE session_id=?1", params![session_id])?;
-        tx.execute(
-            "DELETE FROM learning_state WHERE session_id=?1",
-            params![session_id],
-        )?;
+        delete_session_rows(&tx, self.fts, session_id)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Prune sessions older than `older_than_days`, always keeping the newest
+    /// `keep_last`. Returns what was removed (or would be, with `dry_run`).
+    /// Fork children of pruned sessions survive with `parent_id` cleared.
+    pub fn gc(&self, older_than_days: u32, keep_last: usize, dry_run: bool) -> Result<GcReport> {
+        // `days = 0` means "no age floor": prune everything not protected by
+        // keep_last, which is what tests and manual cleanups want.
+        let cutoff = if older_than_days == 0 {
+            "9999-12-31T23:59:59Z".to_string()
+        } else {
+            (Utc::now() - chrono::Duration::days(older_than_days as i64))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        };
+        let mut conn = self.conn.lock().unwrap();
+        let ids: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM sessions
+                 WHERE updated_at < ?1
+                   AND id NOT IN (
+                       SELECT id FROM sessions ORDER BY updated_at DESC LIMIT ?2
+                   )
+                 ORDER BY updated_at ASC",
+            )?;
+            let rows = stmt.query_map(params![cutoff, keep_last as i64], |row| row.get(0))?;
+            rows.collect::<std::result::Result<Vec<String>, _>>()?
+        };
+        let count = |sql: &str, id: &str| -> Result<usize> {
+            let total: i64 = conn.query_row(sql, params![id], |row| row.get(0))?;
+            Ok(total.max(0) as usize)
+        };
+        let mut report = GcReport {
+            dry_run,
+            sessions: ids.len(),
+            ..GcReport::default()
+        };
+        for id in &ids {
+            report.messages += count("SELECT COUNT(*) FROM messages WHERE session_id=?1", id)?;
+            report.events += count(
+                "SELECT COUNT(*) FROM learning_events WHERE session_id=?1",
+                id,
+            )?;
+        }
+        if dry_run || ids.is_empty() {
+            return Ok(report);
+        }
+        let tx = conn.transaction()?;
+        for id in &ids {
+            delete_session_rows(&tx, self.fts, id)?;
+        }
+        tx.commit()?;
+        Ok(report)
     }
 
     pub fn append_message(&self, session_id: &str, msg: &Message) -> Result<i64> {
@@ -1125,5 +1202,30 @@ mod tests {
         assert_eq!(whole.title, "Alt model");
         assert_eq!(store.session_messages_all(&whole.id).unwrap().len(), 3);
         assert!(store.fork_session(&parent.id, Some(0), None).is_err());
+    }
+
+    #[test]
+    fn gc_prunes_sessions_but_keeps_the_newest() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let cwd = Path::new("/tmp");
+        for title in ["a", "b", "c"] {
+            let session = store
+                .create_session(title, "m", "p", cwd, "cli", None)
+                .unwrap();
+            store
+                .append_message(&session.id, &Message::user("hi"))
+                .unwrap();
+        }
+        let dry = store.gc(0, 1, true).unwrap();
+        assert!(dry.dry_run);
+        assert_eq!(dry.sessions, 2);
+        assert_eq!(dry.messages, 2);
+        assert_eq!(store.list_sessions(10, true).unwrap().len(), 3);
+
+        let report = store.gc(0, 1, false).unwrap();
+        assert_eq!(report.sessions, 2);
+        let remaining = store.list_sessions(10, true).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(store.message_count(&remaining[0].id).unwrap(), 1);
     }
 }

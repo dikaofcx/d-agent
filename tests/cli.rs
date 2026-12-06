@@ -46,6 +46,40 @@ fn offline_doctor_checks_use_local_provider() {
 }
 
 #[test]
+fn completion_scripts_list_subcommands() {
+    let home = TempDir::new().unwrap();
+    for (shell, marker) in [
+        ("bash", "complete -F _d_agent"),
+        ("zsh", "#compdef d-agent"),
+        ("fish", "complete -c d-agent"),
+        ("powershell", "Register-ArgumentCompleter"),
+    ] {
+        cli(&home)
+            .args(["completion", shell])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(marker))
+            .stdout(predicate::str::contains("sessions"));
+    }
+    cli(&home)
+        .args(["completion", "tcsh"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unsupported shell"));
+}
+
+#[test]
+fn sessions_gc_dry_run_reports_json_and_keeps_sessions() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args(["sessions", "gc", "--dry-run", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"sessions\": 0"))
+        .stdout(predicate::str::contains("\"dry_run\": true"));
+}
+
+#[test]
 fn memory_cli_roundtrip_persists_to_disk() {
     let home = TempDir::new().unwrap();
     cli(&home)
@@ -110,7 +144,8 @@ fn config_roundtrip_and_tools_listing() {
         .stdout(predicate::str::contains("read_file"))
         .stdout(predicate::str::contains("memory"))
         .stdout(predicate::str::contains("skill_manage"))
-        .stdout(predicate::str::contains("session_search"));
+        .stdout(predicate::str::contains("session_search"))
+        .stdout(predicate::str::contains("git_diff"));
 }
 
 #[test]
