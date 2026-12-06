@@ -149,10 +149,13 @@ impl ProviderChain {
         }
     }
 
+    /// The smallest window in the chain. A fallback provider with a smaller
+    /// window would overflow if the primary's larger window were reported.
     pub fn context_window(&self) -> usize {
         self.providers
-            .first()
+            .iter()
             .map(|p| p.context_window())
+            .min()
             .unwrap_or(128_000)
     }
 
@@ -401,6 +404,38 @@ mod tests {
         assert_eq!(xkey["x-api-key"], "secret");
         assert_eq!(xkey["anthropic-version"], "2023-06-01");
         assert!(xkey.get("authorization").is_none());
+    }
+
+    struct FixedProvider(usize);
+
+    #[async_trait]
+    impl Provider for FixedProvider {
+        fn name(&self) -> &str {
+            "fixed"
+        }
+
+        fn model(&self) -> &str {
+            "fixed-1"
+        }
+
+        fn context_window(&self) -> usize {
+            self.0
+        }
+
+        async fn complete(&self, _request: &ChatRequest) -> Result<ChatResponse, ProviderError> {
+            Err(ProviderError::fatal("unused"))
+        }
+    }
+
+    #[test]
+    fn chain_reports_the_smallest_vendor_window() {
+        let chain = ProviderChain::new(vec![
+            Arc::new(FixedProvider(200_000)),
+            Arc::new(FixedProvider(32_768)),
+            Arc::new(FixedProvider(128_000)),
+        ]);
+        assert_eq!(chain.context_window(), 32_768);
+        assert_eq!(ProviderChain::new(vec![]).context_window(), 128_000);
     }
 
     #[test]

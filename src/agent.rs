@@ -528,6 +528,15 @@ impl Agent {
             last_model = response.model.clone();
             let assistant = response.response;
             usage += assistant.usage.clone();
+            let budget = self.cfg.limits.max_tokens_per_turn;
+            if token_budget_exceeded(&usage, budget) {
+                let used = usage.prompt_tokens + usage.completion_tokens;
+                return Err(anyhow!(
+                    "turn token budget exceeded: {used} tokens used, \
+                     limits.max_tokens_per_turn = {budget}. The session is saved; raise the \
+                     limit to continue."
+                ));
+            }
             if let Some(reasoning) = &assistant.reasoning {
                 callbacks.on_reasoning(reasoning);
             }
@@ -832,6 +841,13 @@ impl DelegateRunner for SubagentRunner {
     }
 }
 
+/// True when a turn has spent more than its token budget. `0` disables the
+/// check. Prompt and completion are summed because some providers leave
+/// `total_tokens` at zero.
+pub(crate) fn token_budget_exceeded(usage: &Usage, limit: u64) -> bool {
+    limit > 0 && usage.prompt_tokens.saturating_add(usage.completion_tokens) > limit
+}
+
 fn summary_message(summary: &str) -> Message {
     Message::user(format!(
         "[Earlier conversation summary — older messages were compacted and remain searchable with \
@@ -990,6 +1006,33 @@ mod tests {
             quiet: true,
         };
         Agent::new_inner(cfg, paths.clone(), options, None, Some(chain), None).unwrap()
+    }
+
+    #[tokio::test]
+    async fn token_budget_stops_a_runaway_turn() {
+        let (_tmp, cfg, paths, mock, work) = setup(vec![text_response("too expensive")]);
+        let mut cfg = (*cfg).clone();
+        cfg.limits.max_tokens_per_turn = 10;
+        let mut agent = agent_with(Arc::new(cfg), &paths, &mock, &work, false);
+        let err = agent
+            .run_turn("hi", &RecordingCallbacks::default())
+            .await
+            .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("token budget exceeded"), "{text}");
+        assert!(text.contains("max_tokens_per_turn = 10"), "{text}");
+    }
+
+    #[test]
+    fn budget_check_ignores_zero_and_sums_usage() {
+        let usage = Usage {
+            prompt_tokens: 7,
+            completion_tokens: 5,
+            total_tokens: 0,
+        };
+        assert!(!token_budget_exceeded(&usage, 0));
+        assert!(!token_budget_exceeded(&usage, 12));
+        assert!(token_budget_exceeded(&usage, 11));
     }
 
     #[tokio::test]

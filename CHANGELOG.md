@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0 — 2026-12-06
+
+### Added
+
+- `limits.max_tokens_per_turn` (env `D_AGENT_MAX_TOKENS_PER_TURN`): stop a turn
+  once prompt + completion tokens cross the budget. The session is saved, so
+  raising the limit and resuming continues normally.
+
+### Fixed
+
+- The provider chain reported the first provider's context window; it now
+  reports the smallest window in the chain, so a fallback to a smaller model
+  cannot overflow the context after failover.
+
 ## 0.6.1 — 2026-12-06
 
 ### Fixed

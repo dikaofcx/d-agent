@@ -51,6 +51,7 @@ For the active provider, values are resolved in this order:
   "learning": {},
   "hooks": {},
   "security": {},
+  "limits": {},
   "ui": {}
 }
 ```
@@ -223,6 +224,14 @@ converted to the `servers` list on load:
 | `web_timeout_secs` | `30` | web fetch/search timeout |
 | `redact_secrets_in_logs` | `true` | redact secret-like values |
 
+### `limits`
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `max_tokens_per_turn` | `0` | prompt + completion tokens a single turn may spend; `0` disables. Checked locally after every model response, before tool calls continue. |
+
+A turn that crosses the limit stops with an error that names the limit; the session and all messages written so far are already saved, so raising the limit and resuming continues from that point.
+
 ### `ui`
 
 | Field | Default | Notes |
@@ -248,6 +257,7 @@ converted to the `servers` list on load:
 | `D_AGENT_API_KEY_ENV` | active provider key env name |
 | `D_AGENT_CONTEXT_WINDOW` | active provider window |
 | `D_AGENT_MAX_TURNS` | `agent.max_turns` |
+| `D_AGENT_MAX_TOKENS_PER_TURN` | `limits.max_tokens_per_turn` |
 | `D_AGENT_LEARNING` | `1/true/yes/on` enables learning; anything else disables |
 | `D_AGENT_APPROVAL` | `never`, `all`, otherwise `dangerous` |
 | `NO_COLOR` | disable ANSI color |

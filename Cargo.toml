@@ -1,6 +1,6 @@
 [package]
 name = "d-agent"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 rust-version = "1.85"
 description = "D Agent — a self-improving coding agent in Rust with a TUI, gateway, and universal providers."

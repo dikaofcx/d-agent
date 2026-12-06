@@ -578,6 +578,15 @@ impl Default for UiConfig {
     }
 }
 
+/// Local safety valves for spend. `0` disables a limit; checks run in the agent
+/// loop, so they apply to every provider including local ones.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LimitsConfig {
+    /// Maximum prompt + completion tokens a single turn may consume.
+    pub max_tokens_per_turn: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
@@ -587,6 +596,7 @@ pub struct Config {
     pub skills: SkillsConfig,
     pub learning: LearningConfig,
     pub security: SecurityConfig,
+    pub limits: LimitsConfig,
     pub hooks: HooksConfig,
     pub mcp: McpConfig,
     pub ui: UiConfig,
@@ -686,6 +696,7 @@ impl Config {
             skills: SkillsConfig::default(),
             learning: LearningConfig::default(),
             security: SecurityConfig::default(),
+            limits: LimitsConfig::default(),
             hooks: HooksConfig::default(),
             mcp: McpConfig::default(),
             ui: UiConfig::default(),
@@ -745,6 +756,11 @@ impl Config {
         if let Ok(v) = std::env::var("D_AGENT_MAX_TURNS") {
             if let Ok(n) = v.parse() {
                 self.agent.max_turns = n;
+            }
+        }
+        if let Ok(v) = std::env::var("D_AGENT_MAX_TOKENS_PER_TURN") {
+            if let Ok(n) = v.parse() {
+                self.limits.max_tokens_per_turn = n;
             }
         }
 
