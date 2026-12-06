@@ -7,6 +7,7 @@
 
 <br>
 
+[![Site](https://img.shields.io/badge/site-dikaofcx.github.io%2Fd--agent-d8ff3e)](https://dikaofcx.github.io/d-agent/)
 [![CI](https://github.com/dikaofcx/d-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/d-agent/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/dikaofcx/d-agent?color=35d6e8&label=release&logo=github)](https://github.com/dikaofcx/d-agent/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-35d6e8.svg)](LICENSE)
@@ -23,6 +24,8 @@ It works on real repositories, remembers what it learns, and turns recurring wor
 skills — through a TUI, a REPL, an OpenAI-compatible gateway, or an embeddable library.
 
 <sub>`d-agent` · one binary · no Python · no virtualenv · SQLite bundled</sub>
+
+<sub>Site: **[dikaofcx.github.io/d-agent](https://dikaofcx.github.io/d-agent/)** · Telegram [@dikaacode](https://t.me/dikaacode) · GitHub [@dikaofcx](https://github.com/dikaofcx) and [@obitoGlory](https://github.com/obitoGlory) · solo indie developer, no team, no company</sub>
 
 </div>
 

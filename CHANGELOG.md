@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.0 — 2026-12-06
+
+### Added
+
+- Project site at <https://dikaofcx.github.io/d-agent/>: a Vite + React + TypeScript
+  landing page on ThreeUI (`DimensionalField`, `BrandOrbs`, `ConnectivityGraph`,
+  `GradientBeamCta`) with the previous policy pages kept as static files under
+  `/legal/`, deployed by `.github/workflows/pages.yml`. Every claim on the page
+  points at the file that supports it.
+
 ## 0.10.0 — 2026-12-06
 
 ### Added

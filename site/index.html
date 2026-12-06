@@ -1,170 +1,18 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>D Agent — legal and privacy home</title>
-<meta name="description" content="D Agent is a coding agent in Rust. This site holds its policies, accessibility statement and data-request channel.">
-<link rel="stylesheet" href="styles.css">
-<script src="app.js" defer></script>
-</head>
-<body>
-<a class="skip-link" href="#main">Skip to main content</a>
-<header class="site">
-  <div class="wrap">
-    <a class="brand" href="index.html">D<span>·</span>Agent</a>
-    <nav aria-label="Site">
-      <ul>
-        <li><a href="index.html">Home</a></li>
-        <li><a href="privacy.html">Privacy</a></li>
-        <li><a href="terms.html">Terms</a></li>
-        <li><a href="refunds.html">Refunds</a></li>
-        <li><a href="cookies.html">Cookies</a></li>
-        <li><a href="accessibility.html">Accessibility</a></li>
-        <li><a href="data-requests.html">Data requests</a></li>
-      </ul>
-    </nav>
-  </div>
-</header>
-
-<main id="main" class="wrap">
-  <h1>D Agent</h1>
-  <p class="lede">A coding agent written in Rust. It runs on your machine, keeps its state in a
-  local SQLite database, and talks only to the model provider you configure.</p>
-
-  <div class="grid">
-    <section class="card" aria-labelledby="free">
-      <h2 id="free">Free, with no paid tier</h2>
-      <p>The source is MIT licensed. There is no subscription, no seat count, no in-app purchase.
-      Provider usage is billed by the provider you point it at, at their prices.</p>
-    </section>
-    <section class="card" aria-labelledby="local">
-      <h2 id="local">Local by default</h2>
-      <p>Sessions, memory, skills and logs live under <code>~/.d-agent</code>. The gateway binds
-      <code>127.0.0.1</code> unless you change it, and <code>/v1</code> routes accept a bearer
-      token.</p>
-    </section>
-    <section class="card" aria-labelledby="quiet">
-      <h2 id="quiet">No telemetry</h2>
-      <p>The binary contains no analytics, crash reporting or update pings. This website loads no
-      third-party scripts and sets no cookies.</p>
-    </section>
-  </div>
-
-  <h2>What is on this site</h2>
-  <ul class="checks">
-    <li><a href="privacy.html">Privacy policy</a> — what the software stores, where, and how to erase it.</li>
-    <li><a href="terms.html">Terms of service</a> — the MIT licence and the rules for the gateway.</li>
-    <li><a href="refunds.html">Refund policy</a> — there are no payments to refund, stated plainly.</li>
-    <li><a href="cookies.html">Cookie policy</a> — zero cookies, one optional local preference.</li>
-    <li><a href="accessibility.html">Accessibility statement</a> — keyboard support, contrast, alt text.</li>
-    <li><a href="data-requests.html">Data requests</a> — local deletion commands and a public request form.</li>
-  </ul>
-
-  <figure>
-    <svg viewBox="0 0 720 190" role="img" aria-labelledby="arch-title arch-desc">
-      <title id="arch-title">Where data goes when d-agent runs</title>
-      <desc id="arch-desc">Your terminal or the local gateway sends a prompt to the agent loop, which
-      reads and writes the local state database and forwards the prompt to the model provider you
-      configured. No D Agent server sits in the middle.</desc>
-      <g fill="none" stroke="#4fd1e0" stroke-width="2">
-        <rect x="8" y="55" width="170" height="70" rx="8" fill="#131a22"/>
-        <rect x="275" y="55" width="170" height="70" rx="8" fill="#131a22"/>
-        <rect x="542" y="55" width="170" height="70" rx="8" fill="#131a22"/>
-        <path d="M178 90 H275" marker-end="url(#arrow)"/>
-        <path d="M445 90 H542" marker-end="url(#arrow)"/>
-        <path d="M360 125 V165" marker-end="url(#arrow)"/>
-      </g>
-      <defs>
-        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M0 0 L10 5 L0 10 z" fill="#4fd1e0"/>
-        </marker>
-      </defs>
-      <g fill="#e8eef5" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" text-anchor="middle">
-        <text x="93" y="84">Your terminal</text>
-        <text x="93" y="105" fill="#a7b4c2" font-size="12">CLI · TUI · gateway</text>
-        <text x="360" y="84">Agent loop</text>
-        <text x="360" y="105" fill="#a7b4c2" font-size="12">tools · approvals</text>
-        <text x="627" y="84">Provider endpoint</text>
-        <text x="627" y="105" fill="#a7b4c2" font-size="12">the one you configure</text>
-        <text x="360" y="185" fill="#a7b4c2" font-size="12">local ~/.d-agent/state.db</text>
-      </g>
-    </svg>
-    <figcaption>Prompts leave your machine only toward the provider endpoint you configure. There is
-    no D Agent relay, account or cloud sync.</figcaption>
-  </figure>
-
-  <h2>Claims and their evidence</h2>
-  <p>Every statement on this site can be checked against the repository. Nothing here is a
-  testimonial, a rating or a projection.</p>
-  <table>
-    <thead>
-      <tr><th scope="col">Claim</th><th scope="col">Check it</th></tr>
-    </thead>
-    <tbody>
-      <tr><td>MIT licence</td><td><a href="https://github.com/dikaofcx/d-agent/blob/main/LICENSE">LICENSE</a></td></tr>
-      <tr><td>Written in Rust</td><td><a href="https://github.com/dikaofcx/d-agent/blob/main/Cargo.toml">Cargo.toml</a></td></tr>
-      <tr><td>Sessions stored in local SQLite</td><td><a href="https://github.com/dikaofcx/d-agent/blob/main/src/session.rs">src/session.rs</a></td></tr>
-      <tr><td>Gateway defaults to loopback</td><td><a href="https://github.com/dikaofcx/d-agent/blob/main/docs/GATEWAY.md">docs/GATEWAY.md</a></td></tr>
-      <tr><td>No telemetry dependency</td><td><a href="https://github.com/dikaofcx/d-agent/blob/main/Cargo.toml">Cargo.toml</a> — no analytics or crash-report crate</td></tr>
-    </tbody>
-  </table>
-
-  <h2>No reviews, no hidden fees</h2>
-  <p>This project publishes no customer reviews, ratings, logos or case studies. None exist to
-  show. There is no price list: the software is free to use and modify under the MIT licence. If a
-  page anywhere claims a fee for D Agent itself, it is not from this project.</p>
-
-  <h2>Business details</h2>
-  <table>
-    <thead>
-      <tr><th scope="col">Item</th><th scope="col">Detail</th></tr>
-    </thead>
-    <tbody>
-      <tr><td>Operator</td><td>D Agent contributors</td></tr>
-      <tr><td>Legal form</td><td>Unincorporated open-source project; no registered company</td></tr>
-      <tr><td>Trading name</td><td>D Agent</td></tr>
-      <tr><td>Postal address</td><td>None — the project has no premises</td></tr>
-      <tr><td>Phone</td><td>None</td></tr>
-      <tr><td>VAT / tax ID</td><td>None; no sales are made</td></tr>
-      <tr><td>Licence</td><td>MIT</td></tr>
-      <tr><td>Contact</td><td><a href="https://github.com/dikaofcx/d-agent/issues">GitHub issues</a>, the support channel</td></tr>
-    </tbody>
-  </table>
-</main>
-
-<footer class="site">
-  <div class="wrap">
-    <div class="cols">
-      <section aria-labelledby="f-policies">
-        <h2 id="f-policies">Policies</h2>
-        <ul>
-          <li><a href="privacy.html">Privacy</a></li>
-          <li><a href="terms.html">Terms</a></li>
-          <li><a href="refunds.html">Refunds</a></li>
-          <li><a href="cookies.html">Cookies</a></li>
-          <li><a href="accessibility.html">Accessibility</a></li>
-        </ul>
-      </section>
-      <section aria-labelledby="f-project">
-        <h2 id="f-project">Project</h2>
-        <ul>
-          <li><a href="https://github.com/dikaofcx/d-agent">Repository</a></li>
-          <li><a href="https://github.com/dikaofcx/d-agent/blob/main/LICENSE">MIT licence</a></li>
-          <li><a href="https://github.com/dikaofcx/d-agent/blob/main/THIRD_PARTY_LICENSES.md">Third-party licences</a></li>
-          <li><a href="data-requests.html">Data requests</a></li>
-          <li><a href="data-requests.html#unsubscribe">Unsubscribe</a></li>
-        </ul>
-      </section>
-      <section aria-labelledby="f-who">
-        <h2 id="f-who">Who runs this</h2>
-        <p>D Agent contributors. Open-source project, no registered company, no postal address.
-        Contact via <a href="https://github.com/dikaofcx/d-agent/issues">GitHub issues</a>.</p>
-      </section>
-    </div>
-    <p class="legal-note">This site is static, sets no cookies and loads nothing from other
-    domains. <a href="cookies.html">Details</a>.</p>
-  </div>
-</footer>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#05060a" />
+    <title>D Agent — a self-improving coding agent in Rust</title>
+    <meta
+      name="description"
+      content="D Agent is a solo-built coding agent in Rust: a full-screen TUI, an OpenAI-compatible gateway, persistent memory and skills, and one binary. MIT licensed."
+    />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
 </html>
