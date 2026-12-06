@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.0 — 2026-12-06
+
+### Added
+
+- TUI input: bracketed paste (one event, CRLF normalized, 100k character cap,
+  single undo step), undo/redo (`Ctrl+Z` / `Ctrl+Y`) with typing-run grouping,
+  and kill-line editing (`Ctrl+K`, `Ctrl+U`).
+
 ## 0.9.0 — 2026-12-06
 
 ### Changed

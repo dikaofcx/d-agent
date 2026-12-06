@@ -18,8 +18,8 @@ use crate::util::truncate_chars;
 use anyhow::{bail, Context, Result};
 use crossterm::{
     event::{
-        DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent,
-        KeyEventKind, KeyModifiers, MouseEventKind,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -146,6 +146,21 @@ struct TranscriptEntry {
     text: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditKind {
+    Insert,
+    DeleteBack,
+    DeleteForward,
+    Paste,
+    Other,
+}
+
+#[derive(Debug, Clone)]
+struct InputSnapshot {
+    text: String,
+    cursor: usize,
+}
+
 #[derive(Debug, Default)]
 struct InputState {
     text: String,
@@ -153,9 +168,104 @@ struct InputState {
     history: Vec<String>,
     history_pos: Option<usize>,
     draft: String,
+    undo: Vec<InputSnapshot>,
+    redo: Vec<InputSnapshot>,
+    last_edit: Option<EditKind>,
 }
 
 impl InputState {
+    fn snapshot(&self) -> InputSnapshot {
+        InputSnapshot {
+            text: self.text.clone(),
+            cursor: self.cursor,
+        }
+    }
+
+    /// Records one undo step per continuous edit run: typing ten characters is
+    /// one undo, and moving the cursor starts a new run.
+    fn begin_edit(&mut self, kind: EditKind) {
+        if self.last_edit != Some(kind) {
+            self.undo.push(self.snapshot());
+            if self.undo.len() > 200 {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
+        self.last_edit = Some(kind);
+    }
+
+    fn restore(&mut self, snapshot: InputSnapshot) {
+        self.text = snapshot.text;
+        self.cursor = snapshot.cursor.min(self.text.chars().count());
+        self.history_pos = None;
+        self.last_edit = None;
+    }
+
+    fn undo(&mut self) {
+        let Some(snapshot) = self.undo.pop() else {
+            return;
+        };
+        self.redo.push(self.snapshot());
+        self.restore(snapshot);
+    }
+
+    fn redo(&mut self) {
+        let Some(snapshot) = self.redo.pop() else {
+            return;
+        };
+        self.undo.push(self.snapshot());
+        self.restore(snapshot);
+    }
+
+    /// Inserts a whole paste as one undo step and normalizes line endings.
+    fn insert_text(&mut self, text: &str) {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        if normalized.is_empty() {
+            return;
+        }
+        self.begin_edit(EditKind::Paste);
+        let at = self.byte_index(self.cursor);
+        self.text.insert_str(at, &normalized);
+        self.cursor += normalized.chars().count();
+        self.history_pos = None;
+    }
+
+    /// Deletes from the cursor to the end of the line, or the newline itself
+    /// when the cursor already sits at the line end.
+    fn kill_line(&mut self) {
+        let at = self.byte_index(self.cursor);
+        let rest = &self.text[at..];
+        let mut end = rest
+            .find('\n')
+            .map(|offset| at + offset)
+            .unwrap_or(self.text.len());
+        if end == at && rest.starts_with('\n') {
+            end += 1;
+        }
+        if end == at {
+            return;
+        }
+        self.begin_edit(EditKind::Other);
+        self.text.replace_range(at..end, "");
+        self.history_pos = None;
+    }
+
+    /// Deletes from the beginning of the current line to the cursor.
+    fn kill_to_start(&mut self) {
+        let at = self.byte_index(self.cursor);
+        if at == 0 {
+            return;
+        }
+        let start = self.text[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        if start == at {
+            return;
+        }
+        self.begin_edit(EditKind::Other);
+        self.text.replace_range(start..at, "");
+        self.cursor = self.text[..start].chars().count();
+        self.history_pos = None;
+    }
+
     fn byte_index(&self, char_index: usize) -> usize {
         self.text
             .char_indices()
@@ -165,6 +275,7 @@ impl InputState {
     }
 
     fn insert_char(&mut self, ch: char) {
+        self.begin_edit(EditKind::Insert);
         let at = self.byte_index(self.cursor);
         self.text.insert(at, ch);
         self.cursor += 1;
@@ -179,6 +290,7 @@ impl InputState {
         if self.cursor == 0 {
             return;
         }
+        self.begin_edit(EditKind::DeleteBack);
         let end = self.byte_index(self.cursor);
         let start = self.byte_index(self.cursor - 1);
         self.text.replace_range(start..end, "");
@@ -190,6 +302,7 @@ impl InputState {
         if self.cursor >= self.text.chars().count() {
             return;
         }
+        self.begin_edit(EditKind::DeleteForward);
         let start = self.byte_index(self.cursor);
         let end = self.byte_index(self.cursor + 1);
         self.text.replace_range(start..end, "");
@@ -198,10 +311,12 @@ impl InputState {
 
     fn left(&mut self) {
         self.cursor = self.cursor.saturating_sub(1);
+        self.last_edit = None;
     }
 
     fn right(&mut self) {
         self.cursor = (self.cursor + 1).min(self.text.chars().count());
+        self.last_edit = None;
     }
 
     fn home(&mut self) {
@@ -210,6 +325,7 @@ impl InputState {
             .rfind('\n')
             .map(|i| before[..i].chars().count() + 1)
             .unwrap_or(0);
+        self.last_edit = None;
     }
 
     fn end(&mut self) {
@@ -218,6 +334,7 @@ impl InputState {
             Some(offset) => self.cursor + after[..offset].chars().count(),
             None => self.text.chars().count(),
         };
+        self.last_edit = None;
     }
 
     fn line_and_column(&self) -> (usize, usize) {
@@ -232,6 +349,9 @@ impl InputState {
         self.cursor = 0;
         self.history_pos = None;
         self.draft.clear();
+        self.undo.clear();
+        self.redo.clear();
+        self.last_edit = None;
         text
     }
 
@@ -239,6 +359,9 @@ impl InputState {
         self.text = text.into();
         self.cursor = self.text.chars().count();
         self.history_pos = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.last_edit = None;
     }
 
     fn remember(&mut self, text: String) {
@@ -567,8 +690,13 @@ impl TerminalSession {
     fn enter() -> Result<Self> {
         enable_raw_mode().context("enabling raw mode")?;
         let mut out = stdout();
-        execute!(out, EnterAlternateScreen, EnableMouseCapture)
-            .context("entering alternate screen")?;
+        execute!(
+            out,
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste
+        )
+        .context("entering alternate screen")?;
         let backend = CrosstermBackend::new(out);
         let terminal = Terminal::new(backend).context("creating terminal")?;
         Ok(Self { terminal })
@@ -581,7 +709,8 @@ impl Drop for TerminalSession {
         let _ = execute!(
             self.terminal.backend_mut(),
             LeaveAlternateScreen,
-            DisableMouseCapture
+            DisableMouseCapture,
+            DisableBracketedPaste
         );
         let _ = self.terminal.show_cursor();
     }
@@ -592,6 +721,19 @@ impl App {
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 self.handle_key(key, tx).await;
+            }
+            // With bracketed paste enabled the terminal sends the whole paste
+            // as one event instead of a burst of key presses.
+            Event::Paste(text) => {
+                const MAX_PASTE_CHARS: usize = 100_000;
+                let text = if text.chars().count() > MAX_PASTE_CHARS {
+                    text.chars().take(MAX_PASTE_CHARS).collect::<String>()
+                } else {
+                    text
+                };
+                self.input.insert_text(&text);
+                self.popup_index = 0;
+                self.popup_dismissed = true;
             }
             Event::Mouse(mouse) => match mouse.kind {
                 MouseEventKind::ScrollUp => {
@@ -614,6 +756,22 @@ impl App {
     async fn handle_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<TuiEvent>) {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
+                KeyCode::Char('z') => {
+                    self.input.undo();
+                    return;
+                }
+                KeyCode::Char('y') => {
+                    self.input.redo();
+                    return;
+                }
+                KeyCode::Char('k') => {
+                    self.input.kill_line();
+                    return;
+                }
+                KeyCode::Char('u') => {
+                    self.input.kill_to_start();
+                    return;
+                }
                 KeyCode::Char('c') | KeyCode::Char('d') => {
                     if self.busy {
                         if let Some(task) = self.turn_task.take() {
@@ -1383,7 +1541,7 @@ impl App {
         let hint = if self.busy {
             "working… · Ctrl+C cancels · PgUp/PgDn scroll"
         } else if self.follow {
-            "Enter send · Shift+Enter newline · / commands · Ctrl+C quit · PgUp/PgDn scroll"
+            "Enter send · Shift+Enter newline · Ctrl+Z undo · / commands · Ctrl+C quit"
         } else {
             "scrolled up · PgDn to follow · Enter send · Ctrl+C quit"
         };
@@ -1445,6 +1603,78 @@ mod tests {
         assert_eq!(input.text, "another");
         input.history_next();
         assert_eq!(input.text, "draft");
+    }
+
+    #[test]
+    fn paste_is_one_undo_step_and_normalizes_newlines() {
+        let mut input = InputState::default();
+        input.set_text("keep ");
+        input.insert_text("a\r\nb\rc");
+        assert_eq!(input.text, "keep a\nb\nc");
+        assert_eq!(input.cursor, 10);
+        input.undo();
+        assert_eq!(input.text, "keep ");
+        assert_eq!(input.cursor, 5);
+        input.redo();
+        assert_eq!(input.text, "keep a\nb\nc");
+    }
+
+    #[test]
+    fn typing_runs_are_grouped_into_one_undo_step() {
+        let mut input = InputState::default();
+        for ch in "abc".chars() {
+            input.insert_char(ch);
+        }
+        input.undo();
+        assert_eq!(input.text, "");
+        assert_eq!(input.cursor, 0);
+        input.redo();
+        assert_eq!(input.text, "abc");
+        assert_eq!(input.cursor, 3);
+    }
+
+    #[test]
+    fn cursor_movement_starts_a_new_undo_step() {
+        let mut input = InputState::default();
+        input.insert_char('a');
+        input.insert_char('b');
+        input.left();
+        input.insert_char('X');
+        assert_eq!(input.text, "aXb");
+        input.undo();
+        assert_eq!(input.text, "ab");
+        input.undo();
+        assert_eq!(input.text, "");
+    }
+
+    #[test]
+    fn backspace_runs_are_grouped() {
+        let mut input = InputState::default();
+        input.set_text("ab");
+        input.backspace();
+        input.backspace();
+        assert_eq!(input.text, "");
+        input.undo();
+        assert_eq!(input.text, "ab");
+        assert_eq!(input.cursor, 2);
+    }
+
+    #[test]
+    fn kill_line_and_kill_to_start_are_undoable() {
+        let mut input = InputState::default();
+        input.set_text("hello\nworld");
+        input.home();
+        input.kill_line();
+        assert_eq!(input.text, "hello\n");
+        input.undo();
+        assert_eq!(input.text, "hello\nworld");
+
+        input.end();
+        input.kill_to_start();
+        assert_eq!(input.text, "hello\n");
+        assert_eq!(input.cursor, 6);
+        input.undo();
+        assert_eq!(input.text, "hello\nworld");
     }
 
     #[test]

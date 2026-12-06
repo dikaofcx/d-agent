@@ -52,11 +52,20 @@ is truncated for display but remains complete in the session transcript.
 | `PgUp` / `PgDn` | scroll the transcript |
 | mouse wheel | scroll the transcript |
 | `Esc` | dismiss the command palette |
+| `Ctrl+Z` | undo the last edit run |
+| `Ctrl+Y` | redo |
+| `Ctrl+K` | kill from the cursor to the end of the line (newline when already there) |
+| `Ctrl+U` | kill from the start of the line to the cursor |
 | `Ctrl+C` | cancel the running turn; quit when idle |
 | `Ctrl+D` | cancel the running turn; quit when idle |
 
 When the palette is open, typing a complete command and pressing `Enter` runs it immediately; `Tab`
 or `Enter` on a partial command fills it in.
+
+Bracketed paste is enabled: pasting a block of text arrives as one event instead of a burst of key
+presses, CRLF is normalized to `\n`, the whole paste is a single undo step, and anything beyond
+100,000 characters is truncated rather than freezing the editor. Typing runs group into one undo
+step; moving the cursor or running a kill starts a new one.
 
 ## Commands
 
