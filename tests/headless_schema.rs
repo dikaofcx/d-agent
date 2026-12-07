@@ -15,10 +15,15 @@ use std::sync::Arc;
 use tempfile::TempDir;
 
 const SCHEMA: &str = include_str!("../docs/headless-events.schema.json");
+const RUN_JSON_SCHEMA: &str = include_str!("../docs/run-json.schema.json");
+
+fn schema(source: &str) -> jsonschema::Validator {
+    let schema: Value = serde_json::from_str(source).unwrap();
+    jsonschema::validator_for(&schema).expect("the published schema compiles")
+}
 
 fn validator() -> jsonschema::Validator {
-    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
-    jsonschema::validator_for(&schema).expect("the published schema compiles")
+    schema(SCHEMA)
 }
 
 fn parse(stdout: &[u8]) -> Vec<Value> {
@@ -54,8 +59,8 @@ fn cli(home: &TempDir) -> Command {
     cmd
 }
 
-/// One `run --jsonl` against the stub provider.
-fn jsonl_run(home: &TempDir, base_url: &str, prompt: &str) -> Output {
+/// One `run` against the stub provider in the requested output mode.
+fn machine_run(home: &TempDir, base_url: &str, mode: &str, prompt: &str) -> Output {
     cli(home)
         .args([
             "--endpoint",
@@ -68,7 +73,7 @@ fn jsonl_run(home: &TempDir, base_url: &str, prompt: &str) -> Output {
             "stub-model",
             "--no-learning",
             "run",
-            "--jsonl",
+            mode,
             prompt,
         ])
         .output()
@@ -87,7 +92,7 @@ fn a_real_run_matches_the_schema() {
     let validator = validator();
     let (base_url, requests) = stub_provider("sudo -n true");
     let home = TempDir::new().unwrap();
-    let output = jsonl_run(&home, &base_url, "check the sudo policy");
+    let output = machine_run(&home, &base_url, "--jsonl", "check the sudo policy");
     assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
     assert_eq!(
         requests.load(Ordering::SeqCst),
@@ -148,7 +153,7 @@ fn tool_output_streams_before_the_tool_ends() {
     let validator = validator();
     let (base_url, _requests) = stub_provider("echo streamed");
     let home = TempDir::new().unwrap();
-    let output = jsonl_run(&home, &base_url, "stream the output");
+    let output = machine_run(&home, &base_url, "--jsonl", "stream the output");
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
 
     let events = parse(&output.stdout);
@@ -175,6 +180,26 @@ fn tool_output_streams_before_the_tool_ends() {
         .collect();
     assert_eq!(streamed.trim(), "streamed");
     assert_eq!(names.last().unwrap(), "run.end");
+}
+
+/// `run --json` prints one object instead of a stream; it must match its own
+/// published schema, and that schema is checked here next to the JSONL one.
+#[test]
+fn run_json_payload_matches_its_schema() {
+    let validator = schema(RUN_JSON_SCHEMA);
+    let (base_url, _requests) = stub_provider("echo streamed");
+    let home = TempDir::new().unwrap();
+    let output = machine_run(&home, &base_url, "--json", "stream the output");
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+
+    let payload: Value = serde_json::from_slice(&output.stdout).expect("stdout is one JSON object");
+    if let Err(error) = validator.validate(&payload) {
+        panic!("`run --json` payload does not match the published schema: {error}\n{payload}");
+    }
+    assert_eq!(payload["text"], "Done.");
+    assert_eq!(payload["tool_calls"], 1);
+    assert_eq!(payload["learning"], Value::Null);
+    assert!(payload["session_id"].as_str().unwrap().starts_with("ses_"));
 }
 
 /// The remaining events have no cheap end-to-end trigger, so they are produced

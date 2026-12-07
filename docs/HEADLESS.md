@@ -10,9 +10,10 @@ d-agent run --jsonl "summarize the diff" > events.jsonl
 echo $?   # 0 finished, 1 failed, 2 bad usage, 3 approvals denied
 ```
 
-`--json` is unchanged: one pretty-printed object when the run ends. It cannot
-be combined with `--jsonl`. Machine mode still writes warnings and hook
-failures to stderr; stdout is only events.
+`--json` is unchanged: one pretty-printed object when the run ends, published as
+[`docs/run-json.schema.json`](run-json.schema.json). It cannot be combined with
+`--jsonl`. Machine mode still writes warnings and hook failures to stderr;
+stdout is only events.
 
 ## Envelope
 
@@ -119,16 +120,24 @@ Exactly one per run, after all other events:
 
 ## Schema
 
-`schema: 1` is published as JSON Schema 2020-12 in
-[`docs/headless-events.schema.json`](headless-events.schema.json). Every line
-validates against it: `schema`, `event` and `ts` are always present, `session_id`
-once a session exists, and the fields an event requires are always there with
-the documented type. Fields may be added without a version bump, so consumers
+Both machine outputs have a published JSON Schema (2020-12):
+
+| Output | Schema |
+| --- | --- |
+| `run --jsonl`, one event per line | [`docs/headless-events.schema.json`](headless-events.schema.json) |
+| `run --json`, one result object | [`docs/run-json.schema.json`](run-json.schema.json) |
+
+The event schema describes `schema: 1`: `schema`, `event` and `ts` are always
+present, `session_id` once a session exists, and the fields an event requires
+are always there with the documented type. The `--json` object carries no
+version field of its own; the published file is version 1 of that shape.
+Fields may be added to either output without a version bump, so consumers
 should ignore keys they do not know.
 
 CI runs `tests/headless_schema.rs`, which drives a real `run --jsonl` against a
 stub provider and checks that stream, a failure stream and the notice events
-against the published file, so the schema cannot drift from the code.
+against the event schema, plus a real `run --json` against the result schema,
+so neither can drift from the code.
 
 ## Exit codes
 

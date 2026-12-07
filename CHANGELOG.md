@@ -25,10 +25,11 @@
   (stdout and stderr chunks between `tool.start` and `tool.end`, capped at
   65,536 characters per call), so a long command is visible in CI logs while it
   runs. Interactive front ends are unchanged.
-- Published JSON Schema for the headless stream
-  (`docs/headless-events.schema.json`, schema 1), validated in CI by
-  `tests/headless_schema.rs` against a real run, a failure stream and the notice
-  events. A CI job also runs the composite action against `v0.12.0` on Linux,
+- Published JSON Schema for both machine outputs: the headless stream
+  (`docs/headless-events.schema.json`, schema 1) and the `run --json` result
+  (`docs/run-json.schema.json`). CI validates them in `tests/headless_schema.rs`
+  against a real run, a failure stream, the notice events and a `--json`
+  payload. A CI job also runs the composite action against `v0.12.0` on Linux,
   macOS and Windows so a broken release asset fails before the next release.
 - Composite GitHub Action (`action.yml`) that downloads the matching release,
   runs a prompt headlessly, writes `events.jsonl` and exposes `exit-code`,

@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/dikaofcx/d-agent/main/docs/run-json.schema.json",
+  "title": "D Agent `run --json` result (version 1)",
+  "description": "The single pretty-printed object `d-agent run --json` writes to stdout when the turn finishes. It carries the same fields as the `run.end` JSONL event, plus the session id, and no version field of its own: this document is version 1 of that shape. Fields may be added without a new version, so consumers should ignore keys they do not know.",
+  "type": "object",
+  "required": [
+    "session_id",
+    "text",
+    "turns",
+    "tool_calls",
+    "provider",
+    "model",
+    "duration_ms",
+    "usage",
+    "learning"
+  ],
+  "properties": {
+    "session_id": { "type": "string" },
+    "text": {
+      "type": "string",
+      "description": "The final answer. `--json` only prints a success, so this is never empty."
+    },
+    "turns": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Provider rounds in the turn."
+    },
+    "tool_calls": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Tool calls the turn executed."
+    },
+    "provider": { "type": "string" },
+    "model": { "type": "string" },
+    "duration_ms": { "type": "integer", "minimum": 0 },
+    "usage": {
+      "type": "object",
+      "required": ["prompt_tokens", "completion_tokens", "total_tokens"],
+      "properties": {
+        "prompt_tokens": { "type": "integer", "minimum": 0 },
+        "completion_tokens": { "type": "integer", "minimum": 0 },
+        "total_tokens": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "learning": {
+      "description": "The learning review result, or null when no review ran.",
+      "type": ["object", "null"],
+      "required": ["ran", "reason", "changes", "prompt_tokens", "completion_tokens"],
+      "properties": {
+        "ran": { "type": "boolean" },
+        "reason": { "type": "string" },
+        "changes": { "type": "array", "items": { "type": "string" } },
+        "prompt_tokens": { "type": "integer", "minimum": 0 },
+        "completion_tokens": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}
