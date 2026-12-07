@@ -50,7 +50,9 @@ else
   fi
   curl -fsSL -o "$dir/$asset" "$url" ||
     fail "could not download $asset from $repo${tag:+ at $tag}"
-  tar -xzf "$dir/$asset" -C "$dir" || fail "could not extract $asset"
+  # Extract from inside the directory: on Windows runners an absolute
+  # `D:\...` path makes tar treat the drive letter as a remote host.
+  (cd "$dir" && tar -xzf "$asset") || fail "could not extract $asset"
   binary="$dir/d-agent"
   [ -f "$dir/d-agent.exe" ] && binary="$dir/d-agent.exe"
   chmod +x "$binary" 2>/dev/null || true

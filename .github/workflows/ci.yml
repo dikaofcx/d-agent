@@ -40,11 +40,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      # Pinned on purpose: this proves the released archive still downloads,
-      # extracts and runs on every runner we publish for. There is no API key,
-      # so the run must fail with exit code 1 and a `config` error — what
-      # matters is that the asset itself worked. Bump the tag with the release.
-      - uses: dikaofcx/d-agent@v0.12.0
+      - uses: actions/checkout@v5
+      # The action in this checkout runs against the pinned release, so a
+      # missing or renamed asset fails here before the next release. There is
+      # no API key, so the run must fail with exit code 1 and a `config`
+      # error — what matters is that the archive downloaded and ran. Bump the
+      # pinned version when a newer release should be exercised.
+      - uses: ./
         id: agent
         continue-on-error: true
         with:
