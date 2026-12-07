@@ -24,7 +24,7 @@ jobs:
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             binary: d-agent
-          - os: macos-13
+          - os: macos-15-intel # macos-13 was retired on 2025-12-04
             target: x86_64-apple-darwin
             binary: d-agent
           - os: macos-latest
