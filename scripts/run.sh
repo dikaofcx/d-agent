@@ -4,7 +4,8 @@
 set -uo pipefail
 
 repo="${ACTION_REPOSITORY:-dikaofcx/d-agent}"
-events="${RUNNER_TEMP:-/tmp}/d-agent-events.jsonl"
+temp="${RUNNER_TEMP:-/tmp}"
+events="$temp/d-agent-events.jsonl"
 : >"$events"
 
 write_output() {
@@ -16,59 +17,40 @@ write_output() {
   } >>"${GITHUB_OUTPUT:-/dev/null}"
 }
 
-case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) target="x86_64-unknown-linux-gnu" ;;
-  Linux-aarch64 | Linux-arm64) target="aarch64-unknown-linux-gnu" ;;
-  Darwin-arm64) target="aarch64-apple-darwin" ;;
-  Darwin-x86_64) target="x86_64-apple-darwin" ;;
-  MINGW* | MSYS* | CYGWIN*) target="x86_64-pc-windows-msvc" ;;
-  *)
-    echo "d-agent: unsupported runner $(uname -s)-$(uname -m); set the binary input" >&2
-    write_output exit-code 1
-    write_output events "$events"
-    exit 1
-    ;;
-esac
+fail() {
+  echo "d-agent: $*" >&2
+  write_output exit-code 1
+  write_output events "$events"
+  exit 1
+}
 
 binary="${INPUT_BINARY:-}"
 if [ -n "$binary" ]; then
-  if [ ! -x "$binary" ]; then
-    echo "d-agent: binary input '$binary' is not executable" >&2
-    write_output exit-code 1
-    write_output events "$events"
-    exit 1
-  fi
+  [ -x "$binary" ] || fail "binary input '$binary' is not executable"
 else
-  release="${INPUT_VERSION:-}"
-  if [ -z "$release" ]; then
-    auth=()
-    [ -n "${GH_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $GH_TOKEN")
-    release="$(curl -fsSL "${auth[@]}" \
-      "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null \
-      | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-      | head -n 1)"
-    if [ -z "$release" ]; then
-      echo "d-agent: no release found for ${repo}; set the version input or pass a binary" >&2
-      write_output exit-code 1
-      write_output events "$events"
-      exit 1
-    fi
-  fi
-  asset="${repo}/releases/download/${release}/d-agent-${target}.tar.gz"
-  archive="${RUNNER_TEMP:-/tmp}/d-agent-${release}-${target}.tar.gz"
-  extract="${RUNNER_TEMP:-/tmp}/d-agent-${release}"
-  auth=()
-  [ -n "${GH_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $GH_TOKEN")
-  if ! curl -fsSL "${auth[@]}" -o "$archive" "https://github.com/${asset}"; then
-    echo "d-agent: could not download ${release} for ${target} from ${repo}" >&2
-    write_output exit-code 1
-    write_output events "$events"
-    exit 1
-  fi
-  rm -rf "$extract" && mkdir -p "$extract"
-  tar -xzf "$archive" -C "$extract"
-  binary="${extract}/d-agent"
-  [ -f "${extract}/d-agent.exe" ] && binary="${extract}/d-agent.exe"
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) target="x86_64-unknown-linux-gnu" ;;
+    Linux-aarch64 | Linux-arm64) target="aarch64-unknown-linux-gnu" ;;
+    Darwin-arm64) target="aarch64-apple-darwin" ;;
+    Darwin-x86_64) target="x86_64-apple-darwin" ;;
+    MINGW* | MSYS* | CYGWIN*) target="x86_64-pc-windows-msvc" ;;
+    *)
+      fail "unsupported runner $(uname -s)-$(uname -m); set the binary input"
+      ;;
+  esac
+
+  command -v gh >/dev/null ||
+    fail "the gh CLI is required to download a release; pass the binary input instead"
+  tag="${INPUT_VERSION:-}"
+  dir="$temp/d-agent-${tag:-latest}"
+  rm -rf "$dir" && mkdir -p "$dir"
+  gh release download ${tag:+"$tag"} --repo "$repo" \
+    --pattern "d-agent-$target.tar.gz" --dir "$dir" ||
+    fail "could not download d-agent-$target.tar.gz from $repo${tag:+ at $tag}"
+  tar -xzf "$dir/d-agent-$target.tar.gz" -C "$dir" ||
+    fail "could not extract d-agent-$target.tar.gz"
+  binary="$dir/d-agent"
+  [ -f "$dir/d-agent.exe" ] && binary="$dir/d-agent.exe"
   chmod +x "$binary" 2>/dev/null || true
 fi
 

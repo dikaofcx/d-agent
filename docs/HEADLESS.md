@@ -26,7 +26,7 @@ Every event carries the same envelope:
 | `session_id` | string | Session id. Absent only when the failure happened before a session existed (for example a missing API key). |
 
 Order is stable: `run.start`, then per provider round `turn.start` →
-`tool.start`/`tool.end` (with approval events) → `turn.end`, then exactly one
+`tool.start`/`tool.end` (with `approval.denied` when needed) → `turn.end`, then exactly one
 `run.end`.
 
 ## Events
@@ -59,13 +59,12 @@ truncated and `output_truncated` is `true`.
 {"schema":1,"event":"tool.end","ts":"...","session_id":"ses_01","name":"terminal","is_error":false,"output":"...","output_truncated":false}
 ```
 
-### `approval.requested` / `approval.denied`
+### `approval.denied`
 
 Headless mode has nobody to ask, so every approval request is denied:
 
 ```json
-{"schema":1,"event":"approval.requested","ts":"...","session_id":"ses_01","prompt":"Run this command (recursive force delete)?\n  rm -rf build\n[y/N] "}
-{"schema":1,"event":"approval.denied","ts":"...","session_id":"ses_01","prompt":"...","reason":"headless mode has no interactive approver; pass --yolo to allow"}
+{"schema":1,"event":"approval.denied","ts":"...","session_id":"ses_01","prompt":"Run this command (recursive force delete)?\n  rm -rf build\n[y/N] ","reason":"headless mode has no interactive approver; pass --yolo to allow"}
 ```
 
 The tool returns `command rejected by approval policy`, the model sees that,

@@ -15,6 +15,26 @@ fn cli(home: &TempDir) -> Command {
 }
 
 #[test]
+fn jsonl_reports_a_config_failure_in_stream() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args([
+            "--provider",
+            "ollama",
+            "run",
+            "--session",
+            "ses_missing",
+            "--jsonl",
+            "hi",
+        ])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(r#""event":"error"#))
+        .stdout(predicate::str::contains(r#""kind":"config"#))
+        .stdout(predicate::str::contains(r#""event":"run.end"#));
+}
+
+#[test]
 fn version_and_help_work() {
     let home = TempDir::new().unwrap();
     cli(&home)

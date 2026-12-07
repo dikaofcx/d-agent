@@ -380,8 +380,8 @@ next to interactive work. The report is one self-contained HTML file: usage
 totals, skill reliability, recent sessions and the learning journal.
 
 For machines, `d-agent run --jsonl "..."` streams typed events (`run.start`,
-`turn.start`/`turn.end`, `tool.start`/`tool.end`, `approval.requested`/
-`approval.denied`, `error`, `run.end`) as one JSON object per line, with stable
+`turn.start`/`turn.end`, `tool.start`/`tool.end`, `approval.denied`, `error`,
+`run.end`) as one JSON object per line, with stable
 exit codes: `0` finished, `1` failed, `2` bad usage, `3` approvals denied. The
 repository also ships a composite GitHub Action around it. Schema, field list
 and action inputs: [docs/HEADLESS.md](docs/HEADLESS.md).

@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Local;
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use d_agent::agent::{Agent, AgentOptions, ConsoleCallbacks, NoopCallbacks};
+use d_agent::agent::{Agent, AgentOptions, ConsoleCallbacks, NoopCallbacks, TurnResult};
 use d_agent::commands;
 use d_agent::config::{AuthStyle, Config};
 use d_agent::cron::{CronJob, CronSchedule, CronStore, JobLock};
@@ -770,7 +770,7 @@ async fn one_shot(
     jsonl: bool,
 ) -> Result<i32> {
     if jsonl {
-        return one_shot_events(cfg, paths, cli, prompt, choice).await;
+        return Ok(one_shot_events(cfg, paths, cli, prompt, choice).await);
     }
     let mut agent = create_agent(cfg, paths, cli, false, choice)?;
     fire_session_event(
@@ -801,27 +801,8 @@ async fn one_shot(
         );
     }
     if json {
-        let payload = serde_json::json!({
-            "session_id": result.session_id,
-            "text": result.text,
-            "turns": result.turns,
-            "tool_calls": result.tool_calls,
-            "provider": result.provider,
-            "model": result.model,
-            "duration_ms": result.duration_ms,
-            "usage": {
-                "prompt_tokens": result.usage.prompt_tokens,
-                "completion_tokens": result.usage.completion_tokens,
-                "total_tokens": result.usage.total_tokens,
-            },
-            "learning": result.learning.as_ref().map(|learning| serde_json::json!({
-                "ran": learning.ran,
-                "reason": learning.reason,
-                "changes": learning.changes,
-                "prompt_tokens": learning.prompt_tokens,
-                "completion_tokens": learning.completion_tokens,
-            })),
-        });
+        let mut payload = turn_report(&result);
+        payload["session_id"] = serde_json::json!(result.session_id);
         println!("{}", serde_json::to_string_pretty(&payload)?);
     }
     fire_session_event(
@@ -838,15 +819,14 @@ async fn one_shot(
 /// `run --jsonl`: stdout carries typed events only. Human output, warnings and
 /// notices are suppressed (hooks still report on stderr) so a consumer can read
 /// the stream without scraping. Every outcome is reported in-stream and as an
-/// exit code instead of an `anyhow` error, except failures before the sink
-/// exists.
+/// exit code instead of an `anyhow` error.
 async fn one_shot_events(
     cfg: &Config,
     paths: &Paths,
     cli: &Cli,
     prompt: &str,
     choice: SessionChoice,
-) -> Result<i32> {
+) -> i32 {
     use d_agent::headless::{
         DenyApprover, EventSink, JsonlCallbacks, EXIT_APPROVAL_DENIED, EXIT_ERROR, EXIT_OK,
     };
@@ -856,13 +836,12 @@ async fn one_shot_events(
     let denied = Arc::new(AtomicUsize::new(0));
     let approver =
         Some(Arc::new(DenyApprover::new(sink.clone(), denied.clone())) as Arc<dyn Approver>);
-    let agent = create_agent_with_approver(cfg, paths, cli, false, choice, approver);
-    let mut agent = match agent {
+    let mut agent = match create_agent_with_approver(cfg, paths, cli, false, choice, approver) {
         Ok(agent) => agent,
         Err(err) => {
             sink.error("config", format!("{err:#}"));
-            sink.run_end("error", serde_json::Map::new());
-            return Ok(EXIT_ERROR);
+            sink.run_end("error", serde_json::json!({ "approvals_denied": 0 }));
+            return EXIT_ERROR;
         }
     };
     sink.set_session(agent.session_id());
@@ -878,10 +857,7 @@ async fn one_shot_events(
             "model": agent.model(),
             "version": VERSION,
             "interactive": false,
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default(),
+        }),
     );
     fire_session_event(
         cfg,
@@ -893,100 +869,49 @@ async fn one_shot_events(
     .await;
 
     let callbacks = JsonlCallbacks::new(sink.clone());
-    let prompt = match commands::resolve_prompt(paths, prompt) {
-        Ok(prompt) => prompt,
-        Err(err) => {
-            sink.error("prompt", format!("{err:#}"));
-            sink.run_end("error", serde_json::Map::new());
-            fire_session_event(
-                cfg,
-                "session_end",
-                agent.session_id(),
-                &agent.provider(),
-                &agent.model(),
-            )
-            .await;
-            return Ok(EXIT_ERROR);
-        }
+    let result = match commands::resolve_prompt(paths, prompt) {
+        Ok(prompt) => agent
+            .run_turn(&prompt, &callbacks)
+            .await
+            .map_err(|err| ("agent", format!("{err:#}"))),
+        Err(err) => Err(("prompt", format!("{err:#}"))),
     };
-    let outcome = agent.run_turn(&prompt, &callbacks).await;
-    let result = match outcome {
-        Ok(result) => result,
-        Err(err) => {
-            sink.error("agent", format!("{err:#}"));
-            sink.run_end(
-                "error",
-                serde_json::json!({ "approvals_denied": denied.load(Ordering::Relaxed) })
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-            );
-            fire_session_event(
-                cfg,
-                "session_end",
-                agent.session_id(),
-                &agent.provider(),
-                &agent.model(),
-            )
-            .await;
-            return Ok(EXIT_ERROR);
+    let denied_count = denied.load(Ordering::Relaxed);
+    let outcome = match result {
+        Ok(result) if !result.text.trim().is_empty() => {
+            let status = if denied_count > 0 { "denied" } else { "ok" };
+            let mut fields = turn_report(&result);
+            fields["approvals_denied"] = serde_json::json!(denied_count);
+            Ok((status, fields))
         }
-    };
-    if result.text.trim().is_empty() {
-        sink.error(
+        Ok(result) => Err((
             "empty_answer",
             format!(
                 "the model produced no final answer ({} turns, {} tool calls)",
                 result.turns, result.tool_calls
             ),
-        );
-        sink.run_end(
-            "error",
-            serde_json::json!({ "approvals_denied": denied.load(Ordering::Relaxed) })
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
-        );
-        fire_session_event(
-            cfg,
-            "session_end",
-            agent.session_id(),
-            &agent.provider(),
-            &agent.model(),
-        )
-        .await;
-        return Ok(EXIT_ERROR);
-    }
+        )),
+        Err(failure) => Err(failure),
+    };
 
-    let denied_count = denied.load(Ordering::Relaxed);
-    let status = if denied_count > 0 { "denied" } else { "ok" };
-    sink.run_end(
-        status,
-        serde_json::json!({
-            "text": result.text,
-            "turns": result.turns,
-            "tool_calls": result.tool_calls,
-            "approvals_denied": denied_count,
-            "provider": result.provider,
-            "model": result.model,
-            "duration_ms": result.duration_ms,
-            "usage": {
-                "prompt_tokens": result.usage.prompt_tokens,
-                "completion_tokens": result.usage.completion_tokens,
-                "total_tokens": result.usage.total_tokens,
-            },
-            "learning": result.learning.as_ref().map(|learning| serde_json::json!({
-                "ran": learning.ran,
-                "reason": learning.reason,
-                "changes": learning.changes,
-                "prompt_tokens": learning.prompt_tokens,
-                "completion_tokens": learning.completion_tokens,
-            })),
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default(),
-    );
+    let code = match outcome {
+        Ok((status, fields)) => {
+            sink.run_end(status, fields);
+            if denied_count > 0 {
+                EXIT_APPROVAL_DENIED
+            } else {
+                EXIT_OK
+            }
+        }
+        Err((kind, message)) => {
+            sink.error(kind, message);
+            sink.run_end(
+                "error",
+                serde_json::json!({ "approvals_denied": denied_count }),
+            );
+            EXIT_ERROR
+        }
+    };
     fire_session_event(
         cfg,
         "session_end",
@@ -995,10 +920,30 @@ async fn one_shot_events(
         &agent.model(),
     )
     .await;
-    Ok(if denied_count > 0 {
-        EXIT_APPROVAL_DENIED
-    } else {
-        EXIT_OK
+    code
+}
+
+/// The fields reported by both `run --json` and the JSONL `run.end` event.
+fn turn_report(result: &TurnResult) -> serde_json::Value {
+    serde_json::json!({
+        "text": result.text,
+        "turns": result.turns,
+        "tool_calls": result.tool_calls,
+        "provider": result.provider,
+        "model": result.model,
+        "duration_ms": result.duration_ms,
+        "usage": {
+            "prompt_tokens": result.usage.prompt_tokens,
+            "completion_tokens": result.usage.completion_tokens,
+            "total_tokens": result.usage.total_tokens,
+        },
+        "learning": result.learning.as_ref().map(|learning| serde_json::json!({
+            "ran": learning.ran,
+            "reason": learning.reason,
+            "changes": learning.changes,
+            "prompt_tokens": learning.prompt_tokens,
+            "completion_tokens": learning.completion_tokens,
+        })),
     })
 }
 
