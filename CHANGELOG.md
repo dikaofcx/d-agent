@@ -21,6 +21,11 @@
   finished, `1` failed, `2` bad usage, `3` approvals denied. `--json` is
   unchanged and conflicts with `--jsonl`. See
   [docs/HEADLESS.md](docs/HEADLESS.md).
+- Published JSON Schema for the headless stream
+  (`docs/headless-events.schema.json`, schema 1), validated in CI by
+  `tests/headless_schema.rs` against a real run, a failure stream and the notice
+  events. A CI job also runs the composite action against `v0.12.0` on Linux,
+  macOS and Windows so a broken release asset fails before the next release.
 - Composite GitHub Action (`action.yml`) that downloads the matching release,
   runs a prompt headlessly, writes `events.jsonl` and exposes `exit-code`,
   `events`, `session-id`, `status` and `text`. A release workflow builds the

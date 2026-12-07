@@ -49,6 +49,7 @@ libc = "0.2"
 
 [dev-dependencies]
 assert_cmd = "2"
+jsonschema = { version = "0.64", default-features = false }
 predicates = "3"
 tempfile = "3"
 

@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/dikaofcx/d-agent/main/docs/headless-events.schema.json",
+  "title": "D Agent headless JSONL event (schema 1)",
+  "description": "One event per line on stdout from `d-agent run --jsonl`. Every line carries the envelope: `schema`, `event`, `ts` and, once a session exists, `session_id`. The fields required by an event are always present; fields may be added without a schema version bump, so consumers should ignore keys they do not know.",
+  "type": "object",
+  "required": ["schema", "event", "ts"],
+  "properties": {
+    "schema": {
+      "const": 1,
+      "description": "Event schema version. This document describes version 1."
+    },
+    "event": {
+      "type": "string",
+      "description": "Event name.",
+      "enum": [
+        "run.start",
+        "turn.start",
+        "tool.start",
+        "tool.end",
+        "approval.denied",
+        "status",
+        "learning",
+        "turn.end",
+        "error",
+        "run.end"
+      ]
+    },
+    "ts": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 UTC timestamp."
+    },
+    "session_id": {
+      "type": "string",
+      "description": "Session id. Absent only when the failure happened before a session existed, for example a missing API key."
+    }
+  },
+  "oneOf": [
+    {
+      "description": "The run started. Always the first event.",
+      "required": [
+        "event",
+        "prompt",
+        "cwd",
+        "provider",
+        "model",
+        "version",
+        "interactive"
+      ],
+      "properties": {
+        "event": { "const": "run.start" },
+        "prompt": {
+          "type": "string",
+          "description": "The prompt exactly as given on the command line."
+        },
+        "cwd": { "type": "string" },
+        "provider": { "type": "string" },
+        "model": { "type": "string" },
+        "version": {
+          "type": "string",
+          "description": "The d-agent version that produced the stream."
+        },
+        "interactive": { "const": false }
+      }
+    },
+    {
+      "description": "One provider round started. `turn` counts from 1 inside the turn.",
+      "required": ["event", "turn"],
+      "properties": {
+        "event": { "const": "turn.start" },
+        "turn": { "type": "integer", "minimum": 1 }
+      }
+    },
+    {
+      "description": "A provider round finished. `tool_calls` is how many tools that round requested (0 for the final answer round).",
+      "required": ["event", "turn", "tool_calls"],
+      "properties": {
+        "event": { "const": "turn.end" },
+        "turn": { "type": "integer", "minimum": 1 },
+        "tool_calls": { "type": "integer", "minimum": 0 }
+      }
+    },
+    {
+      "description": "A tool call started.",
+      "required": ["event", "name", "arguments"],
+      "properties": {
+        "event": { "const": "tool.start" },
+        "name": { "type": "string" },
+        "arguments": {
+          "description": "The parsed model arguments when they are valid JSON, otherwise the raw string."
+        }
+      }
+    },
+    {
+      "description": "A tool call finished. `output` is truncated to 65536 characters, and `output_truncated` says whether that happened.",
+      "required": ["event", "name", "is_error", "output", "output_truncated"],
+      "properties": {
+        "event": { "const": "tool.end" },
+        "name": { "type": "string" },
+        "is_error": { "type": "boolean" },
+        "output": { "type": "string" },
+        "output_truncated": { "type": "boolean" }
+      }
+    },
+    {
+      "description": "Headless mode denied a request because there is nobody to ask.",
+      "required": ["event", "prompt", "reason"],
+      "properties": {
+        "event": { "const": "approval.denied" },
+        "prompt": { "type": "string" },
+        "reason": { "type": "string" }
+      }
+    },
+    {
+      "description": "A human notice from the agent, such as a compression or learning notice.",
+      "required": ["event", "text"],
+      "properties": {
+        "event": { "const": "status" },
+        "text": { "type": "string" }
+      }
+    },
+    {
+      "description": "A learning review outcome.",
+      "required": ["event", "text"],
+      "properties": {
+        "event": { "const": "learning" },
+        "text": { "type": "string" }
+      }
+    },
+    {
+      "description": "Exactly one, before `run.end`, when the run fails.",
+      "required": ["event", "kind", "message"],
+      "properties": {
+        "event": { "const": "error" },
+        "kind": {
+          "type": "string",
+          "enum": ["config", "prompt", "agent", "empty_answer"]
+        },
+        "message": { "type": "string" }
+      }
+    },
+    {
+      "description": "Exactly one per run, after all other events.",
+      "required": ["event", "status", "approvals_denied"],
+      "properties": {
+        "event": { "const": "run.end" },
+        "status": { "type": "string", "enum": ["ok", "denied", "error"] },
+        "approvals_denied": { "type": "integer", "minimum": 0 },
+        "text": {
+          "type": "string",
+          "description": "The final answer. Absent when status is `error`."
+        },
+        "turns": { "type": "integer", "minimum": 0 },
+        "tool_calls": { "type": "integer", "minimum": 0 },
+        "provider": { "type": "string" },
+        "model": { "type": "string" },
+        "duration_ms": { "type": "integer", "minimum": 0 },
+        "usage": {
+          "type": "object",
+          "required": ["prompt_tokens", "completion_tokens", "total_tokens"],
+          "properties": {
+            "prompt_tokens": { "type": "integer", "minimum": 0 },
+            "completion_tokens": { "type": "integer", "minimum": 0 },
+            "total_tokens": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "learning": {
+          "description": "The learning review result, or null when no review ran.",
+          "type": ["object", "null"],
+          "required": [
+            "ran",
+            "reason",
+            "changes",
+            "prompt_tokens",
+            "completion_tokens"
+          ],
+          "properties": {
+            "ran": { "type": "boolean" },
+            "reason": { "type": "string" },
+            "changes": { "type": "array", "items": { "type": "string" } },
+            "prompt_tokens": { "type": "integer", "minimum": 0 },
+            "completion_tokens": { "type": "integer", "minimum": 0 }
+          }
+        }
+      },
+      "if": { "properties": { "status": { "const": "error" } } },
+      "else": {
+        "required": [
+          "text",
+          "turns",
+          "tool_calls",
+          "provider",
+          "model",
+          "duration_ms",
+          "usage",
+          "learning"
+        ]
+      }
+    }
+  ]
+}

@@ -31,3 +31,32 @@ jobs:
       - name: Build release
         if: runner.os == 'Linux'
         run: cargo build --release --locked
+
+  action:
+    name: composite action (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      # Pinned on purpose: this proves the released archive still downloads,
+      # extracts and runs on every runner we publish for. There is no API key,
+      # so the run must fail with exit code 1 and a `config` error — what
+      # matters is that the asset itself worked. Bump the tag with the release.
+      - uses: dikaofcx/d-agent@v0.12.0
+        id: agent
+        continue-on-error: true
+        with:
+          version: v0.12.0
+          prompt: does the released archive run?
+      - name: Assert the released asset ran
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.agent.outputs.exit-code }}" = "1"
+          events="${{ steps.agent.outputs.events }}"
+          grep -q '"schema":1' "$events"
+          grep -q '"event":"error"' "$events"
+          grep -q '"kind":"config"' "$events"
+          grep -q '"event":"run.end"' "$events"

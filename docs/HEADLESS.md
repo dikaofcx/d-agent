@@ -104,6 +104,19 @@ Exactly one per run, after all other events:
 `error`. On error the event carries `status` and `approvals_denied` only;
 `error` holds the reason.
 
+## Schema
+
+`schema: 1` is published as JSON Schema 2020-12 in
+[`docs/headless-events.schema.json`](headless-events.schema.json). Every line
+validates against it: `schema`, `event` and `ts` are always present, `session_id`
+once a session exists, and the fields an event requires are always there with
+the documented type. Fields may be added without a version bump, so consumers
+should ignore keys they do not know.
+
+CI runs `tests/headless_schema.rs`, which drives a real `run --jsonl` against a
+stub provider and checks that stream, a failure stream and the notice events
+against the published file, so the schema cannot drift from the code.
+
 ## Exit codes
 
 | Code | Meaning |
