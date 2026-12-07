@@ -1,13 +1,15 @@
 //! Keeps `docs/headless-events.schema.json` honest: the events a real
-//! `run --jsonl` emits, a failure stream, and the notices only the callbacks
-//! reach must all validate, and the schema must know every event name.
+//! `run --jsonl` emits, the chunks a running tool streams, a failure stream and
+//! the notices only the callbacks reach must all validate, and the schema must
+//! know every event name.
 
 use assert_cmd::Command;
 use d_agent::agent::AgentCallbacks;
 use d_agent::headless::{EventSink, JsonlCallbacks};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::process::Output;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -19,18 +21,25 @@ fn validator() -> jsonschema::Validator {
     jsonschema::validator_for(&schema).expect("the published schema compiles")
 }
 
-/// Validates every line and returns the event names in order.
-fn validate(validator: &jsonschema::Validator, stdout: &[u8]) -> Vec<String> {
-    let text = String::from_utf8(stdout.to_vec()).unwrap();
-    let mut names = Vec::new();
-    for line in text.lines() {
-        let event: Value = serde_json::from_str(line).expect("every line is JSON");
-        if let Err(error) = validator.validate(&event) {
-            panic!("event does not match the published schema: {error}\n{line}");
-        }
-        names.push(event["event"].as_str().unwrap().to_string());
-    }
-    names
+fn parse(stdout: &[u8]) -> Vec<Value> {
+    String::from_utf8(stdout.to_vec())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every line is JSON"))
+        .collect()
+}
+
+/// Validates every event and returns the event names in order.
+fn validate(validator: &jsonschema::Validator, events: &[Value]) -> Vec<String> {
+    events
+        .iter()
+        .map(|event| {
+            if let Err(error) = validator.validate(event) {
+                panic!("event does not match the published schema: {error}\n{event}");
+            }
+            event["event"].as_str().unwrap().to_string()
+        })
+        .collect()
 }
 
 fn cli(home: &TempDir) -> Command {
@@ -45,18 +54,12 @@ fn cli(home: &TempDir) -> Command {
     cmd
 }
 
-/// A real turn: one dangerous tool call that headless mode denies, then a final
-/// answer. Covers `run.start`, the turn and tool pairs, `approval.denied` and a
-/// full `run.end`.
-#[test]
-fn a_real_run_matches_the_schema() {
-    let validator = validator();
-    let (base_url, requests) = stub_provider();
-    let home = TempDir::new().unwrap();
-    let output = cli(&home)
+/// One `run --jsonl` against the stub provider.
+fn jsonl_run(home: &TempDir, base_url: &str, prompt: &str) -> Output {
+    cli(home)
         .args([
             "--endpoint",
-            &base_url,
+            base_url,
             "--provider-kind",
             "openai",
             "--auth-style",
@@ -66,19 +69,36 @@ fn a_real_run_matches_the_schema() {
             "--no-learning",
             "run",
             "--jsonl",
-            "check the sudo policy",
+            prompt,
         ])
         .output()
-        .unwrap();
+        .unwrap()
+}
 
-    let stdout = output.stdout.clone();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    assert_eq!(output.status.code(), Some(3), "stderr: {stderr}");
-    assert_eq!(requests.load(Ordering::SeqCst), 2, "stderr: {stderr}");
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).to_string()
+}
 
-    let events = validate(&validator, &stdout);
+/// A real turn: one dangerous tool call that headless mode denies, then a final
+/// answer. Covers `run.start`, the turn and tool pairs, `approval.denied` and a
+/// full `run.end`.
+#[test]
+fn a_real_run_matches_the_schema() {
+    let validator = validator();
+    let (base_url, requests) = stub_provider("sudo -n true");
+    let home = TempDir::new().unwrap();
+    let output = jsonl_run(&home, &base_url, "check the sudo policy");
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
     assert_eq!(
-        events,
+        requests.load(Ordering::SeqCst),
+        2,
+        "stderr: {}",
+        stderr(&output)
+    );
+
+    let events = parse(&output.stdout);
+    assert_eq!(
+        validate(&validator, &events),
         [
             "run.start",
             "turn.start",
@@ -92,8 +112,7 @@ fn a_real_run_matches_the_schema() {
         ]
     );
 
-    let last: Value =
-        serde_json::from_str(String::from_utf8(stdout).unwrap().lines().last().unwrap()).unwrap();
+    let last = events.last().unwrap();
     assert_eq!(last["status"], "denied");
     assert_eq!(last["approvals_denied"], 1);
     assert_eq!(last["text"], "Done.");
@@ -118,7 +137,44 @@ fn a_failure_stream_matches_the_schema() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(validate(&validator, &output.stdout), ["error", "run.end"]);
+    let events = parse(&output.stdout);
+    assert_eq!(validate(&validator, &events), ["error", "run.end"]);
+}
+
+/// Output arrives while the tool still runs: at least one `tool.output` sits
+/// between `tool.start` and `tool.end`, before the command's result.
+#[test]
+fn tool_output_streams_before_the_tool_ends() {
+    let validator = validator();
+    let (base_url, _requests) = stub_provider("echo streamed");
+    let home = TempDir::new().unwrap();
+    let output = jsonl_run(&home, &base_url, "stream the output");
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+
+    let events = parse(&output.stdout);
+    let names = validate(&validator, &events);
+    let start = names
+        .iter()
+        .position(|name| name == "tool.start")
+        .expect("a tool.start event");
+    let end = names
+        .iter()
+        .position(|name| name == "tool.end")
+        .expect("a tool.end event");
+    assert!(
+        end > start + 1,
+        "expected tool.output between tool.start and tool.end: {names:?}"
+    );
+    assert!(names[start + 1..end]
+        .iter()
+        .all(|name| name == "tool.output"));
+
+    let streamed: String = events[start + 1..end]
+        .iter()
+        .map(|event| event["chunk"].as_str().unwrap())
+        .collect();
+    assert_eq!(streamed.trim(), "streamed");
+    assert_eq!(names.last().unwrap(), "run.end");
 }
 
 /// The remaining events have no cheap end-to-end trigger, so they are produced
@@ -132,7 +188,7 @@ fn every_event_name_is_in_the_schema() {
     callbacks.on_status("compressed 12 messages");
     callbacks.on_learning("learning review — nothing saved.");
     let bytes = buffer.lock().unwrap().clone();
-    assert_eq!(validate(&validator, &bytes), ["status", "learning"]);
+    assert_eq!(validate(&validator, &parse(&bytes)), ["status", "learning"]);
 
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
     let mut documented: Vec<String> = schema["properties"]["event"]["enum"]
@@ -146,6 +202,7 @@ fn every_event_name_is_in_the_schema() {
         "run.start",
         "turn.start",
         "tool.start",
+        "tool.output",
         "tool.end",
         "approval.denied",
         "status",
@@ -159,22 +216,53 @@ fn every_event_name_is_in_the_schema() {
 }
 
 /// A minimal OpenAI-compatible endpoint: the first request asks for a
-/// dangerous `terminal` call, every later request returns a final answer.
-fn stub_provider() -> (String, Arc<AtomicUsize>) {
+/// `terminal` call with `command`, every later request returns a final answer.
+fn stub_provider(command: &str) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let requests = Arc::new(AtomicUsize::new(0));
     let counter = requests.clone();
+    let call = json!({
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "model": "stub-model",
+        "choices": [{
+            "index": 0,
+            "finish_reason": "tool_calls",
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "terminal",
+                        "arguments": json!({ "command": command }).to_string(),
+                    },
+                }],
+            },
+        }],
+        "usage": {"prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14},
+    })
+    .to_string();
+    let answer = json!({
+        "id": "chatcmpl-2",
+        "object": "chat.completion",
+        "model": "stub-model",
+        "choices": [{
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": "Done."},
+        }],
+        "usage": {"prompt_tokens": 21, "completion_tokens": 4, "total_tokens": 25},
+    })
+    .to_string();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             let turn = counter.fetch_add(1, Ordering::SeqCst) + 1;
             read_request(&mut stream);
-            let body = if turn == 1 {
-                r#"{"id":"chatcmpl-1","object":"chat.completion","model":"stub-model","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"terminal","arguments":"{\"command\":\"sudo -n true\"}"}}]}}],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}"#
-            } else {
-                r#"{"id":"chatcmpl-2","object":"chat.completion","model":"stub-model","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":21,"completion_tokens":4,"total_tokens":25}}"#
-            };
+            let body = if turn == 1 { &call } else { &answer };
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()

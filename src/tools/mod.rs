@@ -76,6 +76,12 @@ pub trait Approver: Send + Sync {
     fn approve(&self, prompt: &str) -> bool;
 }
 
+/// Receives tool output while the tool is still running. Headless mode turns
+/// these chunks into `tool.output` events; other front ends leave it unset.
+pub trait ToolOutput: Send + Sync {
+    fn chunk(&self, tool: &str, chunk: &str);
+}
+
 /// Lets the delegate tool start a child agent without making the tools crate
 /// module depend on the agent loop (the agent implements this trait).
 #[async_trait]
@@ -99,6 +105,7 @@ pub struct ToolContext {
     pub interactive: bool,
     pub approver: Option<Arc<dyn Approver>>,
     pub delegate: Option<Arc<dyn DelegateRunner>>,
+    pub output: Option<Arc<dyn ToolOutput>>,
 }
 
 impl ToolContext {
@@ -117,6 +124,14 @@ impl ToolContext {
 
     pub fn approval_mode(&self) -> ApprovalMode {
         self.cfg.security.approval_mode
+    }
+
+    /// Reports output from a running tool. A no-op unless a front end asked
+    /// for it, so interactive runs are unchanged.
+    pub fn emit_output(&self, tool: &str, chunk: &str) {
+        if let Some(output) = &self.output {
+            output.chunk(tool, chunk);
+        }
     }
 
     pub fn record_learning_event(&self, kind: &str, summary: &str, detail: Option<&str>) {

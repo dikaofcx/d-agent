@@ -215,6 +215,7 @@ mod tests {
             autonomous: true,
             interactive: false,
             approver: None,
+            output: None,
             delegate: None,
         }
     }

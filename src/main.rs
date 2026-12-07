@@ -13,7 +13,7 @@ use d_agent::message::{ChatRequest, Message, Role};
 use d_agent::paths::Paths;
 use d_agent::session::SessionStore;
 use d_agent::skills::SkillsStore;
-use d_agent::tools::Approver;
+use d_agent::tools::{Approver, ToolOutput};
 use d_agent::util::{now_rfc3339, truncate_chars};
 use d_agent::VERSION;
 use rustyline::config::Configurer;
@@ -732,7 +732,7 @@ fn create_agent(
     } else {
         None
     };
-    create_agent_with_approver(cfg, paths, cli, interactive, choice, approver)
+    create_agent_with_approver(cfg, paths, cli, interactive, choice, approver, None)
 }
 
 fn create_agent_with_approver(
@@ -742,11 +742,13 @@ fn create_agent_with_approver(
     interactive: bool,
     choice: SessionChoice,
     approver: Option<Arc<dyn Approver>>,
+    tool_output: Option<Arc<dyn ToolOutput>>,
 ) -> Result<Agent> {
     let options = AgentOptions {
         interactive,
         automatic_learning: !cli.no_learning,
         approver,
+        tool_output,
         delegate_depth: 0,
         cwd: None,
         title: None,
@@ -836,14 +838,18 @@ async fn one_shot_events(
     let denied = Arc::new(AtomicUsize::new(0));
     let approver =
         Some(Arc::new(DenyApprover::new(sink.clone(), denied.clone())) as Arc<dyn Approver>);
-    let mut agent = match create_agent_with_approver(cfg, paths, cli, false, choice, approver) {
-        Ok(agent) => agent,
-        Err(err) => {
-            sink.error("config", format!("{err:#}"));
-            sink.run_end("error", serde_json::json!({ "approvals_denied": 0 }));
-            return EXIT_ERROR;
-        }
-    };
+    let tool_output = Some(
+        Arc::new(d_agent::headless::JsonlToolOutput::new(sink.clone())) as Arc<dyn ToolOutput>,
+    );
+    let mut agent =
+        match create_agent_with_approver(cfg, paths, cli, false, choice, approver, tool_output) {
+            Ok(agent) => agent,
+            Err(err) => {
+                sink.error("config", format!("{err:#}"));
+                sink.run_end("error", serde_json::json!({ "approvals_denied": 0 }));
+                return EXIT_ERROR;
+            }
+        };
     sink.set_session(agent.session_id());
     let cwd = std::env::current_dir()
         .map(|path| path.display().to_string())
@@ -2118,6 +2124,7 @@ async fn run_cron_job(cfg: &Config, paths: &Paths, store: &CronStore, job: &Cron
         interactive: false,
         automatic_learning: true,
         approver: None,
+        tool_output: None,
         delegate_depth: 0,
         cwd: Some(PathBuf::from(&job.cwd)),
         title: Some(format!("cron: {}", job.name)),

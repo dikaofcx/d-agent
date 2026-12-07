@@ -21,6 +21,10 @@
   finished, `1` failed, `2` bad usage, `3` approvals denied. `--json` is
   unchanged and conflicts with `--jsonl`. See
   [docs/HEADLESS.md](docs/HEADLESS.md).
+- `tool.output` events: `run --jsonl` now writes terminal output as it arrives
+  (stdout and stderr chunks between `tool.start` and `tool.end`, capped at
+  65,536 characters per call), so a long command is visible in CI logs while it
+  runs. Interactive front ends are unchanged.
 - Published JSON Schema for the headless stream
   (`docs/headless-events.schema.json`, schema 1), validated in CI by
   `tests/headless_schema.rs` against a real run, a failure stream and the notice

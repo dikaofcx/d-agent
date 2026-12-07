@@ -17,6 +17,7 @@
         "run.start",
         "turn.start",
         "tool.start",
+        "tool.output",
         "tool.end",
         "approval.denied",
         "status",
@@ -90,6 +91,15 @@
         "arguments": {
           "description": "The parsed model arguments when they are valid JSON, otherwise the raw string."
         }
+      }
+    },
+    {
+      "description": "A chunk of output that arrived while the tool was still running.",
+      "required": ["event", "name", "chunk"],
+      "properties": {
+        "event": { "const": "tool.output" },
+        "name": { "type": "string" },
+        "chunk": { "type": "string" }
       }
     },
     {

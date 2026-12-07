@@ -631,6 +631,7 @@ pub async fn run(cfg: Config, paths: Paths, options: TuiOptions) -> Result<()> {
         interactive: true,
         automatic_learning: !options.no_learning,
         approver: Some(Arc::new(TuiApprover { tx: tx.clone() }) as Arc<dyn Approver>),
+        tool_output: None,
         delegate_depth: 0,
         cwd: None,
         title: Some("TUI session".into()),

@@ -16,7 +16,7 @@ use crate::prompt::{build_system_prompt, PromptInput};
 use crate::provider::{build_chain, ProviderChain};
 use crate::session::{LearningState, Session, SessionStore, TurnMetric};
 use crate::skills::SkillsStore;
-use crate::tools::{lock, Approver, DelegateRunner, ToolContext, ToolRegistry};
+use crate::tools::{lock, Approver, DelegateRunner, ToolContext, ToolOutput, ToolRegistry};
 use crate::util::{looks_like_correction, new_id, now_rfc3339, truncate_chars, truncate_head_tail};
 use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
@@ -191,6 +191,9 @@ pub struct AgentOptions {
     pub interactive: bool,
     pub automatic_learning: bool,
     pub approver: Option<Arc<dyn Approver>>,
+    /// Only headless mode sets this: tool output becomes `tool.output` events
+    /// while the tool still runs.
+    pub tool_output: Option<Arc<dyn ToolOutput>>,
     pub delegate_depth: usize,
     pub cwd: Option<PathBuf>,
     pub title: Option<String>,
@@ -203,6 +206,7 @@ impl Default for AgentOptions {
             interactive: false,
             automatic_learning: true,
             approver: None,
+            tool_output: None,
             delegate_depth: 0,
             cwd: None,
             title: None,
@@ -471,6 +475,7 @@ impl Agent {
             interactive: self.options.interactive,
             approver: self.options.approver.clone(),
             delegate,
+            output: self.options.tool_output.clone(),
         })
     }
 
@@ -840,6 +845,7 @@ impl DelegateRunner for SubagentRunner {
             interactive: false,
             automatic_learning: false,
             approver: _parent.approver.clone(),
+            tool_output: None,
             delegate_depth: self.depth + 1,
             cwd: Some(_parent.cwd.clone()),
             title: Some(format!("Subagent: {}", truncate_chars(goal, 60))),
@@ -1020,6 +1026,7 @@ mod tests {
             interactive: false,
             automatic_learning: learning,
             approver: None,
+            tool_output: None,
             delegate_depth: 0,
             cwd: Some(work.to_path_buf()),
             title: None,

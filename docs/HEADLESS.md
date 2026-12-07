@@ -26,8 +26,8 @@ Every event carries the same envelope:
 | `session_id` | string | Session id. Absent only when the failure happened before a session existed (for example a missing API key). |
 
 Order is stable: `run.start`, then per provider round `turn.start` →
-`tool.start`/`tool.end` (with `approval.denied` when needed) → `turn.end`, then exactly one
-`run.end`.
+`tool.start` → any `tool.output` → `tool.end` (with `approval.denied` when
+needed) → `turn.end`, then exactly one `run.end`.
 
 ## Events
 
@@ -57,6 +57,19 @@ truncated and `output_truncated` is `true`.
 ```json
 {"schema":1,"event":"tool.start","ts":"...","session_id":"ses_01","name":"terminal","arguments":{"command":"cargo test"}}
 {"schema":1,"event":"tool.end","ts":"...","session_id":"ses_01","name":"terminal","is_error":false,"output":"...","output_truncated":false}
+```
+
+### `tool.output`
+
+While the `terminal` tool runs, each chunk it reads from stdout or stderr is
+written immediately, so a slow command shows up in a CI log as it works instead
+of only when it exits. Chunks sit between that call's `tool.start` and
+`tool.end`. Streaming stops after 65,536 characters, and `tool.end` always
+carries the captured output. Only `terminal` streams today; other tools report
+once at `tool.end`.
+
+```json
+{"schema":1,"event":"tool.output","ts":"...","session_id":"ses_01","name":"terminal","chunk":"Compiling d-agent v0.12.0\n"}
 ```
 
 ### `approval.denied`

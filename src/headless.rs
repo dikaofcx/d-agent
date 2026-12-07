@@ -192,6 +192,24 @@ impl AgentCallbacks for JsonlCallbacks {
     }
 }
 
+/// Streams tool output as `tool.output` events while a tool is still running.
+pub struct JsonlToolOutput {
+    sink: EventSink,
+}
+
+impl JsonlToolOutput {
+    pub fn new(sink: EventSink) -> Self {
+        Self { sink }
+    }
+}
+
+impl crate::tools::ToolOutput for JsonlToolOutput {
+    fn chunk(&self, tool: &str, chunk: &str) {
+        self.sink
+            .emit("tool.output", json!({ "name": tool, "chunk": chunk }));
+    }
+}
+
 /// Headless mode cannot ask a human. Every approval request is denied and
 /// recorded; `--yolo` (or `security.approval_mode = "never"`) skips the
 /// approver entirely.

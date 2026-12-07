@@ -442,6 +442,7 @@ async fn agent_for(
         interactive: false,
         automatic_learning: state.cfg.learning.enabled,
         approver: None,
+        tool_output: None,
         delegate_depth: 0,
         cwd: None,
         title: Some(
