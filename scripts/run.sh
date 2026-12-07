@@ -39,16 +39,18 @@ else
       ;;
   esac
 
-  command -v gh >/dev/null ||
-    fail "the gh CLI is required to download a release; pass the binary input instead"
   tag="${INPUT_VERSION:-}"
   dir="$temp/d-agent-${tag:-latest}"
   rm -rf "$dir" && mkdir -p "$dir"
-  gh release download ${tag:+"$tag"} --repo "$repo" \
-    --pattern "d-agent-$target.tar.gz" --dir "$dir" ||
-    fail "could not download d-agent-$target.tar.gz from $repo${tag:+ at $tag}"
-  tar -xzf "$dir/d-agent-$target.tar.gz" -C "$dir" ||
-    fail "could not extract d-agent-$target.tar.gz"
+  asset="d-agent-$target.tar.gz"
+  if [ -n "$tag" ]; then
+    url="https://github.com/$repo/releases/download/$tag/$asset"
+  else
+    url="https://github.com/$repo/releases/latest/download/$asset"
+  fi
+  curl -fsSL -o "$dir/$asset" "$url" ||
+    fail "could not download $asset from $repo${tag:+ at $tag}"
+  tar -xzf "$dir/$asset" -C "$dir" || fail "could not extract $asset"
   binary="$dir/d-agent"
   [ -f "$dir/d-agent.exe" ] && binary="$dir/d-agent.exe"
   chmod +x "$binary" 2>/dev/null || true

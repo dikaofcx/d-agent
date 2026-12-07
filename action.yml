@@ -49,6 +49,5 @@ runs:
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_ARGS: ${{ inputs.args }}
         INPUT_BINARY: ${{ inputs.binary }}
-        GH_TOKEN: ${{ github.token }}
         ACTION_REPOSITORY: ${{ github.action_repository }}
       run: bash "$GITHUB_ACTION_PATH/scripts/run.sh"
