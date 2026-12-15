@@ -230,7 +230,7 @@ impl ToolRegistry {
         registry.add(Arc::new(web::WebFetchTool));
         registry.add(Arc::new(web::WebSearchTool));
         registry.add(Arc::new(web::DownloadFileTool));
-        registry.add(Arc::new(browser::BrowserTool));
+        registry.add(Arc::new(browser::BrowserTool::new()));
         // Media (vision / image / audio) against the active provider.
         registry.add(Arc::new(media::VisionTool));
         registry.add(Arc::new(media::GenerateImageTool));

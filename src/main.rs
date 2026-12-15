@@ -242,6 +242,12 @@ enum Commands {
         #[command(subcommand)]
         cmd: DocsCmd,
     },
+    /// Export or import a portable profile bundle (config without secrets,
+    /// memory, skills, personalities, SOUL) for moving between machines.
+    Bundle {
+        #[command(subcommand)]
+        cmd: BundleCmd,
+    },
     /// List definitions (fn/class/struct/…) in a source tree, from the cached symbol index.
     Symbols {
         /// Optional name substring filter.
@@ -257,6 +263,27 @@ enum Commands {
         /// Print hits as JSON.
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum BundleCmd {
+    /// Write this profile to a bundle zip (secrets stripped).
+    Export {
+        file: PathBuf,
+        /// Overwrite FILE when it exists.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Preview or apply a bundle zip into this profile (dry-run default).
+    Import {
+        file: PathBuf,
+        /// Write files (default: preview only).
+        #[arg(long)]
+        apply: bool,
+        /// Also write dagent.json from the bundle.
+        #[arg(long = "with-config")]
+        with_config: bool,
     },
 }
 
@@ -877,6 +904,7 @@ async fn run() -> Result<()> {
         Some(Commands::ImportAgent(args)) => cmd_import_agent(&paths, args),
         Some(Commands::Update { apply }) => cmd_update(&paths, apply).await,
         Some(Commands::Docs { cmd }) => cmd_docs(cmd),
+        Some(Commands::Bundle { cmd }) => cmd_bundle(&cfg, &paths, cmd),
         Some(Commands::Symbols {
             query,
             root,
@@ -2161,6 +2189,58 @@ fn cmd_symbols(
         print!("{}", d_agent::symbols::render(&symbols, query, limit));
     }
     Ok(())
+}
+
+fn cmd_bundle(cfg: &Config, paths: &Paths, cmd: BundleCmd) -> Result<()> {
+    match cmd {
+        BundleCmd::Export { file, force } => {
+            if file.exists() && !force {
+                bail!(
+                    "{} already exists (pass --force to overwrite)",
+                    file.display()
+                );
+            }
+            let count = d_agent::bundle::export_bundle(paths, cfg, &file)?;
+            println!(
+                "Exported {count} file(s) from profile '{}' to {} (secrets stripped).",
+                paths.profile,
+                file.display()
+            );
+            Ok(())
+        }
+        BundleCmd::Import {
+            file,
+            apply,
+            with_config,
+        } => {
+            let data =
+                std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            let plan = d_agent::bundle::plan_bundle(&data)?;
+            println!("Bundle plan: {} entries", plan.entries.len());
+            for name in &plan.entries {
+                let note = if name == "dagent.json" && !with_config {
+                    " (skipped unless --with-config)"
+                } else {
+                    ""
+                };
+                println!("  {name}{note}");
+            }
+            if apply {
+                let written = d_agent::bundle::apply_bundle(paths, &data, with_config)?;
+                for name in &written {
+                    println!("applied: {name}");
+                }
+                println!(
+                    "Imported {} file(s) into {}.",
+                    written.len(),
+                    paths.root.display()
+                );
+            } else {
+                println!("dry run — re-run with --apply to write these files.");
+            }
+            Ok(())
+        }
+    }
 }
 
 fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {

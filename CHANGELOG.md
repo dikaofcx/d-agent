@@ -36,6 +36,12 @@
   intake, and cron result delivery (`cron add --deliver
   telegram:<chat>|webhook:<url>`). TUI transcript rendering is cached
   across keystrokes by entry revision.
+- Browser CDP mode: persistent per-agent Chromium sessions
+  (`action=navigate|text|screenshot|evaluate|click|type`, optional
+  `media.browser_cdp_url`), profile bundles
+  (`d-agent bundle export|import`, stored-zip, secrets stripped,
+  dry-run import), and subagent routing
+  (`agent.delegate_provider`/`delegate_model`).
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

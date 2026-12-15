@@ -6,6 +6,7 @@
 //! back into memory and skills.
 
 pub mod agent;
+pub mod bundle;
 pub mod channels;
 pub mod commands;
 pub mod config;

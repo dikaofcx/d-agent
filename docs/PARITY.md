@@ -46,7 +46,7 @@ differs. It is not a claim of 100% feature parity.
 | Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ⚠️ | Telegram long-poll (text, voice-note transcription, photo/document intake), Discord gateway, Slack Socket Mode, and a generic HTTP webhook ship (`d-agent channels`); WhatsApp/Signal adapters do not |
 | Web UI | ⚠️ | minimal self-contained chat page served by the gateway at `/ui` (not a desktop app) |
 | Image generation / editing | ⚠️ | `generate_image` tool (OpenAI-compatible `/images/generations`); no editing/inpainting |
-| Browser automation | ⚠️ | `browser` tool drives a local headless Chromium (`--dump-dom` text, `--screenshot` PNG); no CDP/cloud-browser backend |
+| Browser automation | ⚠️ | `browser` tool: legacy dump-dom/screenshot modes plus persistent CDP sessions (navigate/text/screenshot/evaluate/click/type) against local Chromium or `media.browser_cdp_url`; no cloud-browser (Browser Use) backend |
 | Voice / STT / TTS | ⚠️ | `transcribe_audio` + `speak_text` tools via the provider's OpenAI-compatible audio endpoints; no live voice-call handling |
 | Native mobile/desktop app | ❌ | not implemented |
 | Multi-machine sync | ❌ | state is local to a D Agent home/profile |
@@ -54,6 +54,8 @@ differs. It is not a claim of 100% feature parity.
 | Offline docs search | ✅ | `d-agent docs search <term>` over embedded Markdown |
 | Repo symbol map | ✅ | `symbols` tool + `d-agent symbols`: cached regex definition index (fn/class/struct/…) |
 | Session token/cost budgets | ✅ | `limits.max_tokens_per_session`, `max_cost_usd_per_session` + `price_usd_per_mtok` estimates |
+| Subagent model routing | ✅ | `agent.delegate_provider` / `agent.delegate_model` route `delegate_task` children |
+| Profile portability | ⚠️ | `d-agent bundle export|import` moves config (secrets stripped), memory, skills, personalities and SOUL between machines; sessions stay local (use `sessions export`) |
 | Usage report | ✅ | `d-agent report` writes one self-contained HTML dashboard |
 
 ## Providers and transport

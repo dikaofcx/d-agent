@@ -895,12 +895,24 @@ impl DelegateRunner for SubagentRunner {
             quiet: true,
             platform: "cli".into(),
         };
+        let providers = match (
+            &self.cfg.agent.delegate_provider,
+            &self.cfg.agent.delegate_model,
+        ) {
+            (Some(provider), Some(model)) => {
+                match crate::provider::build_named_chain(&self.cfg, provider, model) {
+                    Ok(chain) => Arc::new(chain),
+                    Err(_) => self.providers.clone(),
+                }
+            }
+            _ => self.providers.clone(),
+        };
         let mut agent = Agent::new_inner(
             self.cfg.clone(),
             self.paths.clone(),
             options,
             None,
-            Some(self.providers.clone()),
+            Some(providers),
             Some(_parent.session_id.clone()),
         )?;
         let result = agent.run_turn(&prompt, &NoopCallbacks).await?;

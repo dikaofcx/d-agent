@@ -348,7 +348,7 @@ impl GenerateImageTool {
     }
 }
 
-fn base64_decode(input: &str) -> Result<Vec<u8>> {
+pub(crate) fn base64_decode(input: &str) -> Result<Vec<u8>> {
     let mut table = [255u8; 256];
     for (i, &c) in B64.iter().enumerate() {
         table[c as usize] = i as u8;

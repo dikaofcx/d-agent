@@ -262,6 +262,7 @@ call the active provider's OpenAI-compatible endpoints.
 | `tts_model` | `"tts-1"` | |
 | `tts_voice` | `"alloy"` | |
 | `max_image_mb` | `10` | cap for `vision` input files |
+| `browser_cdp_url` | `null` | DevTools websocket URL for the browser tool's CDP mode; `null` spawns local Chromium |
 
 ### `channels`
 

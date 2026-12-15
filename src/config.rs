@@ -231,6 +231,11 @@ pub struct AgentConfig {
     pub personality: Option<String>,
     /// Empty = every toolset enabled. Otherwise only these toolsets load.
     pub toolsets: Vec<String>,
+    /// Optional provider/model route for `delegate_task` subagents.
+    /// `null` keeps the parent's route (Hermes exposes the same switch
+    /// under Settings -> Model -> Subagents).
+    pub delegate_provider: Option<String>,
+    pub delegate_model: Option<String>,
     pub disabled_tools: Vec<String>,
 }
 
@@ -250,6 +255,8 @@ impl Default for AgentConfig {
             platform: "cli".into(),
             system_message: None,
             personality: None,
+            delegate_provider: None,
+            delegate_model: None,
             toolsets: Vec::new(),
             disabled_tools: Vec::new(),
         }
@@ -643,6 +650,9 @@ pub struct MediaConfig {
     pub tts_voice: String,
     /// Hard cap for `vision` input files, in MiB.
     pub max_image_mb: u64,
+    /// DevTools endpoint (`ws://...`) for the browser tool's CDP mode.
+    /// `null` spawns a local headless Chromium instead.
+    pub browser_cdp_url: Option<String>,
 }
 
 impl Default for MediaConfig {
@@ -654,6 +664,7 @@ impl Default for MediaConfig {
             tts_model: "tts-1".into(),
             tts_voice: "alloy".into(),
             max_image_mb: 10,
+            browser_cdp_url: None,
         }
     }
 }
@@ -1103,6 +1114,14 @@ impl Config {
         }
         if self.agent.compress_at <= 0.0 || self.agent.compress_at >= 1.0 {
             bail!("agent.compress_at must be between 0 and 1");
+        }
+        if let Some(provider) = &self.agent.delegate_provider {
+            if !self.providers.contains_key(provider) {
+                bail!("agent.delegate_provider '{provider}' is not configured");
+            }
+            if self.agent.delegate_model.is_none() {
+                bail!("agent.delegate_model is required when delegate_provider is set");
+            }
         }
         for fb in &self.agent.fallbacks {
             if !self.providers.contains_key(&fb.provider) {
