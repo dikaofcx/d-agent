@@ -269,6 +269,11 @@ call the active provider's OpenAI-compatible endpoints.
 | --- | --- | --- |
 | `telegram_token_env` | `"TELEGRAM_BOT_TOKEN"` | env var holding the bot token for `d-agent channels telegram` |
 | `telegram_allowed_chats` | `[]` | chat ids allowed to drive the bot; empty = anyone (set this) |
+| `discord_token_env` | `"DISCORD_BOT_TOKEN"` | env var for `d-agent channels discord` |
+| `discord_allowed_users` | `[]` | Discord user ids allowed to drive the bot |
+| `slack_app_token_env` | `"SLACK_APP_TOKEN"` | env var for the Socket Mode app token (`xapp-...`) |
+| `slack_bot_token_env` | `"SLACK_BOT_TOKEN"` | env var for the Slack bot token (`xoxb-...`) |
+| `slack_allowed_users` | `[]` | Slack user ids allowed to drive the bot |
 
 ### `agent.personality`
 

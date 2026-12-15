@@ -623,7 +623,7 @@ Commands:
   config     show | get | set | path
   provider   list | add | remove | test
   gateway    OpenAI-compatible HTTP/SSE server (+ /ui browser chat)
-  channels   telegram long-poll bot | webhook HTTP endpoint
+  channels   telegram | discord | slack (Socket Mode) | webhook
   docs       search | list (bundled documentation, embedded, offline)
   symbols    cached definition index for a source tree (fn/class/struct/…)
   personality list | show | set | unset (per-profile PERSONALITY.md files)

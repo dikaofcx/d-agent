@@ -283,6 +283,10 @@ enum ChannelsCmd {
         #[arg(long = "token-env")]
         token_env: Option<String>,
     },
+    /// Discord bot gateway loop (token from channels.discord_token_env).
+    Discord,
+    /// Slack Socket Mode loop (app token + bot token from channels.*_env).
+    Slack,
     /// Generic webhook: POST /webhook {chat_id, text} -> {text}.
     Webhook {
         #[arg(long, default_value = "127.0.0.1")]
@@ -364,6 +368,9 @@ enum CronCmd {
     Add {
         /// Job name (unique; used by run/remove/enable).
         name: String,
+        /// Deliver the run result: telegram:<chat_id>, webhook:<url> or stdout.
+        #[arg(long)]
+        deliver: Option<String>,
         /// Prompt sent to the agent on every run.
         #[arg(long)]
         prompt: String,
@@ -1732,6 +1739,39 @@ async fn cmd_channels(cfg: &Config, paths: &Paths, cmd: ChannelsCmd) -> Result<(
             }
             d_agent::channels::run_telegram(cfg.clone(), paths.clone(), token).await
         }
+        ChannelsCmd::Discord => {
+            let var = cfg.channels.discord_token_env.clone();
+            let token = std::env::var(&var)
+                .ok()
+                .filter(|t| !t.trim().is_empty())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "no Discord bot token in env var {var}. Create a bot at                          discord.com/developers, enable the Server Members/GUILD_MESSAGES                          intents, and invite it with the bot scope."
+                    )
+                })?;
+            d_agent::channels::run_discord(cfg.clone(), paths.clone(), token).await
+        }
+        ChannelsCmd::Slack => {
+            let app_var = cfg.channels.slack_app_token_env.clone();
+            let bot_var = cfg.channels.slack_bot_token_env.clone();
+            let app_token = std::env::var(&app_var)
+                .ok()
+                .filter(|t| !t.trim().is_empty())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "no Slack app token in env var {app_var}. Enable Socket Mode for                          your Slack app and export its app-level token (xapp-...)."
+                    )
+                })?;
+            let bot_token = std::env::var(&bot_var)
+                .ok()
+                .filter(|t| !t.trim().is_empty())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "no Slack bot token in env var {bot_var}. Install the app to your                          workspace and export the bot token (xoxb-...)."
+                    )
+                })?;
+            d_agent::channels::run_slack(cfg.clone(), paths.clone(), app_token, bot_token).await
+        }
         ChannelsCmd::Webhook {
             host,
             port,
@@ -2785,7 +2825,11 @@ async fn cmd_cron(cfg: &Config, paths: &Paths, cmd: CronCmd) -> Result<()> {
             every,
             at,
             cwd,
+            deliver,
         } => {
+            if let Some(target) = &deliver {
+                validate_deliver_target(target)?;
+            }
             let schedule = match (every, at) {
                 (Some(secs), _) => CronSchedule::Every { secs },
                 (None, Some(at)) => CronSchedule::Daily { at },
@@ -2796,7 +2840,8 @@ async fn cmd_cron(cfg: &Config, paths: &Paths, cmd: CronCmd) -> Result<()> {
             let cwd = cwd
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
             let cwd = cwd.canonicalize().unwrap_or(cwd);
-            let job = CronJob::new(&name, &prompt, schedule, &cwd.display().to_string())?;
+            let mut job = CronJob::new(&name, &prompt, schedule, &cwd.display().to_string())?;
+            job.deliver = deliver;
             let job = store.add(job)?;
             println!(
                 "Added cron job '{}' ({}) — {}",
@@ -2838,6 +2883,90 @@ async fn cmd_cron(cfg: &Config, paths: &Paths, cmd: CronCmd) -> Result<()> {
         CronCmd::Tick => run_due_cron_jobs(cfg, paths, &store).await,
         CronCmd::Daemon { interval, pidfile } => {
             cron_daemon(cfg, paths, store, interval, pidfile).await
+        }
+    }
+}
+
+fn validate_deliver_target(target: &str) -> Result<()> {
+    let target = target.trim();
+    if target == "stdout" || target == "none" {
+        return Ok(());
+    }
+    if let Some(chat_id) = target.strip_prefix("telegram:") {
+        if chat_id.trim().is_empty() {
+            bail!("deliver telegram:<chat_id> needs a chat id");
+        }
+        return Ok(());
+    }
+    if let Some(url) = target.strip_prefix("webhook:") {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            bail!("deliver webhook:<url> needs an http(s) URL");
+        }
+        return Ok(());
+    }
+    bail!("unknown deliver target '{target}' — use telegram:<chat_id>, webhook:<url> or stdout")
+}
+
+/// Posts a cron run's answer to its configured delivery target. Best-effort:
+/// delivery failure is reported on stderr and never fails an otherwise
+/// successful run.
+async fn deliver_cron_result(cfg: &Config, job: &CronJob, status: &str, answer: &str) {
+    let Some(target) = job
+        .deliver
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && *t != "stdout" && *t != "none")
+    else {
+        return;
+    };
+    let body_text = d_agent::util::truncate_chars(
+        &format!("Cron '{}' — {status}\n\n{answer}", job.name),
+        3_500,
+    );
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent(format!("d-agent/{VERSION}"))
+        .build()
+    {
+        Ok(client) => client,
+        Err(err) => {
+            eprintln!("cron deliver: building HTTP client failed: {err}");
+            return;
+        }
+    };
+    if let Some(chat_id) = target.strip_prefix("telegram:") {
+        let var = &cfg.channels.telegram_token_env;
+        let Some(token) = std::env::var(var).ok().filter(|t| !t.trim().is_empty()) else {
+            eprintln!("cron deliver: no Telegram token in env var {var}");
+            return;
+        };
+        let url = format!("https://api.telegram.org/bot{token}/sendMessage");
+        let resp = client
+            .post(&url)
+            .json(&serde_json::json!({"chat_id": chat_id.trim(), "text": body_text}))
+            .send()
+            .await;
+        match resp {
+            Ok(resp) if resp.status().is_success() => {}
+            Ok(resp) => eprintln!("cron deliver: Telegram returned HTTP {}", resp.status()),
+            Err(err) => eprintln!("cron deliver: Telegram send failed: {err}"),
+        }
+        return;
+    }
+    if let Some(url) = target.strip_prefix("webhook:") {
+        let resp = client
+            .post(url.trim())
+            .json(&serde_json::json!({
+                "job": job.name,
+                "status": status,
+                "text": body_text,
+            }))
+            .send()
+            .await;
+        match resp {
+            Ok(resp) if resp.status().is_success() => {}
+            Ok(resp) => eprintln!("cron deliver: webhook returned HTTP {}", resp.status()),
+            Err(err) => eprintln!("cron deliver: webhook POST failed: {err}"),
         }
     }
 }
@@ -2930,6 +3059,11 @@ async fn run_cron_job(cfg: &Config, paths: &Paths, store: &CronStore, job: &Cron
             println!("{}", learning.notice());
         }
     }
+    let answer = result
+        .as_ref()
+        .map(|turn| turn.text.clone())
+        .unwrap_or_default();
+    deliver_cron_result(cfg, job, &status, &answer).await;
     result.map(|_| ())
 }
 

@@ -667,6 +667,18 @@ pub struct ChannelsConfig {
     /// Chat ids allowed to drive the agent. Empty = anyone who can message
     /// the bot (only safe for a private bot; set allowlists in production).
     pub telegram_allowed_chats: Vec<String>,
+    /// Env var holding the Discord bot token (`d-agent channels discord`).
+    pub discord_token_env: String,
+    /// Discord user ids allowed to drive the bot. Empty = anyone in a
+    /// channel the bot can see (set this in production).
+    pub discord_allowed_users: Vec<String>,
+    /// Env var holding the Slack app token (Socket Mode, `xapp-...`).
+    pub slack_app_token_env: String,
+    /// Env var holding the Slack bot token (`xoxb-...`, used for replies).
+    pub slack_bot_token_env: String,
+    /// Slack user ids allowed to drive the bot. Empty = anyone in channels
+    /// the bot was mentioned/invited in.
+    pub slack_allowed_users: Vec<String>,
 }
 
 impl Default for ChannelsConfig {
@@ -674,6 +686,11 @@ impl Default for ChannelsConfig {
         Self {
             telegram_token_env: "TELEGRAM_BOT_TOKEN".into(),
             telegram_allowed_chats: Vec::new(),
+            discord_token_env: "DISCORD_BOT_TOKEN".into(),
+            discord_allowed_users: Vec::new(),
+            slack_app_token_env: "SLACK_APP_TOKEN".into(),
+            slack_bot_token_env: "SLACK_BOT_TOKEN".into(),
+            slack_allowed_users: Vec::new(),
         }
     }
 }

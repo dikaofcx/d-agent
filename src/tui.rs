@@ -511,6 +511,12 @@ struct App {
     turn_task: Option<tokio::task::JoinHandle<()>>,
     /// Last wrapped-line count, used to clamp paging against real content.
     max_scroll: usize,
+    /// Bumped on every transcript change; keys the line cache below.
+    entries_rev: u64,
+    /// Built transcript lines + wrapped total, keyed by (rev, inner width).
+    /// Rebuilt only when entries change, so keystrokes and resizes within
+    /// the same width reuse them instead of re-styling every entry per frame.
+    transcript_cache: Option<(u64, u16, usize, Vec<ratatui::text::Line<'static>>)>,
 }
 
 /// Columns a character occupies in a terminal. Wide CJK and emoji take two,
@@ -552,6 +558,7 @@ fn text_width(text: &str) -> usize {
 
 impl App {
     fn push(&mut self, kind: EntryKind, text: impl Into<String>) {
+        self.entries_rev = self.entries_rev.wrapping_add(1);
         self.entries.push(TranscriptEntry {
             kind,
             text: text.into(),
@@ -671,6 +678,8 @@ pub async fn run(cfg: Config, paths: Paths, options: TuiOptions) -> Result<()> {
         approval: None,
         turn_task: None,
         max_scroll: 0,
+        entries_rev: 0,
+        transcript_cache: None,
     };
     app.push(
         EntryKind::Info,
@@ -1563,24 +1572,26 @@ impl App {
         frame.render_widget(paragraph, area);
     }
 
-    fn render_transcript(&mut self, frame: &mut Frame, area: Rect) {
-        let mut lines: Vec<Line> = Vec::new();
+    fn build_transcript_lines(&self) -> Vec<ratatui::text::Line<'static>> {
+        let mut lines: Vec<ratatui::text::Line<'static>> = Vec::new();
         for entry in &self.entries {
             let (prefix, style) = match entry.kind {
                 EntryKind::User => (
-                    "you › ",
+                    "you \u{203a} ",
                     Style::default()
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
                 ),
-                EntryKind::Assistant => ("agent › ", Style::default().fg(Color::Green)),
-                EntryKind::Reasoning => ("thinking › ", Style::default().fg(Color::DarkGray)),
-                EntryKind::Tool => ("  → ", Style::default().fg(Color::Blue)),
-                EntryKind::ToolOk => ("  ✓ ", Style::default().fg(Color::DarkGray)),
-                EntryKind::ToolError => ("  ✗ ", Style::default().fg(Color::Red)),
-                EntryKind::Learning => ("✦ ", Style::default().fg(Color::Magenta)),
+                EntryKind::Assistant => ("agent \u{203a} ", Style::default().fg(Color::Green)),
+                EntryKind::Reasoning => {
+                    ("thinking \u{203a} ", Style::default().fg(Color::DarkGray))
+                }
+                EntryKind::Tool => ("  \u{2192} ", Style::default().fg(Color::Blue)),
+                EntryKind::ToolOk => ("  \u{2713} ", Style::default().fg(Color::DarkGray)),
+                EntryKind::ToolError => ("  \u{2717} ", Style::default().fg(Color::Red)),
+                EntryKind::Learning => ("\u{2726} ", Style::default().fg(Color::Magenta)),
                 EntryKind::Info => ("i ", Style::default().fg(Color::Yellow)),
-                EntryKind::Error => ("error › ", Style::default().fg(Color::Red)),
+                EntryKind::Error => ("error \u{203a} ", Style::default().fg(Color::Red)),
             };
             let mut first = true;
             for line in entry.text.lines() {
@@ -1596,16 +1607,32 @@ impl App {
             }
             lines.push(Line::default());
         }
-        let paragraph = Paragraph::new(lines)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(" Conversation "),
-            )
-            .wrap(Wrap { trim: false });
+        lines
+    }
+
+    fn render_transcript(&mut self, frame: &mut Frame, area: Rect) {
         let inner_width = area.width.saturating_sub(2);
         let inner_height = area.height.saturating_sub(2) as usize;
-        let total = paragraph.line_count(inner_width);
+        let (lines, total) = match &self.transcript_cache {
+            Some((rev, width, total, cached))
+                if *rev == self.entries_rev && *width == inner_width =>
+            {
+                (cached.clone(), *total)
+            }
+            _ => {
+                let built = self.build_transcript_lines();
+                let probe = Paragraph::new(built.clone())
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .title(" Conversation "),
+                    )
+                    .wrap(Wrap { trim: false });
+                let total = probe.line_count(inner_width);
+                self.transcript_cache = Some((self.entries_rev, inner_width, total, built.clone()));
+                (built, total)
+            }
+        };
         let max = total.saturating_sub(inner_height);
         self.max_scroll = max;
         if self.follow {
@@ -1614,6 +1641,13 @@ impl App {
             self.scroll = self.scroll.min(max);
         }
         let scroll = self.scroll.min(u16::MAX as usize) as u16;
+        let paragraph = Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Conversation "),
+            )
+            .wrap(Wrap { trim: false });
         frame.render_widget(paragraph.scroll((scroll, 0)), area);
     }
 

@@ -42,6 +42,9 @@ thiserror = "2"
 # (macros, runtime, net/process/fs/time/sync/io). Keeps compile memory and
 # the final binary smaller, especially on constrained machines (Termux).
 tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread", "net", "process", "fs", "time", "sync", "io-util", "signal"] }
+# Discord/Slack gateway WebSocket client (rustls roots bundled by reqwest's
+# rustls stack; webpki roots keep Termux builds working without system CA).
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 toml = "0.8"
 tower-http = { version = "0.6", features = ["cors"] }
 uuid = { version = "1", features = ["v4"] }

@@ -133,6 +133,10 @@ pub struct CronJob {
     pub last_status: Option<String>,
     #[serde(default)]
     pub last_session: Option<String>,
+    /// Optional result delivery target: `telegram:<chat_id>`,
+    /// `webhook:<url>`, or `stdout` (default: just print).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver: Option<String>,
 }
 
 impl CronJob {
@@ -157,6 +161,7 @@ impl CronJob {
             last_run: None,
             last_status: None,
             last_session: None,
+            deliver: None,
         })
     }
 

@@ -253,11 +253,13 @@ pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()
                 eprintln!("telegram: ignoring chat {chat_id} (not in telegram_allowed_chats)");
                 continue;
             }
-            let Some(incoming) = message.get("text").and_then(Value::as_str) else {
+            let Some(incoming) =
+                resolve_telegram_text(&runtime, &client, &api, &token, message, update_id).await
+            else {
                 continue;
             };
             let key = format!("telegram:{chat_id}");
-            match runtime.handle(&key, "telegram", incoming).await {
+            match runtime.handle(&key, "telegram", &incoming).await {
                 Ok(reply) => {
                     send_telegram(&client, &api, &chat_id, &reply).await;
                 }
@@ -272,6 +274,173 @@ pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()
             save_state(&runtime.state_path, &state);
         }
     }
+}
+
+/// Downloads a Telegram file (voice note / photo / document) by file_id.
+async fn download_telegram_file(
+    client: &reqwest::Client,
+    api: &str,
+    token: &str,
+    file_id: &str,
+) -> Result<Vec<u8>> {
+    let value: Value = client
+        .get(format!("{api}/getFile"))
+        .query(&[("file_id", file_id)])
+        .send()
+        .await
+        .map_err(|e| anyhow!("getFile: {e}"))?
+        .json()
+        .await
+        .map_err(|e| anyhow!("getFile response: {e}"))?;
+    let file_path = value
+        .pointer("/result/file_path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("getFile returned no file_path: {value}"))?;
+    let url = format!("https://api.telegram.org/file/bot{token}/{file_path}");
+    let bytes = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| anyhow!("downloading Telegram file: {e}"))?
+        .bytes()
+        .await
+        .map_err(|e| anyhow!("reading Telegram file: {e}"))?;
+    Ok(bytes.to_vec())
+}
+
+fn save_incoming(runtime: &ChannelRuntime, name: &str, bytes: &[u8]) -> Result<PathBuf> {
+    let dir = runtime.paths.cache_dir().join("incoming");
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
+}
+
+/// Turns an incoming Telegram message into the prompt text the agent sees:
+/// plain text passes through, voice notes are transcribed via the media
+/// endpoint, and photos/documents are saved under the profile cache with
+/// their path named in the prompt (the agent can vision/read them).
+async fn resolve_telegram_text(
+    runtime: &ChannelRuntime,
+    client: &reqwest::Client,
+    api: &str,
+    token: &str,
+    message: &Value,
+    update_id: u64,
+) -> Option<String> {
+    if let Some(text) = message.get("text").and_then(Value::as_str) {
+        if !text.trim().is_empty() {
+            return Some(text.to_string());
+        }
+    }
+    let caption = message
+        .get("caption")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    if let Some(file_id) = message.pointer("/voice/file_id").and_then(Value::as_str) {
+        match download_telegram_file(client, api, token, file_id).await {
+            Ok(bytes) => {
+                let model = runtime.cfg.media.transcription_model.clone();
+                match crate::tools::media::endpoint_for_config(&runtime.cfg, Some(&model)) {
+                    Ok(ep) => {
+                        match crate::tools::media::transcribe_upload(
+                            &ep,
+                            &model,
+                            "voice.ogg",
+                            "audio/ogg",
+                            &bytes,
+                            None,
+                        )
+                        .await
+                        {
+                            Ok(transcript) => {
+                                return Some(format!(
+                                    "[voice note transcript] {transcript}\n\n{caption}"
+                                ));
+                            }
+                            Err(err) => {
+                                eprintln!("telegram: voice transcription failed: {err:#}");
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("telegram: media endpoint unavailable: {err:#}");
+                    }
+                }
+                let saved = save_incoming(runtime, &format!("voice-{update_id}.ogg"), &bytes);
+                return Some(match saved {
+                    Ok(path) => format!(
+                        "[voice note saved at {} — transcription failed; the user spoke a message you cannot hear. Ask them to type it or check media.transcription_model]\n\n{caption}",
+                        path.display()
+                    ),
+                    Err(_) => "[voice note could not be saved or transcribed]".into(),
+                });
+            }
+            Err(err) => {
+                eprintln!("telegram: voice download failed: {err:#}");
+                return Some("[voice note download failed]".into());
+            }
+        }
+    }
+
+    let photo_id = message
+        .get("photo")
+        .and_then(Value::as_array)
+        .and_then(|sizes| sizes.last())
+        .and_then(|size| size.get("file_id"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(file_id) = photo_id {
+        return match download_telegram_file(client, api, token, &file_id).await {
+            Ok(bytes) => match save_incoming(runtime, &format!("photo-{update_id}.jpg"), &bytes) {
+                Ok(path) => Some(format!(
+                    "[photo saved at {} — use the vision tool on it if the user asks about it]\n\n{}",
+                    path.display(),
+                    if caption.is_empty() {
+                        "Describe this image.".to_string()
+                    } else {
+                        caption
+                    }
+                )),
+                Err(err) => {
+                    eprintln!("telegram: saving photo failed: {err:#}");
+                    None
+                }
+            },
+            Err(err) => {
+                eprintln!("telegram: photo download failed: {err:#}");
+                None
+            }
+        };
+    }
+
+    if let Some(file_id) = message.pointer("/document/file_id").and_then(Value::as_str) {
+        let file_name = message
+            .pointer("/document/file_name")
+            .and_then(Value::as_str)
+            .unwrap_or("document")
+            .replace(['/', '\\'], "_");
+        return match download_telegram_file(client, api, token, file_id).await {
+            Ok(bytes) => {
+                match save_incoming(runtime, &format!("doc-{update_id}-{file_name}"), &bytes) {
+                    Ok(path) => Some(format!(
+                        "[document saved at {}]\n\n{}",
+                        path.display(),
+                        caption
+                    )),
+                    Err(_) => None,
+                }
+            }
+            Err(err) => {
+                eprintln!("telegram: document download failed: {err:#}");
+                None
+            }
+        };
+    }
+    None
 }
 
 async fn send_telegram(client: &reqwest::Client, api: &str, chat_id: &str, text: &str) {
@@ -306,6 +475,498 @@ fn text_chunks(text: &str, max: usize) -> Vec<String> {
         out.push(rest.to_string());
     }
     out
+}
+
+// ------------------------------------------------------------- discord
+
+/// Gateway intents: GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES. The
+/// privileged MESSAGE_CONTENT intent is intentionally excluded: enable it
+/// in the Discord developer portal and add 32768 here if guild message
+/// text must be read (direct messages always carry content).
+const DISCORD_INTENTS: u64 = 1 | 512 | 4096;
+
+fn discord_identify(token: &str) -> Value {
+    json!({
+        "op": 2,
+        "d": {
+            "token": token,
+            "intents": DISCORD_INTENTS,
+            "properties": {
+                "os": std::env::consts::OS,
+                "browser": "d-agent",
+                "device": "d-agent"
+            }
+        }
+    })
+}
+
+fn discord_resume(token: &str, session_id: &str, seq: Option<u64>) -> Value {
+    json!({
+        "op": 6,
+        "d": {
+            "token": token,
+            "session_id": session_id,
+            "seq": seq
+        }
+    })
+}
+
+struct DiscordMessage {
+    channel_id: String,
+    author_id: String,
+    text: String,
+    image_urls: Vec<String>,
+}
+
+/// Extracts the fields we drive the agent with from a MESSAGE_CREATE
+/// dispatch payload. Returns `None` for bot authors and empty messages.
+fn parse_discord_message(data: &Value) -> Option<DiscordMessage> {
+    if data
+        .pointer("/author/bot")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let channel_id = data.get("channel_id").and_then(Value::as_str)?.to_string();
+    let author_id = data
+        .pointer("/author/id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let text = data
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let mut image_urls = Vec::new();
+    if let Some(attachments) = data.get("attachments").and_then(Value::as_array) {
+        for attachment in attachments {
+            if let Some(url) = attachment.get("url").and_then(Value::as_str) {
+                if attachment
+                    .get("content_type")
+                    .and_then(Value::as_str)
+                    .map(|ct| ct.starts_with("image/"))
+                    .unwrap_or(false)
+                {
+                    image_urls.push(url.to_string());
+                }
+            }
+        }
+    }
+    if text.is_empty() && image_urls.is_empty() {
+        return None;
+    }
+    Some(DiscordMessage {
+        channel_id,
+        author_id,
+        text,
+        image_urls,
+    })
+}
+
+async fn discord_send(client: &reqwest::Client, token: &str, channel_id: &str, text: &str) {
+    for chunk in text_chunks(text, 2000) {
+        let resp = client
+            .post(format!(
+                "https://discord.com/api/v10/channels/{channel_id}/messages"
+            ))
+            .header("Authorization", format!("Bot {token}"))
+            .json(&json!({"content": chunk}))
+            .send()
+            .await;
+        if let Err(err) = resp {
+            eprintln!("discord: sendMessage failed: {err}");
+        }
+    }
+}
+
+/// Discord gateway loop: identifies (or resumes), heartbeats, and turns
+/// MESSAGE_CREATE events into agent turns in per-channel sessions.
+pub async fn run_discord(cfg: Config, paths: Paths, token: String) -> Result<()> {
+    let allowed: Vec<String> = cfg.channels.discord_allowed_users.clone();
+    let runtime = ChannelRuntime::new(cfg, paths);
+    let client = http_client()?;
+    if allowed.is_empty() {
+        eprintln!(
+            "warning: any user in a channel this bot can see can drive this agent. \
+             Set channels.discord_allowed_users to your user id."
+        );
+    }
+    let mut session_id: Option<String> = None;
+    let mut seq: Option<u64> = None;
+    let mut backoff = 2u64;
+    loop {
+        match discord_connect(
+            &runtime,
+            &client,
+            &token,
+            &allowed,
+            &mut session_id,
+            &mut seq,
+        )
+        .await
+        {
+            Ok(()) => {}
+            Err(err) => {
+                eprintln!("discord: session ended ({err:#}); reconnecting in {backoff}s");
+            }
+        }
+        let _ = &mut seq;
+        tokio::time::sleep(Duration::from_secs(backoff)).await;
+        backoff = (backoff * 2).min(60);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn discord_connect(
+    runtime: &ChannelRuntime,
+    client: &reqwest::Client,
+    token: &str,
+    allowed: &[String],
+    session_id: &mut Option<String>,
+    seq: &mut Option<u64>,
+) -> Result<()> {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    let gateway: Value = client
+        .get("https://discord.com/api/v10/gateway/bot")
+        .header("Authorization", format!("Bot {token}"))
+        .send()
+        .await
+        .map_err(|e| anyhow!("gateway lookup: {e}"))?
+        .json()
+        .await
+        .map_err(|e| anyhow!("gateway lookup parse: {e}"))?;
+    let base = gateway
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("gateway response had no url"))?;
+    let url = format!("{base}/?v=10&encoding=json");
+    let (mut socket, _) = tokio_tungstenite::connect_async(&url)
+        .await
+        .map_err(|e| anyhow!("websocket connect: {e}"))?;
+
+    let mut heartbeat_interval: Option<Duration> = None;
+    let mut last_seq: Option<u64> = *seq;
+    loop {
+        tokio::select! {
+            incoming = socket.next() => {
+                let Some(incoming) = incoming else {
+                    return Err(anyhow!("websocket closed"));
+                };
+                let message = incoming.map_err(|e| anyhow!("websocket read: {e}"))?;
+                let WsMessage::Text(text) = message else { continue };
+                let Ok(value) = serde_json::from_str::<Value>(&text) else { continue };
+                if let Some(s) = value.get("s").and_then(Value::as_u64) {
+                    last_seq = Some(s);
+                    *seq = Some(s);
+                }
+                let op = value.get("op").and_then(Value::as_u64).unwrap_or(0);
+                match op {
+                    10 => {
+                        // Hello: start heartbeating, then identify/resume.
+                        let interval_ms = value
+                            .pointer("/d/heartbeat_interval")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(41_250);
+                        heartbeat_interval = Some(Duration::from_millis(interval_ms));
+                        let payload = match session_id.as_deref() {
+                            Some(sid) => discord_resume(token, sid, last_seq),
+                            None => discord_identify(token),
+                        };
+                        socket
+                            .send(WsMessage::Text(payload.to_string().into()))
+                            .await
+                            .map_err(|e| anyhow!("identify send: {e}"))?;
+                    }
+                    11 => {}
+                    1 => {
+                        socket
+                            .send(WsMessage::Text(json!({"op": 1, "d": last_seq}).to_string().into()))
+                            .await
+                            .map_err(|e| anyhow!("heartbeat send: {e}"))?;
+                    }
+                    0 => {
+                        let event = value.get("t").and_then(Value::as_str).unwrap_or("");
+                        let data = value.get("d").cloned().unwrap_or(Value::Null);
+                        if event == "READY" {
+                            if let Some(sid) = data.get("session_id").and_then(Value::as_str) {
+                                *session_id = Some(sid.to_string());
+                            }
+                            continue;
+                        }
+                        if event != "MESSAGE_CREATE" {
+                            continue;
+                        }
+                        let Some(msg) = parse_discord_message(&data) else {
+                            continue;
+                        };
+                        if !allowed.is_empty() && !allowed.iter().any(|a| a == &msg.author_id) {
+                            eprintln!("discord: ignoring user {} (not allowed)", msg.author_id);
+                            continue;
+                        }
+                        let mut prompt = msg.text.clone();
+                        for (idx, image_url) in msg.image_urls.iter().enumerate() {
+                            match client.get(image_url).send().await {
+                                Ok(resp) => {
+                                    if let Ok(bytes) = resp.bytes().await {
+                                        let name = format!("discord-{}-{idx}.png", msg.channel_id);
+                                        if let Ok(path) = save_incoming(runtime, &name, &bytes) {
+                                            prompt.push_str(&format!(
+                                                "\n[image saved at {} — use the vision tool on it if asked]",
+                                                path.display()
+                                            ));
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    eprintln!("discord: image download failed: {err}");
+                                }
+                            }
+                        }
+                        if prompt.trim().is_empty() {
+                            prompt = "Describe this image.".into();
+                        }
+                        let key = format!("discord:{}", msg.channel_id);
+                        let reply = match runtime.handle(&key, "discord", &prompt).await {
+                            Ok(reply) => reply,
+                            Err(err) => format!("error: {err:#}"),
+                        };
+                        discord_send(client, token, &msg.channel_id, &reply).await;
+                    }
+                    _ => {}
+                }
+            }
+            _ = async {
+                match heartbeat_interval {
+                    Some(interval) => tokio::time::sleep(interval).await,
+                    None => tokio::time::sleep(Duration::from_secs(3600)).await,
+                }
+            } => {
+                if heartbeat_interval.is_some() {
+                    // Jitter per Discord docs (0-412ms).
+                    let jitter = Duration::from_millis(last_seq.unwrap_or(0) % 413);
+                    tokio::time::sleep(jitter).await;
+                    socket
+                        .send(WsMessage::Text(json!({"op": 1, "d": last_seq}).to_string().into()))
+                        .await
+                        .map_err(|e| anyhow!("heartbeat send: {e}"))?;
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------- slack
+
+struct SlackMessage {
+    channel: String,
+    user: String,
+    text: String,
+    image_urls: Vec<String>,
+}
+
+/// Strips `<@USERID>` mention tokens (and surrounding whitespace) so the
+/// agent sees the prompt, not Slack's wire format.
+fn strip_slack_mentions(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("<@") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find('>') {
+            Some(end) => {
+                rest = &rest[start + end + 1..];
+            }
+            None => {
+                rest = &rest[start..];
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
+/// Extracts a user message from a Socket Mode `events_api` envelope.
+/// Bot messages, subtypes (edits/joins) and empty texts are ignored.
+fn parse_slack_message(envelope: &Value) -> Option<SlackMessage> {
+    let event = envelope.get("payload")?.get("event")?;
+    if event.get("type").and_then(Value::as_str) != Some("message") {
+        return None;
+    }
+    if event.get("bot_id").is_some() || event.get("subtype").is_some() {
+        return None;
+    }
+    let channel = event.get("channel").and_then(Value::as_str)?.to_string();
+    let user = event
+        .get("user")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let text = strip_slack_mentions(event.get("text").and_then(Value::as_str).unwrap_or(""));
+    let mut image_urls = Vec::new();
+    if let Some(files) = event.get("files").and_then(Value::as_array) {
+        for file in files {
+            let is_image = file
+                .get("mimetype")
+                .and_then(Value::as_str)
+                .map(|m| m.starts_with("image/"))
+                .unwrap_or(false);
+            if is_image {
+                if let Some(url) = file.get("url_private").and_then(Value::as_str) {
+                    image_urls.push(url.to_string());
+                }
+            }
+        }
+    }
+    if text.is_empty() && image_urls.is_empty() {
+        return None;
+    }
+    Some(SlackMessage {
+        channel,
+        user,
+        text,
+        image_urls,
+    })
+}
+
+async fn slack_post(client: &reqwest::Client, bot_token: &str, channel: &str, text: &str) {
+    for chunk in text_chunks(text, 3000) {
+        let resp = client
+            .post("https://slack.com/api/chat.postMessage")
+            .header("Authorization", format!("Bearer {bot_token}"))
+            .json(&json!({"channel": channel, "text": chunk}))
+            .send()
+            .await;
+        match resp {
+            Ok(resp) if resp.status().is_success() => {}
+            Ok(resp) => eprintln!("slack: chat.postMessage HTTP {}", resp.status()),
+            Err(err) => eprintln!("slack: chat.postMessage failed: {err}"),
+        }
+    }
+}
+
+/// Slack Socket Mode loop: opens a websocket via
+/// `apps.connections.open`, acks each envelope, runs user messages
+/// through the agent, and replies with `chat.postMessage`.
+pub async fn run_slack(
+    cfg: Config,
+    paths: Paths,
+    app_token: String,
+    bot_token: String,
+) -> Result<()> {
+    let allowed: Vec<String> = cfg.channels.slack_allowed_users.clone();
+    let runtime = ChannelRuntime::new(cfg, paths);
+    let client = http_client()?;
+    if allowed.is_empty() {
+        eprintln!(
+            "warning: any Slack user who can mention this bot can drive this agent. \
+             Set channels.slack_allowed_users to your user id."
+        );
+    }
+    let mut backoff = 2u64;
+    loop {
+        match slack_connect(&runtime, &client, &app_token, &bot_token, &allowed).await {
+            Ok(()) => {}
+            Err(err) => {
+                eprintln!("slack: session ended ({err:#}); reconnecting in {backoff}s");
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(backoff)).await;
+        backoff = (backoff * 2).min(60);
+    }
+}
+
+async fn slack_connect(
+    runtime: &ChannelRuntime,
+    client: &reqwest::Client,
+    app_token: &str,
+    bot_token: &str,
+    allowed: &[String],
+) -> Result<()> {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    let opened: Value = client
+        .post("https://slack.com/api/apps.connections.open")
+        .header("Authorization", format!("Bearer {app_token}"))
+        .send()
+        .await
+        .map_err(|e| anyhow!("apps.connections.open: {e}"))?
+        .json()
+        .await
+        .map_err(|e| anyhow!("apps.connections.open parse: {e}"))?;
+    if opened.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(anyhow!(
+            "Slack refused the Socket Mode connection: {opened}"
+        ));
+    }
+    let url = opened
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("apps.connections.open returned no url"))?;
+    let (mut socket, _) = tokio_tungstenite::connect_async(url)
+        .await
+        .map_err(|e| anyhow!("websocket connect: {e}"))?;
+
+    while let Some(incoming) = socket.next().await {
+        let message = incoming.map_err(|e| anyhow!("websocket read: {e}"))?;
+        let WsMessage::Text(text) = message else {
+            continue;
+        };
+        let Ok(envelope) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let envelope_id = envelope
+            .get("envelope_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        // Ack first: Socket Mode expects the ack before the 3s deadline.
+        if !envelope_id.is_empty() {
+            let ack = json!({"envelope_id": envelope_id});
+            let _ = socket.send(WsMessage::Text(ack.to_string().into())).await;
+        }
+        let Some(msg) = parse_slack_message(&envelope) else {
+            continue;
+        };
+        if !allowed.is_empty() && !allowed.iter().any(|a| a == &msg.user) {
+            eprintln!("slack: ignoring user {} (not allowed)", msg.user);
+            continue;
+        }
+        let mut prompt = msg.text.clone();
+        for (idx, image_url) in msg.image_urls.iter().enumerate() {
+            let resp = client
+                .get(image_url)
+                .header("Authorization", format!("Bearer {bot_token}"))
+                .send()
+                .await;
+            if let Ok(resp) = resp {
+                if let Ok(bytes) = resp.bytes().await {
+                    let name = format!("slack-{}-{idx}.png", msg.channel);
+                    if let Ok(path) = save_incoming(runtime, &name, &bytes) {
+                        prompt.push_str(&format!(
+                            "\n[image saved at {} — use the vision tool on it if asked]",
+                            path.display()
+                        ));
+                    }
+                }
+            }
+        }
+        if prompt.trim().is_empty() {
+            prompt = "Describe this image.".into();
+        }
+        let key = format!("slack:{}", msg.channel);
+        let reply = match runtime.handle(&key, "slack", &prompt).await {
+            Ok(reply) => reply,
+            Err(err) => format!("error: {err:#}"),
+        };
+        slack_post(client, bot_token, &msg.channel, &reply).await;
+    }
+    Err(anyhow!("websocket closed"))
 }
 
 // ------------------------------------------------------------------- webhook
@@ -392,6 +1053,53 @@ mod tests {
         assert!(chunks.iter().all(|c| c.len() <= 1000));
         assert_eq!(chunks.concat(), long);
         assert_eq!(text_chunks("short", 4000), vec!["short".to_string()]);
+    }
+
+    #[test]
+    fn discord_identify_and_parse() {
+        let payload = discord_identify("Bot abc");
+        assert_eq!(payload["op"], 2);
+        assert_eq!(payload["d"]["token"], "Bot abc");
+        let data = json!({
+            "channel_id": "123", "content": "hello bot",
+            "author": {"id": "42", "bot": false},
+            "attachments": [{"url": "https://cdn/x.png", "content_type": "image/png"}]
+        });
+        let msg = parse_discord_message(&data).unwrap();
+        assert_eq!(msg.channel_id, "123");
+        assert_eq!(msg.text, "hello bot");
+        assert_eq!(msg.image_urls.len(), 1);
+        let bot = json!({
+            "channel_id": "123", "content": "beep",
+            "author": {"id": "9", "bot": true}, "attachments": []
+        });
+        assert!(parse_discord_message(&bot).is_none());
+    }
+
+    #[test]
+    fn slack_mentions_strip_and_message_parse() {
+        assert_eq!(
+            strip_slack_mentions("<@U123> deploy please"),
+            "deploy please"
+        );
+        assert_eq!(strip_slack_mentions("hi <@U1> and <@U2> ok"), "hi  and  ok");
+        let envelope = json!({
+            "type": "events_api", "envelope_id": "1",
+            "payload": {"event": {
+                "type": "message", "user": "U42", "channel": "C1",
+                "text": "<@UBOT> run the tests"
+            }}
+        });
+        let msg = parse_slack_message(&envelope).unwrap();
+        assert_eq!(msg.channel, "C1");
+        assert_eq!(msg.text, "run the tests");
+        let bot = json!({
+            "payload": {"event": {
+                "type": "message", "user": "U42", "channel": "C1",
+                "bot_id": "B1", "text": "beep"
+            }}
+        });
+        assert!(parse_slack_message(&bot).is_none());
     }
 
     #[test]

@@ -30,6 +30,12 @@
   `skills install <url|file|dir>`, `sessions export --format trajectory`
   (JSONL training trajectories), and an approval audit log
   (`logs/approvals.jsonl`, `security.approval_audit`).
+- Channels: Discord gateway bot and Slack Socket Mode adapters
+  (`d-agent channels discord|slack`, per-channel durable sessions,
+  image intake), Telegram voice-note transcription and photo/document
+  intake, and cron result delivery (`cron add --deliver
+  telegram:<chat>|webhook:<url>`). TUI transcript rendering is cached
+  across keystrokes by entry revision.
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

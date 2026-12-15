@@ -65,7 +65,7 @@ fn mime_for(path: &Path) -> &'static str {
     }
 }
 
-struct MediaEndpoint {
+pub(crate) struct MediaEndpoint {
     base_url: String,
     headers: reqwest::header::HeaderMap,
     model: String,
@@ -73,7 +73,14 @@ struct MediaEndpoint {
 
 /// Resolves the active provider as an OpenAI-compatible media endpoint.
 fn endpoint(ctx: &ToolContext, model_override: Option<&str>) -> Result<MediaEndpoint> {
-    let cfg = &ctx.cfg;
+    endpoint_for_config(&ctx.cfg, model_override)
+}
+
+/// Shared by the media tools and the messaging channels (voice notes).
+pub(crate) fn endpoint_for_config(
+    cfg: &crate::config::Config,
+    model_override: Option<&str>,
+) -> Result<MediaEndpoint> {
     let provider = cfg
         .active_provider()
         .context("no active provider configured")?;
@@ -430,63 +437,84 @@ impl TranscribeAudioTool {
             .map(str::to_string)
             .unwrap_or_else(|| ctx.cfg.media.transcription_model.clone());
         let ep = endpoint(ctx, Some(&model))?;
-        let url = format!("{}/audio/transcriptions", ep.base_url);
-        let boundary = format!("dagent{}", crate::util::new_id("b"));
         let file_name = path
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("audio.wav");
-        let mut body: Vec<u8> = Vec::new();
-        let part = |body: &mut Vec<u8>, name: &str, value: &str| {
-            body.extend_from_slice(
-                format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
-                    .as_bytes(),
-            );
-        };
-        part(&mut body, "model", &model);
-        if let Some(lang) = args.get("language").and_then(Value::as_str) {
-            part(&mut body, "language", lang);
-        }
-        body.extend_from_slice(
-            format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: {}\r\n\r\n",
-                mime_for(&path)
-            )
-            .as_bytes(),
-        );
-        body.extend_from_slice(&bytes);
-        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-
-        let resp = client()?
-            .post(&url)
-            .headers(ep.headers.clone())
-            .header(
-                "content-type",
-                format!("multipart/form-data; boundary={boundary}"),
-            )
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| anyhow!("POST {url}: {e}"))?;
-        let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| anyhow!("reading {url} response: {e}"))?;
-        if !status.is_success() {
-            return Err(anyhow!(
-                "{url} returned HTTP {status}: {}",
-                crate::util::truncate_chars(&text, 800)
-            ));
-        }
-        let value: Value =
-            serde_json::from_str(&text).map_err(|e| anyhow!("{url} returned non-JSON ({e})"))?;
-        value
-            .get("text")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| anyhow!("transcription response had no text field: {value}"))
+            .unwrap_or("audio.wav")
+            .to_string();
+        transcribe_upload(
+            &ep,
+            &model,
+            &file_name,
+            mime_for(&path),
+            &bytes,
+            args.get("language").and_then(Value::as_str),
+        )
+        .await
     }
+}
+
+/// Multipart transcription upload shared by `transcribe_audio` and the
+/// Telegram voice-note path in `channels`.
+pub(crate) async fn transcribe_upload(
+    ep: &MediaEndpoint,
+    model: &str,
+    file_name: &str,
+    mime: &str,
+    bytes: &[u8],
+    language: Option<&str>,
+) -> Result<String> {
+    let url = format!("{}/audio/transcriptions", ep.base_url);
+    let boundary = format!("dagent{}", crate::util::new_id("b"));
+    let mut body: Vec<u8> = Vec::new();
+    let mut part = |name: &str, value: &str| {
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+                .as_bytes(),
+        );
+    };
+    part("model", model);
+    if let Some(lang) = language {
+        part("language", lang);
+    }
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: {mime}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let resp = client()?
+        .post(&url)
+        .headers(ep.headers.clone())
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| anyhow!("POST {url}: {e}"))?;
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| anyhow!("reading {url} response: {e}"))?;
+    if !status.is_success() {
+        return Err(anyhow!(
+            "{url} returned HTTP {status}: {}",
+            crate::util::truncate_chars(&text, 800)
+        ));
+    }
+    let value: Value =
+        serde_json::from_str(&text).map_err(|e| anyhow!("{url} returned non-JSON ({e})"))?;
+    value
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!("transcription response had no text field: {value}"))
 }
 
 // ------------------------------------------------------------------- speech
