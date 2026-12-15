@@ -32,6 +32,16 @@ impl ProviderError {
         }
     }
 
+    /// An empty answer (reasoning model consumed the whole budget, or a
+    /// provider glitch). Retryable once with a larger budget.
+    pub fn empty(message: impl Into<String>) -> Self {
+        Self::Api {
+            message: message.into(),
+            status: None,
+            retryable: true,
+        }
+    }
+
     pub fn fatal(message: impl Into<String>) -> Self {
         Self::Api {
             message: message.into(),
@@ -45,6 +55,20 @@ impl ProviderError {
             Self::Api { retryable, .. } => *retryable,
             Self::Transport(_) => true,
         }
+    }
+
+    /// Server-requested wait before retrying (Telegram-style and
+    /// OpenRouter-style rate limits report one). Parsed from the message.
+    pub fn retry_after(&self) -> Option<Duration> {
+        let text = self.to_string();
+        let idx = text.find("retry_after_seconds")?;
+        let tail = &text[idx + "retry_after_seconds".len()..];
+        let digits: String = tail
+            .trim_start_matches(['"', ':'])
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        digits.parse::<f64>().ok().map(Duration::from_secs_f64)
     }
 
     pub fn status(&self) -> Option<u16> {
@@ -147,7 +171,7 @@ impl ProviderChain {
     pub fn new(providers: Vec<Arc<dyn Provider>>) -> Self {
         Self {
             providers,
-            retries: 1,
+            retries: 2,
         }
     }
 
@@ -194,11 +218,23 @@ impl ProviderChain {
                     Err(err) => {
                         let retry = err.is_retryable() && attempt < self.retries;
                         if retry {
-                            let delay = match attempt {
-                                0 => 600,
-                                _ => 1800,
-                            };
-                            sleep(Duration::from_millis(delay)).await;
+                            escalated_budget(&mut request, &err);
+                            let requested = err.retry_after();
+                            let delay = requested.unwrap_or_else(|| {
+                                Duration::from_millis(match attempt {
+                                    0 => 800,
+                                    1 => 2_400,
+                                    _ => 6_000,
+                                })
+                            });
+                            eprintln!(
+                                "provider {}:{} retrying in {:.1}s after: {}",
+                                provider.name(),
+                                provider.model(),
+                                delay.as_secs_f64(),
+                                crate::util::truncate_chars(&err.to_string(), 200)
+                            );
+                            sleep(delay.min(Duration::from_secs(45))).await;
                             continue;
                         }
                         errors.push(format!("{}:{} — {err}", provider.name(), provider.model()));
@@ -207,14 +243,7 @@ impl ProviderChain {
                 }
             }
         }
-        Err(anyhow!(
-            "all providers failed:\n{}",
-            errors
-                .iter()
-                .map(|e| format!("  • {e}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        ))
+        Err(chain_failure(errors))
     }
 
     /// Streaming twin of [`ProviderChain::complete`]. Only the first attempt
@@ -253,8 +282,23 @@ impl ProviderChain {
                     Err(err) => {
                         let retry = err.is_retryable() && attempt < self.retries;
                         if retry {
-                            let delay = if attempt == 0 { 600 } else { 1800 };
-                            sleep(Duration::from_millis(delay)).await;
+                            escalated_budget(&mut request, &err);
+                            let requested = err.retry_after();
+                            let delay = requested.unwrap_or_else(|| {
+                                Duration::from_millis(match attempt {
+                                    0 => 800,
+                                    1 => 2_400,
+                                    _ => 6_000,
+                                })
+                            });
+                            eprintln!(
+                                "provider {}:{} retrying in {:.1}s after: {}",
+                                provider.name(),
+                                provider.model(),
+                                delay.as_secs_f64(),
+                                crate::util::truncate_chars(&err.to_string(), 200)
+                            );
+                            sleep(delay.min(Duration::from_secs(45))).await;
                             continue;
                         }
                         errors.push(format!("{}:{} — {err}", provider.name(), provider.model()));
@@ -263,15 +307,43 @@ impl ProviderChain {
                 }
             }
         }
-        Err(anyhow!(
-            "all providers failed:\n{}",
-            errors
-                .iter()
-                .map(|e| format!("  • {e}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        ))
+        Err(chain_failure(errors))
     }
+}
+
+/// A reasoning model can burn the whole completion budget on hidden
+/// tokens (`finish_reason: length`, empty visible answer). Double the
+/// budget for the retry, capped so a runaway prompt stays bounded.
+fn escalated_budget(request: &mut ChatRequest, err: &ProviderError) {
+    let text = err.to_string();
+    let truncated = text.contains("finish_reason: Some(\"length\")")
+        || text.contains("empty streamed response")
+        || text.contains("empty response");
+    if truncated {
+        let next = request.max_tokens.saturating_mul(2).min(32_768);
+        if next > request.max_tokens {
+            eprintln!(
+                "provider retry: raising max_tokens {} -> {next}",
+                request.max_tokens
+            );
+            request.max_tokens = next;
+        }
+    }
+}
+
+/// Final failure from a fully exhausted chain: one actionable message
+/// instead of a bare list (the CLI also prints this verbatim).
+fn chain_failure(errors: Vec<String>) -> anyhow::Error {
+    let body = errors
+        .iter()
+        .map(|e| format!("  • {e}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    anyhow!(
+        "all providers failed:\n{body}\n\nThe gateway keeps running; the next message retries. \
+         Check /model, provider credits/rate limits, or add a fallback provider \
+         (agent.fallbacks in dagent.json)."
+    )
 }
 
 pub fn build_chain(cfg: &Config, model_override: Option<&str>) -> Result<ProviderChain> {

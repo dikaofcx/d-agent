@@ -336,11 +336,16 @@ enum ClawCmd {
 enum ChannelsCmd {
     /// Report configured channels and which credential env vars are set.
     Status,
-    /// Telegram bot long-poll loop (token from --token-env / config env var).
+    /// Telegram bot loop: long polling, or webhook mode when
+    /// channels.telegram_webhook_url is set.
     Telegram {
         /// Env var holding the bot token (default: channels.telegram_token_env).
         #[arg(long = "token-env")]
         token_env: Option<String>,
+        /// Force webhook mode on this bind port (needs a public HTTPS URL
+        /// registered via channels.telegram_webhook_url).
+        #[arg(long = "webhook-port")]
+        webhook_port: Option<u16>,
     },
     /// Discord bot gateway loop (token from channels.discord_token_env).
     Discord,
@@ -2001,7 +2006,10 @@ async fn cmd_channels(cfg: &Config, paths: &Paths, cmd: ChannelsCmd) -> Result<(
             println!("  webhook    POST /webhook on `d-agent channels webhook` (no credential env; optional bearer via --token-env)");
             Ok(())
         }
-        ChannelsCmd::Telegram { token_env } => {
+        ChannelsCmd::Telegram {
+            token_env,
+            webhook_port,
+        } => {
             let var = token_env
                 .or_else(|| Some(cfg.channels.telegram_token_env.clone()))
                 .unwrap_or_else(|| "TELEGRAM_BOT_TOKEN".into());
@@ -2021,7 +2029,36 @@ async fn cmd_channels(cfg: &Config, paths: &Paths, cmd: ChannelsCmd) -> Result<(
                      Set channels.telegram_allowed_chats to your chat id."
                 );
             }
-            d_agent::channels::run_telegram(cfg.clone(), paths.clone(), token).await
+            let webhook_url = cfg.channels.telegram_webhook_url.trim().to_string();
+            if !webhook_url.is_empty() || webhook_port.is_some() {
+                let secret_var = cfg.channels.telegram_webhook_secret_env.clone();
+                let secret = std::env::var(&secret_var)
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "webhook mode needs a secret in env var {secret_var} (Telegram sends it as X-Telegram-Bot-Api-Secret-Token)"
+                        )
+                    })?;
+                if webhook_url.is_empty() {
+                    bail!(
+                        "webhook mode requires channels.telegram_webhook_url (the public HTTPS URL Telegram will POST updates to)"
+                    );
+                }
+                d_agent::channels::run_telegram_webhook(
+                    cfg.clone(),
+                    paths.clone(),
+                    token,
+                    d_agent::channels::TelegramWebhookOptions {
+                        public_url: webhook_url,
+                        port: webhook_port.unwrap_or(cfg.channels.telegram_webhook_port),
+                        secret,
+                    },
+                )
+                .await
+            } else {
+                d_agent::channels::run_telegram(cfg.clone(), paths.clone(), token).await
+            }
         }
         ChannelsCmd::Discord => {
             let var = cfg.channels.discord_token_env.clone();

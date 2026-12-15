@@ -682,6 +682,37 @@ pub struct ChannelsConfig {
     /// Chat ids allowed to drive the agent. Empty = anyone who can message
     /// the bot (only safe for a private bot; set allowlists in production).
     pub telegram_allowed_chats: Vec<String>,
+    /// User ids allowed to drive the bot (DM pairing grants are added here
+    /// at runtime and persisted in channels.json). Empty = anyone.
+    pub telegram_allowed_users: Vec<String>,
+    /// User ids with full slash-command access when tiering is configured.
+    pub telegram_admin_users: Vec<String>,
+    /// Non-admin slash commands when tiering is on; empty = safe defaults
+    /// (start, help, commands, status, usage, whoami, version, ping, new,
+    /// memory, skills, tools, compress, undo, retry, rollback).
+    pub telegram_user_commands: Vec<String>,
+    /// Parse mode for replies: auto (Markdown -> HTML), html, markdown
+    /// (MarkdownV2-escaped plain), or none.
+    pub telegram_parse_mode: String,
+    /// Streaming transport: off (default), auto, draft, or edit.
+    pub telegram_streaming: String,
+    pub telegram_disable_link_previews: bool,
+    pub telegram_reactions: bool,
+    /// In groups, let @mentions of the bot from non-allowlisted users through.
+    pub telegram_guest_mode: bool,
+    /// off | first | all — reply quoting for chunked/long replies.
+    pub telegram_reply_to_mode: String,
+    pub telegram_rich_messages: bool,
+    /// Max commands registered with setMyCommands (Telegram cap 100).
+    pub telegram_max_commands: usize,
+    /// DM pairing for allowlisted bots: unauthorized DMs get a code an
+    /// admin approves with /pair <code> (or the pairing CLI).
+    pub telegram_pairing: bool,
+    /// Webhook mode: public URL Telegram POSTs updates to. Requires a
+    /// secret token from telegram_webhook_secret_env.
+    pub telegram_webhook_url: String,
+    pub telegram_webhook_port: u16,
+    pub telegram_webhook_secret_env: String,
     /// Env var holding the Discord bot token (`d-agent channels discord`).
     pub discord_token_env: String,
     /// Discord user ids allowed to drive the bot. Empty = anyone in a
@@ -725,6 +756,21 @@ impl Default for ChannelsConfig {
         Self {
             telegram_token_env: "TELEGRAM_BOT_TOKEN".into(),
             telegram_allowed_chats: Vec::new(),
+            telegram_allowed_users: Vec::new(),
+            telegram_admin_users: Vec::new(),
+            telegram_user_commands: Vec::new(),
+            telegram_parse_mode: "auto".into(),
+            telegram_streaming: "off".into(),
+            telegram_disable_link_previews: false,
+            telegram_reactions: false,
+            telegram_guest_mode: false,
+            telegram_reply_to_mode: "off".into(),
+            telegram_rich_messages: false,
+            telegram_max_commands: 60,
+            telegram_pairing: false,
+            telegram_webhook_url: String::new(),
+            telegram_webhook_port: 8443,
+            telegram_webhook_secret_env: "TELEGRAM_WEBHOOK_SECRET".into(),
             discord_token_env: "DISCORD_BOT_TOKEN".into(),
             discord_allowed_users: Vec::new(),
             slack_app_token_env: "SLACK_APP_TOKEN".into(),
@@ -1129,6 +1175,45 @@ impl Config {
                 }
             }
             other => bail!("unknown terminal backend '{other}' (use local, docker or ssh)"),
+        }
+        match self
+            .channels
+            .telegram_parse_mode
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "auto" | "html" | "markdown" | "markdownv2" | "none" | "" => {}
+            other => {
+                bail!("channels.telegram_parse_mode '{other}' (use auto, html, markdown or none)")
+            }
+        }
+        match self
+            .channels
+            .telegram_streaming
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "off" | "auto" | "draft" | "edit" | "" => {}
+            other => bail!("channels.telegram_streaming '{other}' (use off, auto, draft or edit)"),
+        }
+        match self
+            .channels
+            .telegram_reply_to_mode
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "off" | "first" | "all" | "" => {}
+            other => bail!("channels.telegram_reply_to_mode '{other}' (use off, first or all)"),
+        }
+        if !self.channels.telegram_webhook_url.trim().is_empty()
+            && self.channels.telegram_webhook_secret_env.trim().is_empty()
+        {
+            bail!(
+                "channels.telegram_webhook_secret_env must name an env var when a webhook URL is configured"
+            );
         }
         if !self.hooks.valid() {
             bail!("hooks.timeout_secs must be 1-120 and each hook command at most 4096 chars");

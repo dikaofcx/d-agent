@@ -32,12 +32,40 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PairingEntry {
+    user_id: String,
+    platform: String,
+    code: String,
+    expires_at: String,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct ChannelState {
     #[serde(default)]
     chats: BTreeMap<String, String>,
     #[serde(default)]
     telegram_offset: u64,
+    /// Per-chat config overrides: {provider, model, temperature,
+    /// system_message, personality, yolo}.
+    #[serde(default)]
+    overrides: BTreeMap<String, Value>,
+    #[serde(default)]
+    voice_modes: BTreeMap<String, String>,
+    #[serde(default)]
+    footer_modes: BTreeMap<String, String>,
+    #[serde(default)]
+    busy_modes: BTreeMap<String, String>,
+    #[serde(default)]
+    diff_modes: BTreeMap<String, String>,
+    #[serde(default)]
+    home: BTreeMap<String, String>,
+    #[serde(default)]
+    topics: BTreeMap<String, String>,
+    #[serde(default)]
+    pairing: BTreeMap<String, PairingEntry>,
+    #[serde(default)]
+    paired_users: Vec<String>,
 }
 
 fn load_state(path: &std::path::Path) -> ChannelState {
@@ -60,6 +88,9 @@ struct ChannelRuntime {
     agents: Arc<Mutex<BTreeMap<String, Arc<Mutex<Agent>>>>>,
     state: Arc<Mutex<ChannelState>>,
     state_path: PathBuf,
+    started: std::time::Instant,
+    #[allow(dead_code)]
+    running: Arc<Mutex<BTreeMap<String, tokio::task::JoinHandle<()>>>>,
 }
 
 impl ChannelRuntime {
@@ -72,6 +103,8 @@ impl ChannelRuntime {
             agents: Arc::new(Mutex::new(BTreeMap::new())),
             state: Arc::new(Mutex::new(state)),
             state_path,
+            started: std::time::Instant::now(),
+            running: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -94,19 +127,15 @@ impl ChannelRuntime {
             tool_output: None,
         };
         let stored = self.state.lock().await.chats.get(key).cloned();
+        let effective = self.effective_cfg(key).await;
         let agent = match stored {
             Some(id) => {
-                match Agent::resume(
-                    (*self.cfg).clone(),
-                    self.paths.clone(),
-                    options.clone(),
-                    &id,
-                ) {
+                match Agent::resume(effective.clone(), self.paths.clone(), options.clone(), &id) {
                     Ok(agent) => agent,
-                    Err(_) => Agent::new((*self.cfg).clone(), self.paths.clone(), options)?,
+                    Err(_) => Agent::new(effective, self.paths.clone(), options)?,
                 }
             }
-            None => Agent::new((*self.cfg).clone(), self.paths.clone(), options)?,
+            None => Agent::new(effective, self.paths.clone(), options)?,
         };
         let session_id = agent.session_id().to_string();
         {
@@ -120,14 +149,279 @@ impl ChannelRuntime {
         Ok(wrapped)
     }
 
+    async fn voice_mode(&self, key: &str) -> String {
+        self.state
+            .lock()
+            .await
+            .voice_modes
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| "off".into())
+    }
+
+    async fn footer_on(&self, key: &str) -> bool {
+        self.state
+            .lock()
+            .await
+            .footer_modes
+            .get(key)
+            .map(|v| v == "on")
+            .unwrap_or(false)
+    }
+
+    async fn session_summary(&self, key: &str) -> (String, String, String) {
+        let session_id = {
+            let state = self.state.lock().await;
+            state.chats.get(key).cloned().unwrap_or_else(|| "?".into())
+        };
+        let (provider, model) = {
+            let cache = self.agents.lock().await;
+            let fallback = || {
+                (
+                    self.cfg.agent.provider.clone(),
+                    self.cfg.agent.model.clone(),
+                )
+            };
+            match cache.get(key) {
+                Some(agent_arc) => match agent_arc.try_lock() {
+                    Ok(agent) => (agent.provider(), agent.model()),
+                    Err(_) => fallback(),
+                },
+                None => fallback(),
+            }
+        };
+        (session_id, provider, model)
+    }
+
+    /// Applies per-chat overrides (model/temp/system/persona/yolo) to a
+    /// fresh config clone for agent creation.
+    async fn effective_cfg(&self, key: &str) -> Config {
+        let mut cfg = (*self.cfg).clone();
+        let overrides = {
+            let state = self.state.lock().await;
+            state.overrides.get(key).cloned()
+        };
+        let Some(overrides) = overrides else {
+            return cfg;
+        };
+        if let Some(model) = overrides.get("model").and_then(Value::as_str) {
+            if !model.is_empty() {
+                cfg.agent.model = model.to_string();
+            }
+        }
+        if let Some(provider) = overrides.get("provider").and_then(Value::as_str) {
+            if cfg.providers.contains_key(provider) {
+                cfg.agent.provider = provider.to_string();
+            }
+        }
+        if let Some(temp) = overrides.get("temperature") {
+            cfg.agent.temperature = temp.as_f64().map(|v| v as f32);
+        }
+        if let Some(sys) = overrides.get("system_message") {
+            cfg.agent.system_message = sys.as_str().map(str::to_string);
+        }
+        if let Some(persona) = overrides.get("personality") {
+            cfg.agent.personality = persona.as_str().map(str::to_string);
+        }
+        if overrides.get("yolo").and_then(Value::as_bool) == Some(true) {
+            cfg.security.approval_mode = crate::config::ApprovalMode::Never;
+        }
+        if cfg.validate().is_err() {
+            return (*self.cfg).clone();
+        }
+        cfg
+    }
+
+    async fn set_override(&self, key: &str, field: &str, value: Value) {
+        {
+            let mut state = self.state.lock().await;
+            let entry = state
+                .overrides
+                .entry(key.to_string())
+                .or_insert_with(|| json!({}));
+            if value.is_null() {
+                entry.as_object_mut().map(|o| o.remove(field));
+            } else if let Some(obj) = entry.as_object_mut() {
+                obj.insert(field.to_string(), value);
+            }
+            save_state(&self.state_path, &state);
+        }
+        self.agents.lock().await.remove(key);
+    }
+
     async fn handle(&self, key: &str, platform: &str, text: &str) -> Result<String> {
+        self.handle_with_user(key, platform, text, None).await
+    }
+
+    async fn handle_live(
+        &self,
+        key: &str,
+        platform: &str,
+        text: &str,
+        user_id: Option<&str>,
+        live: Option<Arc<LiveEdit>>,
+    ) -> Result<String> {
         let trimmed = text.trim();
         eprintln!(
             "[{platform}] {key}: {}",
             crate::util::truncate_chars(trimmed, 120)
         );
-        match trimmed {
-            "/new" | "/reset" | "new" => {
+        let parsed = parse_slash(trimmed).or_else(|| {
+            if matches!(trimmed, "new" | "status" | "help") {
+                Some((trimmed.to_string(), String::new()))
+            } else {
+                None
+            }
+        });
+        if let Some((cmd, args)) = &parsed {
+            if !self.slash_allowed(platform, cmd, user_id).await {
+                return Ok(format!(
+                    "Command /{cmd} is not allowed for your account on this bot."
+                ));
+            }
+            match self
+                .dispatch_slash(key, platform, cmd, args, user_id, trimmed)
+                .await?
+            {
+                SlashOutcome::Replied(reply) => return Ok(reply),
+                SlashOutcome::Prompt(prompt) => {
+                    return match live {
+                        Some(live) => {
+                            self.run_agent_prompt_live(key, platform, &prompt, live)
+                                .await
+                        }
+                        None => self.run_agent_prompt(key, platform, &prompt).await,
+                    };
+                }
+                SlashOutcome::Fallthrough => {}
+            }
+        }
+        match live {
+            Some(live) => {
+                self.run_agent_prompt_live(key, platform, trimmed, live)
+                    .await
+            }
+            None => self.run_agent_prompt(key, platform, trimmed).await,
+        }
+    }
+
+    async fn handle_with_user(
+        &self,
+        key: &str,
+        platform: &str,
+        text: &str,
+        user_id: Option<&str>,
+    ) -> Result<String> {
+        let trimmed = text.trim();
+        eprintln!(
+            "[{platform}] {key}: {}",
+            crate::util::truncate_chars(trimmed, 120)
+        );
+        let parsed = parse_slash(trimmed).or_else(|| {
+            if matches!(trimmed, "new" | "status" | "help") {
+                Some((trimmed.to_string(), String::new()))
+            } else {
+                None
+            }
+        });
+        if let Some((cmd, args)) = &parsed {
+            if !self.slash_allowed(platform, cmd, user_id).await {
+                return Ok(format!(
+                    "Command /{cmd} is not allowed for your account on this bot."
+                ));
+            }
+            match self
+                .dispatch_slash(key, platform, cmd, args, user_id, trimmed)
+                .await?
+            {
+                SlashOutcome::Replied(reply) => return Ok(reply),
+                SlashOutcome::Prompt(prompt) => {
+                    return self.run_agent_prompt(key, platform, &prompt).await;
+                }
+                SlashOutcome::Fallthrough => {}
+            }
+        }
+        self.run_agent_prompt(key, platform, trimmed).await
+    }
+
+    async fn run_agent_prompt(&self, key: &str, platform: &str, prompt: &str) -> Result<String> {
+        let agent = self.agent_for(key, platform, "Channel session").await?;
+        let mut agent = agent.lock().await;
+        let result = agent.run_turn(prompt, &NoopCallbacks).await?;
+        if result.text.trim().is_empty() {
+            Ok("(the model produced no final answer)".into())
+        } else {
+            Ok(result.text)
+        }
+    }
+
+    /// Variant used by the Telegram loop when progressive streaming is
+    /// enabled: deltas reach `live`, the final text is still returned.
+    async fn run_agent_prompt_live(
+        &self,
+        key: &str,
+        platform: &str,
+        prompt: &str,
+        live: Arc<LiveEdit>,
+    ) -> Result<String> {
+        let agent = self.agent_for(key, platform, "Channel session").await?;
+        let mut agent = agent.lock().await;
+        let callbacks = LiveCallbacks { live };
+        let result = agent.run_turn(prompt, &callbacks).await?;
+        if result.text.trim().is_empty() {
+            Ok("(the model produced no final answer)".into())
+        } else {
+            Ok(result.text)
+        }
+    }
+
+    /// Slash-access tiering (Telegram): no admins configured = open;
+    /// admins get everything; everyone else gets their allowed list
+    /// (config or the safe defaults). Other platforms are ungated here
+    /// (their own allowlists already ran).
+    async fn slash_allowed(&self, platform: &str, cmd: &str, user_id: Option<&str>) -> bool {
+        if platform != "telegram" {
+            return true;
+        }
+        let cfg = &self.cfg.channels;
+        if cfg.telegram_admin_users.is_empty() {
+            return true;
+        }
+        let user = user_id.unwrap_or("");
+        if cfg.telegram_admin_users.iter().any(|a| a == user) {
+            return true;
+        }
+        if ADMIN_COMMANDS.contains(&cmd) {
+            return false;
+        }
+        if cfg.telegram_user_commands.is_empty() {
+            DEFAULT_USER_COMMANDS.contains(&cmd)
+        } else {
+            cfg.telegram_user_commands
+                .iter()
+                .any(|c| c.trim_start_matches('/') == cmd)
+        }
+    }
+
+    async fn dispatch_slash(
+        &self,
+        key: &str,
+        platform: &str,
+        cmd: &str,
+        args: &str,
+        user_id: Option<&str>,
+        original: &str,
+    ) -> Result<SlashOutcome> {
+        let args = args.trim();
+        match cmd {
+            "start" => {
+                let (session_id, provider, model) = self.session_summary(key).await;
+                Ok(SlashOutcome::Replied(format!(
+                    "D Agent online — {provider}/{model} (session {session_id}).\n\\
+                     Send any message to chat, or /help for commands."
+                )))
+            }
+            "new" | "reset" | "clear" => {
                 self.agents.lock().await.remove(key);
                 {
                     let mut state = self.state.lock().await;
@@ -136,46 +430,1055 @@ impl ChannelRuntime {
                 }
                 let agent = self.agent_for(key, platform, "Channel session").await?;
                 let agent = agent.lock().await;
-                return Ok(format!(
+                Ok(SlashOutcome::Replied(format!(
                     "Started a fresh conversation ({}/{}, session {}).",
                     agent.provider(),
                     agent.model(),
                     agent.session_id()
-                ));
+                )))
             }
-            "/status" | "status" => {
+            "help" => Ok(SlashOutcome::Replied(help_text(platform))),
+            "commands" => {
+                let page: usize = args.parse().unwrap_or(0);
+                Ok(SlashOutcome::Replied(commands_page(&self.paths, page)))
+            }
+            "ping" => Ok(SlashOutcome::Replied(format!(
+                "pong · uptime {}s",
+                self.started.elapsed().as_secs()
+            ))),
+            "version" => Ok(SlashOutcome::Replied(format!(
+                "D Agent {} (Rust) · {platform} gateway · uptime {}s",
+                crate::VERSION,
+                self.started.elapsed().as_secs()
+            ))),
+            "whoami" => {
+                let (session_id, provider, model) = self.session_summary(key).await;
+                let scope = if key.contains(":t") {
+                    "group_topic"
+                } else if key.rsplit(':').next().unwrap_or("").starts_with('-') {
+                    "group"
+                } else {
+                    "dm"
+                };
+                Ok(SlashOutcome::Replied(format!(
+                    "Platform {platform} · scope {scope} · user {} · session {session_id}\nRunnable: {provider}/{model}",
+                    user_id.unwrap_or("-")
+                )))
+            }
+            "status" => {
+                let agent = self.agent_for(key, platform, "Channel session").await?;
+                let (session_id, provider, model) = {
+                    let agent = agent.lock().await;
+                    (
+                        agent.session_id().to_string(),
+                        agent.provider(),
+                        agent.model(),
+                    )
+                };
+                let state = self.state.lock().await;
+                let mut extra = String::new();
+                let mut show = |label: &str, map: &BTreeMap<String, String>| {
+                    if let Some(v) = map.get(key) {
+                        extra.push_str(&format!("\n{label}: {v}"));
+                    }
+                };
+                show("voice", &state.voice_modes);
+                show("footer", &state.footer_modes);
+                show("busy", &state.busy_modes);
+                show("diff", &state.diff_modes);
+                Ok(SlashOutcome::Replied(format!(
+                    "Session {session_id}\nModel: {provider}/{model}\nPlatform: {platform}{extra}"
+                )))
+            }
+            "usage" => {
+                let (session_id, _, _) = self.session_summary(key).await;
+                let store = crate::session::SessionStore::open(&self.paths.state_db())?;
+                let totals = store.usage_totals(&session_id)?;
+                let insights = store.insights_since(None)?;
+                let mut out = format!(
+                    "Session {session_id}: {} turn(s), {} tool call(s), {} prompt + {} completion tokens.",
+                    totals.turns,
+                    totals.tool_calls,
+                    totals.prompt_tokens,
+                    totals.completion_tokens
+                );
+                if self.cfg.limits.price_usd_per_mtok > 0.0 {
+                    let cost = crate::agent::estimate_cost_usd(
+                        totals.prompt_tokens + totals.completion_tokens,
+                        self.cfg.limits.price_usd_per_mtok,
+                    );
+                    out.push_str(&format!("\nEstimated session cost: ${cost:.4}"));
+                }
+                out.push_str(&format!(
+                    "\nAll time: {} sessions, {} turns, {} reviews, {} facts saved.",
+                    insights.sessions, insights.turns, insights.reviews, insights.facts_saved
+                ));
+                Ok(SlashOutcome::Replied(out))
+            }
+            "model" => {
+                let (_, provider, model) = self.session_summary(key).await;
+                if args.is_empty() {
+                    return Ok(SlashOutcome::Replied(format!(
+                        "Current model: {provider}/{model}\nUsage: /model <provider>/<model> or /model <model>"
+                    )));
+                }
+                let (prov, mdl) = match args.split_once('/') {
+                    Some((p, m)) if self.cfg.providers.contains_key(p) => {
+                        (p.to_string(), m.to_string())
+                    }
+                    _ => (provider.clone(), args.to_string()),
+                };
+                if !self.cfg.providers.contains_key(&prov) {
+                    return Ok(SlashOutcome::Replied(format!(
+                        "Unknown provider '{prov}'. Known: {}",
+                        self.cfg.providers.keys().cloned().collect::<Vec<_>>().join(", ")
+                    )));
+                }
+                self.set_override(key, "provider", json!(prov)).await;
+                self.set_override(key, "model", json!(mdl)).await;
                 let agent = self.agent_for(key, platform, "Channel session").await?;
                 let agent = agent.lock().await;
-                return Ok(format!(
-                    "Session {}\nModel: {}/{}\nPlatform: {}",
-                    agent.session_id(),
+                Ok(SlashOutcome::Replied(format!(
+                    "Model set to {}/{}. New session started.",
                     agent.provider(),
-                    agent.model(),
-                    platform
-                ));
+                    agent.model()
+                )))
             }
-            "/help" | "help" => {
-                return Ok(
-                    "Commands: /new fresh conversation · /status session info · /stop \
-                     (turns run to completion; send no message to stay idle) · /help this text.\n\
-                     Anything else is a normal prompt."
-                        .into(),
+            "providers" => {
+                let mut out = String::from("Configured providers:\n");
+                for (name, pcfg) in &self.cfg.providers {
+                    let active = if pcfg_model_active(&self.cfg, name) { " (active)" } else { "" };
+                    out.push_str(&format!(
+                        "- {name}{active} · {} · {}\n",
+                        pcfg.kind,
+                        pcfg.model.as_deref().unwrap_or("-")
+                    ));
+                }
+                Ok(SlashOutcome::Replied(out.trim_end().to_string()))
+            }
+            "compress" => {
+                let agent = self.agent_for(key, platform, "Channel session").await?;
+                let mut agent = agent.lock().await;
+                match agent.compact(&NoopCallbacks).await {
+                    Ok(true) => Ok(SlashOutcome::Replied("Context compressed.".into())),
+                    Ok(false) => Ok(SlashOutcome::Replied("Nothing to compact.".into())),
+                    Err(err) => Ok(SlashOutcome::Replied(format!("compress error: {err:#}"))),
+                }
+            }
+            "rollback" => {
+                let agent = self.agent_for(key, platform, "Channel session").await?;
+                let mut agent = agent.lock().await;
+                let outcome = match args.parse::<usize>() {
+                    Ok(keep) => agent.rewind_to(keep),
+                    Err(_) => agent.undo_last_turn(),
+                };
+                match outcome {
+                    Ok(0) => Ok(SlashOutcome::Replied("Nothing to roll back.".into())),
+                    Ok(n) => Ok(SlashOutcome::Replied(format!(
+                        "Rolled back {n} message(s)."
+                    ))),
+                    Err(err) => Ok(SlashOutcome::Replied(format!("rollback error: {err:#}"))),
+                }
+            }
+            "rewind" => {
+                match args.parse::<usize>() {
+                    Ok(keep) => {
+                        let agent = self.agent_for(key, platform, "Channel session").await?;
+                        let mut agent = agent.lock().await;
+                        match agent.rewind_to(keep) {
+                            Ok(0) => Ok(SlashOutcome::Replied("Nothing to rewind.".into())),
+                            Ok(n) => Ok(SlashOutcome::Replied(format!(
+                                "Rewound: removed {n} message(s), kept first {keep}."
+                            ))),
+                            Err(err) => {
+                                Ok(SlashOutcome::Replied(format!("rewind error: {err:#}")))
+                            }
+                        }
+                    }
+                    Err(_) => Ok(SlashOutcome::Replied(
+                        "Usage: /rewind <messages-to-keep>".into(),
+                    )),
+                }
+            }
+            "undo" => {
+                let agent = self.agent_for(key, platform, "Channel session").await?;
+                let mut agent = agent.lock().await;
+                match agent.undo_last_turn() {
+                    Ok(0) => Ok(SlashOutcome::Replied("Nothing to undo.".into())),
+                    Ok(n) => Ok(SlashOutcome::Replied(format!(
+                        "Removed the last exchange ({n} message(s))."
+                    ))),
+                    Err(err) => Ok(SlashOutcome::Replied(format!("undo error: {err:#}"))),
+                }
+            }
+            "retry" => {
+                let agent = self.agent_for(key, platform, "Channel session").await?;
+                let mut agent = agent.lock().await;
+                match agent.retry_last(&NoopCallbacks).await {
+                    Ok(result) => Ok(SlashOutcome::Replied(result.text)),
+                    Err(err) => Ok(SlashOutcome::Replied(format!("retry error: {err:#}"))),
+                }
+            }
+            "stop" => Ok(SlashOutcome::Replied(
+                "Stopping is handled by the platform loop: send /stop again or wait for the turn to finish."
+                    .into(),
+            )),
+            "memory" => {
+                let store = crate::memory::MemoryStore::load(
+                    self.paths.clone(),
+                    self.cfg.memory.clone(),
                 );
+                let mut out = store.render_target(crate::memory::MemoryTarget::Memory);
+                out.push('\n');
+                out.push_str(&store.render_target(crate::memory::MemoryTarget::User));
+                Ok(SlashOutcome::Replied(crate::util::truncate_chars(
+                    &out, 3500,
+                )))
             }
-            "/stop" => {
-                return Ok("No turn is running right now; nothing to stop.".into());
+            "skills" => {
+                let agent = self.agent_for(key, platform, "Channel session").await?;
+                let cwd = {
+                    let agent = agent.lock().await;
+                    agent.cwd().to_path_buf()
+                };
+                let store = crate::skills::SkillsStore::new(
+                    self.paths.clone(),
+                    self.cfg.skills.clone(),
+                );
+                let skills = store.list(&cwd);
+                if skills.is_empty() {
+                    return Ok(SlashOutcome::Replied("No skills installed.".into()));
+                }
+                let mut out = format!("{} skill(s):\n", skills.len());
+                for skill in &skills {
+                    out.push_str(&format!("- {} · {}\n", skill.name, skill.description));
+                }
+                Ok(SlashOutcome::Replied(crate::util::truncate_chars(
+                    &out, 3500,
+                )))
             }
-            _ => {}
-        }
-        let agent = self.agent_for(key, platform, "Channel session").await?;
-        let mut agent = agent.lock().await;
-        let result = agent.run_turn(text, &NoopCallbacks).await?;
-        if result.text.trim().is_empty() {
-            Ok("(the model produced no final answer)".into())
-        } else {
-            Ok(result.text)
+            "skill" => {
+                if args.is_empty() {
+                    return Ok(SlashOutcome::Replied("Usage: /skill <name>".into()));
+                }
+                let agent = self.agent_for(key, platform, "Channel session").await?;
+                let mut agent = agent.lock().await;
+                match agent.inject_skill(args) {
+                    Ok(name) => Ok(SlashOutcome::Replied(format!(
+                        "Loaded skill '{name}' into this session."
+                    ))),
+                    Err(err) => Ok(SlashOutcome::Replied(format!(
+                        "could not load skill: {err:#}"
+                    ))),
+                }
+            }
+            "tools" => {
+                let cfg = self.effective_cfg(key).await;
+                let registry = crate::tools::ToolRegistry::standard(&cfg);
+                let mut out = String::from("Tools:\n");
+                for (name, tool) in registry.tools() {
+                    let toolset = tool.toolset();
+                    out.push_str(&format!("- {name} [{toolset}]\n"));
+                }
+                Ok(SlashOutcome::Replied(crate::util::truncate_chars(
+                    out.trim_end(),
+                    3500,
+                )))
+            }
+            "voice" => {
+                let mode = match args {
+                    "" => {
+                        return Ok(SlashOutcome::Replied(format!(
+                            "Voice reply mode: {} (usage: /voice on|off|tts)",
+                            self.voice_mode(key).await
+                        )));
+                    }
+                    "on" | "enable" | "voice_only" => "voice_only",
+                    "off" | "disable" => "off",
+                    "tts" | "all" => "all",
+                    other => {
+                        return Ok(SlashOutcome::Replied(format!(
+                            "Unknown voice mode '{other}' (use on, off or tts)"
+                        )));
+                    }
+                };
+                {
+                    let mut state = self.state.lock().await;
+                    state.voice_modes.insert(key.to_string(), mode.to_string());
+                    save_state(&self.state_path, &state);
+                }
+                Ok(SlashOutcome::Replied(format!(
+                    "Voice reply mode: {mode}"
+                )))
+            }
+            "footer" => {
+                let on = match args {
+                    "on" | "enable" | "true" => true,
+                    "off" | "disable" | "false" => false,
+                    _ => self.footer_on(key).await,
+                };
+                {
+                    let mut state = self.state.lock().await;
+                    state
+                        .footer_modes
+                        .insert(key.to_string(), if on { "on" } else { "off" }.into());
+                    save_state(&self.state_path, &state);
+                }
+                Ok(SlashOutcome::Replied(format!(
+                    "Footer {}",
+                    if on { "on" } else { "off" }
+                )))
+            }
+            "yolo" => {
+                let current = {
+                    let state = self.state.lock().await;
+                    state
+                        .overrides
+                        .get(key)
+                        .and_then(|o| o.get("yolo"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                };
+                let on = match args {
+                    "on" | "enable" | "true" => true,
+                    "off" | "disable" | "false" => false,
+                    _ => !current,
+                };
+                self.set_override(key, "yolo", json!(on)).await;
+                Ok(SlashOutcome::Replied(format!(
+                    "Dangerous-command auto-approval {} for this chat.",
+                    if on { "enabled" } else { "disabled" }
+                )))
+            }
+            "busy" => {
+                if !matches!(args, "queue" | "steer" | "interrupt") {
+                    return Ok(SlashOutcome::Replied(format!(
+                        "Busy mode: {} (usage: /busy queue|steer|interrupt)",
+                        self.state
+                            .lock()
+                            .await
+                            .busy_modes
+                            .get(key)
+                            .cloned()
+                            .unwrap_or_else(|| "queue".into())
+                    )));
+                }
+                {
+                    let mut state = self.state.lock().await;
+                    state.busy_modes.insert(key.to_string(), args.to_string());
+                    save_state(&self.state_path, &state);
+                }
+                Ok(SlashOutcome::Replied(format!("Busy mode: {args}")))
+            }
+            "diff" => {
+                if !matches!(args, "staged" | "all" | "session") {
+                    return Ok(SlashOutcome::Replied(
+                        "Usage: /diff staged|all|session (stored per chat, shown in /status)"
+                            .into(),
+                    ));
+                }
+                {
+                    let mut state = self.state.lock().await;
+                    state.diff_modes.insert(key.to_string(), args.to_string());
+                    save_state(&self.state_path, &state);
+                }
+                Ok(SlashOutcome::Replied(format!("Diff mode: {args}")))
+            }
+            "set_home" => {
+                {
+                    let mut state = self.state.lock().await;
+                    state.home.insert(platform.to_string(), key.to_string());
+                    save_state(&self.state_path, &state);
+                }
+                Ok(SlashOutcome::Replied(format!(
+                    "Home channel for {platform} set to this chat."
+                )))
+            }
+            "reload_mcp" => {
+                self.agents.lock().await.remove(key);
+                Ok(SlashOutcome::Replied(
+                    "MCP servers will be rediscovered on the next message.".into(),
+                ))
+            }
+            "curator" => {
+                let store = crate::session::SessionStore::open(&self.paths.state_db())?;
+                let insights = store.insights_since(None)?;
+                Ok(SlashOutcome::Replied(format!(
+                    "Learning: {} review(s), {} fact(s) saved, {} skill(s) created, {} patched, {} load(s).\nJournal: `d-agent journey` for what changed and why.",
+                    insights.reviews,
+                    insights.facts_saved,
+                    insights.skills_created,
+                    insights.skills_patched,
+                    insights.skill_uses
+                )))
+            }
+            "system" => {
+                if args.is_empty() || args == "off" {
+                    if args == "off" {
+                        self.set_override(key, "system_message", Value::Null).await;
+                        return Ok(SlashOutcome::Replied(
+                            "System prompt override cleared for this chat.".into(),
+                        ));
+                    }
+                    let current = {
+                        let state = self.state.lock().await;
+                        state
+                            .overrides
+                            .get(key)
+                            .and_then(|o| o.get("system_message"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    };
+                    return Ok(SlashOutcome::Replied(match current {
+                        Some(s) => format!("System prompt override:\n{s}"),
+                        None => "No system prompt override. Usage: /system <text> or /system off"
+                            .into(),
+                    }));
+                }
+                self.set_override(key, "system_message", json!(args)).await;
+                Ok(SlashOutcome::Replied(
+                    "System prompt override set for this chat (new session started).".into(),
+                ))
+            }
+            "persona" => {
+                if args.is_empty() {
+                    let current = self.effective_cfg(key).await;
+                    return Ok(SlashOutcome::Replied(match &current.agent.personality {
+                        Some(p) => format!("Personality: {p}"),
+                        None => {
+                            "No personality selected. Usage: /persona <name> (see `d-agent personality list`)".into()
+                        }
+                    }));
+                }
+                if args == "none" || args == "off" {
+                    self.set_override(key, "personality", Value::Null).await;
+                    return Ok(SlashOutcome::Replied("Personality cleared.".into()));
+                }
+                match self.paths.personality_file(args) {
+                    Ok(file) if file.exists() => {
+                        self.set_override(key, "personality", json!(args)).await;
+                        Ok(SlashOutcome::Replied(format!(
+                            "Personality '{args}' selected for this chat."
+                        )))
+                    }
+                    _ => Ok(SlashOutcome::Replied(format!(
+                        "Personality '{args}' not found in {}",
+                        self.paths.personalities_dir().display()
+                    ))),
+                }
+            }
+            "temp" => match args.parse::<f32>() {
+                Ok(temp) if (0.0..=2.0).contains(&temp) => {
+                    self.set_override(key, "temperature", json!(temp)).await;
+                    Ok(SlashOutcome::Replied(format!(
+                        "Temperature set to {temp} for this chat."
+                    )))
+                }
+                _ => Ok(SlashOutcome::Replied(
+                    "Usage: /temp <0.0-2.0>".into(),
+                )),
+            },
+            "reasoning" => {
+                let temp = match args {
+                    "off" | "none" => None,
+                    "low" => Some(0.2),
+                    "medium" | "med" => Some(0.5),
+                    "high" => Some(0.8),
+                    "" => {
+                        let current = self.effective_cfg(key).await.agent.temperature;
+                        return Ok(SlashOutcome::Replied(format!(
+                            "Reasoning preset (temperature): {current:?} · usage: /reasoning off|low|medium|high"
+                        )));
+                    }
+                    other => {
+                        return Ok(SlashOutcome::Replied(format!(
+                            "Unknown reasoning preset '{other}'"
+                        )));
+                    }
+                };
+                let value = temp.map(|t| json!(t)).unwrap_or(Value::Null);
+                self.set_override(key, "temperature", value).await;
+                Ok(SlashOutcome::Replied(format!(
+                    "Reasoning preset set (temperature {temp:?})."
+                )))
+            }
+            "fast" => {
+                let on = !matches!(args, "off" | "disable" | "false");
+                let value = if on { json!(0.0) } else { Value::Null };
+                self.set_override(key, "temperature", value).await;
+                Ok(SlashOutcome::Replied(format!(
+                    "Fast mode {} (temperature {}).",
+                    if on { "on" } else { "off" },
+                    if on { "0.0" } else { "default" }
+                )))
+            }
+            "imagine" => {
+                if args.is_empty() {
+                    return Ok(SlashOutcome::Replied("Usage: /imagine <prompt>".into()));
+                }
+                Ok(SlashOutcome::Prompt(format!(
+                    "[Use the generate_image tool with this prompt, save the image, then report its path.]\n{args}"
+                )))
+            }
+            "search" => {
+                if args.is_empty() {
+                    return Ok(SlashOutcome::Replied("Usage: /search <query>".into()));
+                }
+                Ok(SlashOutcome::Prompt(format!(
+                    "[Use the web_search tool for this query, then answer with sources.]\n{args}"
+                )))
+            }
+            "logs" => {
+                let mut out = String::new();
+                let log = self.paths.approval_log();
+                if let Ok(text) = std::fs::read_to_string(&log) {
+                    let lines: Vec<&str> = text.lines().collect();
+                    let tail = &lines[lines.len().saturating_sub(8)..];
+                    if !tail.is_empty() {
+                        out.push_str("Recent approvals:\n");
+                        out.push_str(&tail.join("\n"));
+                        out.push('\n');
+                    }
+                }
+                match crate::session::SessionStore::open(&self.paths.state_db())
+                    .and_then(|store| store.insights_since(None))
+                {
+                    Ok(i) => out.push_str(&format!(
+                        "Journal: {} review event(s). Recent activity: `d-agent journey`, `d-agent insights`.",
+                        i.reviews
+                    )),
+                    Err(_) => out.push_str("Journal unavailable."),
+                }
+                Ok(SlashOutcome::Replied(crate::util::truncate_chars(
+                    &out, 3500,
+                )))
+            }
+            "title" => {
+                if args.is_empty() {
+                    let agent = self.agent_for(key, platform, "Channel session").await?;
+                    let agent = agent.lock().await;
+                    Ok(SlashOutcome::Replied(format!(
+                        "Session title: {}",
+                        agent.session().title
+                    )))
+                } else {
+                    let agent = self.agent_for(key, platform, "Channel session").await?;
+                    let mut agent = agent.lock().await;
+                    match agent.set_title(args) {
+                        Ok(()) => Ok(SlashOutcome::Replied(format!("Title set to '{args}'."))),
+                        Err(err) => {
+                            Ok(SlashOutcome::Replied(format!("title error: {err:#}")))
+                        }
+                    }
+                }
+            }
+            "pair" => self.handle_pair(key, platform, args, user_id).await,
+            "topic" => {
+                if args.is_empty() {
+                    return Ok(SlashOutcome::Replied(
+                        "Usage: /topic <name> — creates a forum topic in this group (bot must be admin with manage-topics).".into(),
+                    ));
+                }
+                {
+                    let mut state = self.state.lock().await;
+                    state.topics.insert(key.to_string(), args.to_string());
+                    save_state(&self.state_path, &state);
+                }
+                Ok(SlashOutcome::Replied(format!(
+                    "Topic '{args}' queued — the Telegram loop creates it with createForumTopic."
+                )))
+            }
+            "broadcast" => {
+                if args.is_empty() {
+                    return Ok(SlashOutcome::Replied(
+                        "Usage: /broadcast <message> (admins only)".into(),
+                    ));
+                }
+                let chats: Vec<String> = {
+                    let state = self.state.lock().await;
+                    let mut chats: Vec<String> = state
+                        .chats
+                        .keys()
+                        .filter_map(|k| k.strip_prefix("telegram:")?.split(':').next())
+                        .map(str::to_string)
+                        .collect();
+                    chats.sort();
+                    chats.dedup();
+                    chats
+                };
+                Ok(SlashOutcome::Replied(format!(
+                    "Broadcast target list ({} chat(s)): {}. Delivered by the Telegram loop.",
+                    chats.len(),
+                    chats.join(", ")
+                )))
+            }
+            _ => {
+                if let Some(custom) = crate::commands::find(&self.paths, cmd) {
+                    let expanded = custom.expand(args);
+                    return Ok(SlashOutcome::Prompt(expanded));
+                }
+                // Skill-name shortcut, like the REPL: /<skill-name> loads it.
+                let agent = self.agent_for(key, platform, "Channel session").await?;
+                let injected = {
+                    let mut agent = agent.lock().await;
+                    agent.inject_skill(cmd).is_ok()
+                };
+                if injected {
+                    return Ok(SlashOutcome::Replied(format!(
+                        "Loaded skill '{cmd}' into this session."
+                    )));
+                }
+                let _ = original;
+                Ok(SlashOutcome::Fallthrough)
+            }
         }
     }
+
+    /// Issues (or returns) a pairing code for an unauthorized DM.
+    async fn offer_pairing(&self, user_id: &str) -> String {
+        let mut state = self.state.lock().await;
+        for entry in state.pairing.values() {
+            if entry.platform == "telegram" && entry.user_id == user_id {
+                return format!(
+                    "This bot requires pairing. Your code is {} \u{2014} send it to the owner to approve (/pair {}).",
+                    entry.code, entry.code
+                );
+            }
+        }
+        let code = crate::util::new_id("pair");
+        let code = code.trim_start_matches("pair_").to_string();
+        let expires = chrono::Utc::now() + chrono::Duration::hours(24);
+        state.pairing.insert(
+            user_id.to_string(),
+            PairingEntry {
+                user_id: user_id.to_string(),
+                platform: "telegram".into(),
+                code: code.clone(),
+                expires_at: expires.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            },
+        );
+        save_state(&self.state_path, &state);
+        format!(
+            "This bot requires pairing. Your code is {code} \u{2014} send it to the owner, then try again."
+        )
+    }
+
+    async fn handle_pair(
+        &self,
+        _key: &str,
+        platform: &str,
+        args: &str,
+        user_id: Option<&str>,
+    ) -> Result<SlashOutcome> {
+        let code = args.trim();
+        if code.is_empty() {
+            return Ok(SlashOutcome::Replied(
+                "Usage: /pair <code> (from an unauthorized DM asking to pair)".into(),
+            ));
+        }
+        let admins = &self.cfg.channels.telegram_admin_users;
+        let caller = user_id.unwrap_or("");
+        let is_admin = admins.iter().any(|a| a == caller);
+        if !admins.is_empty() && !is_admin {
+            return Ok(SlashOutcome::Replied(
+                "Pairing approval requires an admin.".into(),
+            ));
+        }
+        let now = crate::util::now_rfc3339();
+        let mut state = self.state.lock().await;
+        let found_key = state
+            .pairing
+            .iter()
+            .find(|(_, entry)| entry.code == code && entry.platform == platform)
+            .map(|(k, _)| k.clone());
+        let Some(pair_key) = found_key else {
+            return Ok(SlashOutcome::Replied("Code not found or expired.".into()));
+        };
+        let entry = state.pairing.get(&pair_key).cloned().unwrap();
+        if entry.expires_at < now {
+            state.pairing.remove(&pair_key);
+            save_state(&self.state_path, &state);
+            return Ok(SlashOutcome::Replied(
+                "Code expired. Ask the user to DM the bot again.".into(),
+            ));
+        }
+        let grant = format!("{}:{}", entry.platform, entry.user_id);
+        if !state.paired_users.iter().any(|u| u == &grant) {
+            state.paired_users.push(grant);
+        }
+        state.pairing.remove(&pair_key);
+        save_state(&self.state_path, &state);
+        Ok(SlashOutcome::Replied(format!(
+            "Paired user {} on {}. They can now use the bot.",
+            entry.user_id, entry.platform
+        )))
+    }
+}
+
+enum SlashOutcome {
+    Replied(String),
+    Prompt(String),
+    Fallthrough,
+}
+
+const ADMIN_COMMANDS: &[&str] = &["yolo", "reload_mcp", "set_home", "broadcast", "pair"];
+
+const DEFAULT_USER_COMMANDS: &[&str] = &[
+    "start",
+    "help",
+    "commands",
+    "status",
+    "usage",
+    "whoami",
+    "version",
+    "ping",
+    "new",
+    "reset",
+    "clear",
+    "memory",
+    "skills",
+    "skill",
+    "tools",
+    "model",
+    "providers",
+    "compress",
+    "undo",
+    "retry",
+    "rollback",
+    "rewind",
+    "title",
+    "imagine",
+    "search",
+];
+
+/// (name, description, needs_args) — drives /help, /commands and setMyCommands.
+pub const CHANNEL_COMMANDS: &[(&str, &str, bool)] = &[
+    ("start", "Start and show session info", false),
+    ("help", "Show available commands", false),
+    ("commands", "List commands (paginated)", false),
+    ("new", "Start a fresh conversation", false),
+    ("reset", "Reset the conversation", false),
+    ("clear", "Clear and start fresh", false),
+    ("status", "Session, model and platform info", false),
+    ("usage", "Token usage for this session and overall", false),
+    ("whoami", "Your platform, scope and user id", false),
+    ("version", "D Agent version and uptime", false),
+    ("ping", "Check the bot is alive", false),
+    ("model", "Show or switch model: /model provider/model", true),
+    ("providers", "List configured providers", false),
+    ("compress", "Compress older context now", false),
+    (
+        "rollback",
+        "Rewind: /rollback N keeps first N messages",
+        true,
+    ),
+    ("rewind", "Rewind to first N messages", true),
+    ("undo", "Remove the last exchange", false),
+    ("retry", "Re-run the last prompt", false),
+    ("stop", "Stop the running turn (Telegram)", false),
+    ("memory", "Show curated memory", false),
+    ("skills", "List installed skills", false),
+    ("skill", "Load a skill: /skill <name>", true),
+    ("tools", "List available tools", false),
+    ("voice", "Voice replies: /voice on|off|tts", true),
+    ("footer", "Toggle reply footer: /footer on|off", true),
+    ("yolo", "Toggle auto-approval: /yolo on|off", true),
+    ("busy", "Busy behavior: /busy queue|steer|interrupt", true),
+    ("diff", "Diff mode: /diff staged|all|session", true),
+    ("set_home", "Mark this chat as the home channel", false),
+    ("reload_mcp", "Rediscover MCP servers", false),
+    ("curator", "Learning loop summary", false),
+    ("system", "Set system prompt override: /system <text>", true),
+    ("persona", "Select personality: /persona <name>", true),
+    ("temp", "Set temperature: /temp <0.0-2.0>", true),
+    ("reasoning", "Reasoning preset picker", true),
+    ("fast", "Fast mode on/off", true),
+    ("imagine", "Generate an image: /imagine <prompt>", true),
+    ("search", "Web search: /search <query>", true),
+    ("logs", "Recent approvals and journal pointers", false),
+    ("title", "Show or rename session: /title <text>", true),
+    ("pair", "Approve a pairing code (admin)", true),
+    ("topic", "Create a forum topic: /topic <name>", true),
+    ("broadcast", "Broadcast to all chats (admin)", true),
+];
+
+fn pcfg_model_active(cfg: &Config, name: &str) -> bool {
+    cfg.agent.provider == name
+}
+
+fn help_text(platform: &str) -> String {
+    let mut out = String::from("D Agent commands (this chat):\n");
+    for (name, desc, needs_args) in CHANNEL_COMMANDS {
+        let suffix = if *needs_args { " …" } else { "" };
+        out.push_str(&format!("/{name} · {desc}{suffix}\n"));
+    }
+    out.push_str(&format!(
+        "\nAnything else is a normal prompt. Custom commands from {} also work.\nPlatform: {platform}",
+        ""
+    ));
+    out
+}
+
+fn commands_page(paths: &Paths, page: usize) -> String {
+    let mut entries: Vec<String> = CHANNEL_COMMANDS
+        .iter()
+        .map(|(name, desc, _)| format!("/{name} · {desc}"))
+        .collect();
+    for custom in crate::commands::discover(paths) {
+        entries.push(format!("/{} (custom)", custom.name));
+    }
+    let page_size = 12usize;
+    let pages = entries.len().div_ceil(page_size).max(1);
+    let page = page.min(pages - 1);
+    let start = page * page_size;
+    let slice = &entries[start..(start + page_size).min(entries.len())];
+    format!(
+        "Commands (page {}/{}){}\n{}",
+        page + 1,
+        pages,
+        if pages > 1 {
+            format!(" · /commands {}", page + 2)
+        } else {
+            String::new()
+        },
+        slice.join("\n")
+    )
+}
+
+/// Parses a leading slash command, stripping a trailing `@BotName`.
+fn parse_slash(text: &str) -> Option<(String, String)> {
+    let rest = text.strip_prefix('/')?;
+    let mut parts = rest.splitn(2, char::is_whitespace);
+    let raw_name = parts.next()?;
+    let name = raw_name
+        .split('@')
+        .next()
+        .unwrap_or(raw_name)
+        .to_ascii_lowercase();
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some((name, parts.next().unwrap_or("").trim().to_string()))
+}
+
+/// Registers the slash-command menu via setMyCommands. Telegram
+/// rejects hyphens and argument-taking commands are skipped (picking a
+/// menu item sends only `/name`), so entries are sanitized + validated.
+async fn register_telegram_commands(
+    client: &reqwest::Client,
+    api: &str,
+    cfg: &crate::config::ChannelsConfig,
+) {
+    let max = cfg.telegram_max_commands.clamp(1, 100);
+    let mut commands: Vec<Value> = Vec::new();
+    for (name, desc, needs_args) in CHANNEL_COMMANDS {
+        if *needs_args && !matches!(*name, "model" | "skill" | "voice" | "temp") {
+            // Argument-taking menu items would send a bare /cmd; keep a
+            // few whose default action is still useful.
+            continue;
+        }
+        let safe: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if safe.is_empty()
+            || safe.len() > 32
+            || !safe.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let description: String = desc.chars().take(40).collect();
+        commands.push(json!({"command": safe, "description": description}));
+        if commands.len() >= max {
+            break;
+        }
+    }
+    let body = json!({"commands": commands, "scope": {"type": "default"}});
+    if let Err(err) = telegram_api_json(client, api, "setMyCommands", body).await {
+        eprintln!("telegram: setMyCommands failed: {err}");
+    }
+}
+
+/// Creates forum topics queued via `/topic <name>` (DM pairing with
+/// Bot API 9.4+ works when the bot can create topics in that chat).
+async fn create_pending_topics(runtime: &ChannelRuntime, client: &reqwest::Client, api: &str) {
+    let pending: Vec<(String, String)> = {
+        let state = runtime.state.lock().await;
+        state
+            .topics
+            .iter()
+            .filter(|(_, name)| !name.is_empty())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    };
+    for (key, name) in pending {
+        let chat_id = key
+            .strip_prefix("telegram:")
+            .and_then(|rest| rest.split(':').next())
+            .unwrap_or("");
+        if chat_id.is_empty() {
+            continue;
+        }
+        let body = json!({"chat_id": chat_id, "name": name});
+        match telegram_api_json(client, api, "createForumTopic", body).await {
+            Ok(_) => {
+                let mut state = runtime.state.lock().await;
+                state.topics.remove(&key);
+                save_state(&runtime.state_path, &state);
+                eprintln!("telegram: created topic '{name}' in {chat_id}");
+            }
+            Err(err) => {
+                eprintln!("telegram: createForumTopic failed for {chat_id}: {err}");
+                let mut state = runtime.state.lock().await;
+                state.topics.remove(&key);
+                save_state(&runtime.state_path, &state);
+            }
+        }
+    }
+}
+
+/// Progressive-edit streaming for Telegram: buffers deltas, sends a
+/// placeholder, then edits it at most every 1.2s (and only when the
+/// rendered text actually changed). Returns the last rendered text so
+/// the caller can skip a duplicate final send.
+struct LiveEdit {
+    client: reqwest::Client,
+    api: String,
+    chat_id: String,
+    thread_id: Option<i64>,
+    #[allow(dead_code)]
+    parse_mode: String,
+    message_id: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    buffer: std::sync::Mutex<String>,
+    rendered_len: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    last_edit: std::sync::Mutex<std::time::Instant>,
+}
+
+impl LiveEdit {
+    fn new(
+        client: reqwest::Client,
+        api: String,
+        chat_id: String,
+        thread_id: Option<i64>,
+        parse_mode: String,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            client,
+            api,
+            chat_id,
+            thread_id,
+            parse_mode,
+            message_id: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            buffer: std::sync::Mutex::new(String::new()),
+            rendered_len: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            last_edit: std::sync::Mutex::new(std::time::Instant::now()),
+        })
+    }
+
+    fn push(&self, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        if let Ok(mut buf) = self.buffer.lock() {
+            buf.push_str(delta);
+        }
+        let now = std::time::Instant::now();
+        let should_edit = {
+            let last = self.last_edit.lock().map(|t| *t).unwrap_or(now);
+            now.duration_since(last) >= Duration::from_millis(1200)
+        };
+        if !should_edit {
+            return;
+        }
+        // Stream edits stay cheap: plain text until the final render.
+        let text = self
+            .buffer
+            .lock()
+            .map(|b| crate::util::truncate_chars(&b, 3800))
+            .unwrap_or_default();
+        if text.trim().is_empty() {
+            return;
+        }
+        let sent = {
+            use std::sync::atomic::Ordering;
+            self.rendered_len.load(Ordering::Relaxed)
+        };
+        let rendered = text.chars().count();
+        if rendered <= sent {
+            return;
+        }
+        if let Ok(mut last) = self.last_edit.lock() {
+            *last = now;
+        }
+        let client = self.client.clone();
+        let api = self.api.clone();
+        let chat_id = self.chat_id.clone();
+        let thread_id = self.thread_id;
+        let existing = self.message_id.load(std::sync::atomic::Ordering::Relaxed);
+        let message_id = self.message_id.clone();
+        let rendered_len = self.rendered_len.clone();
+        tokio::spawn(async move {
+            if existing == 0 {
+                let mut body = json!({"chat_id": chat_id, "text": text});
+                if let Some(thread) = thread_id {
+                    body["message_thread_id"] = json!(thread);
+                }
+                if let Ok(value) = telegram_api_json(&client, &api, "sendMessage", body).await {
+                    if let Some(mid) = value.pointer("/result/message_id").and_then(Value::as_i64) {
+                        message_id.store(mid, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            } else {
+                let body = json!({"chat_id": chat_id, "message_id": existing, "text": text});
+                let _ = telegram_api_json(&client, &api, "editMessageText", body).await;
+            }
+            rendered_len.store(rendered, std::sync::atomic::Ordering::Relaxed);
+        });
+    }
+
+    /// Removes the streaming placeholder so the final formatted reply
+    /// is not duplicated. Best effort.
+    async fn discard(&self) {
+        use std::sync::atomic::Ordering;
+        let existing = self.message_id.load(Ordering::Relaxed);
+        if existing == 0 {
+            return;
+        }
+        let body = json!({"chat_id": self.chat_id, "message_id": existing});
+        let _ = telegram_api_json(&self.client, &self.api, "deleteMessage", body).await;
+        self.message_id.store(0, Ordering::Relaxed);
+    }
+}
+
+struct LiveCallbacks {
+    live: Arc<LiveEdit>,
+}
+
+impl crate::agent::AgentCallbacks for LiveCallbacks {
+    fn on_assistant_delta(&self, text: &str) {
+        self.live.push(text);
+    }
+    fn on_assistant_text(&self, _text: &str) {}
+}
+
+/// True when the streamed placeholder already equals the final answer
+/// (so the formatted final send would duplicate it).
+fn streaming_matches_final(live: &Arc<LiveEdit>, outcome: &Result<String>) -> bool {
+    let Ok(reply) = outcome else {
+        return false;
+    };
+    let buffered = live
+        .buffer
+        .lock()
+        .map(|b| b.trim().to_string())
+        .unwrap_or_default();
+    !buffered.is_empty() && buffered == reply.trim()
 }
 
 fn http_client() -> Result<reqwest::Client> {
@@ -189,11 +1492,177 @@ fn http_client() -> Result<reqwest::Client> {
 
 /// Telegram long-poll loop. Runs until the process is killed or the Bot API
 /// persistently rejects the token.
+#[allow(clippy::too_many_arguments)]
+async fn handle_telegram_update(
+    runtime: &ChannelRuntime,
+    client: &reqwest::Client,
+    api: &str,
+    token: &str,
+    message: &Value,
+    update_id: u64,
+    allowed: &mut Vec<String>,
+    guest_mode: bool,
+    pairing_enabled: bool,
+) {
+    let chat_id = message
+        .pointer("/chat/id")
+        .and_then(Value::as_i64)
+        .map(|id| id.to_string())
+        .unwrap_or_default();
+    if chat_id.is_empty() {
+        return;
+    }
+    let sender_id = message
+        .pointer("/from/id")
+        .and_then(Value::as_i64)
+        .map(|id| id.to_string())
+        .unwrap_or_default();
+    let paired = {
+        let state = runtime.state.lock().await;
+        state
+            .paired_users
+            .iter()
+            .any(|u| u == &format!("telegram:{sender_id}"))
+            || runtime
+                .cfg
+                .channels
+                .telegram_allowed_users
+                .iter()
+                .any(|u| u == &sender_id)
+    };
+    let allowed_user = allowed.is_empty() || allowed.iter().any(|a| a == &chat_id) || paired;
+    let mention = message
+        .get("text")
+        .and_then(Value::as_str)
+        .map(|t| t.contains('@'))
+        .unwrap_or(false);
+    if !allowed_user {
+        let is_dm = message
+            .pointer("/chat/type")
+            .and_then(Value::as_str)
+            .map(|t| t == "private")
+            .unwrap_or(false);
+        if guest_mode && !is_dm && mention {
+            eprintln!("telegram: guest mention from {chat_id} allowed");
+        } else if pairing_enabled && is_dm && !sender_id.is_empty() {
+            let reply = runtime.offer_pairing(&sender_id).await;
+            send_telegram_text(
+                runtime,
+                client,
+                api,
+                &chat_id,
+                &reply,
+                message.get("message_id").and_then(Value::as_i64),
+                None,
+            )
+            .await;
+            return;
+        } else {
+            eprintln!("telegram: ignoring chat {chat_id} (not allowlisted)");
+            return;
+        }
+    }
+    if allowed.is_empty() && !paired && !sender_id.is_empty() {
+        // First contact with an open bot: remember for /pair UX.
+        allowed.push(chat_id.clone());
+    }
+    let thread_id = message.get("message_thread_id").and_then(Value::as_i64);
+    let message_id = message.get("message_id").and_then(Value::as_i64);
+    let stop_typing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let typing_handle = spawn_typing(
+        client.clone(),
+        api.to_string(),
+        chat_id.clone(),
+        thread_id,
+        stop_typing.clone(),
+    );
+    let resolved = resolve_telegram_text(runtime, client, api, token, message, update_id).await;
+    let Some((incoming, was_voice)) = resolved else {
+        stop_typing.store(true, std::sync::atomic::Ordering::Relaxed);
+        typing_handle.abort();
+        return;
+    };
+    let key = match thread_id {
+        Some(thread) => format!("telegram:{chat_id}:t{thread}"),
+        None => format!("telegram:{chat_id}"),
+    };
+    let streaming = runtime
+        .cfg
+        .channels
+        .telegram_streaming
+        .trim()
+        .to_ascii_lowercase();
+    let live = if matches!(streaming.as_str(), "auto" | "draft" | "edit") {
+        Some(LiveEdit::new(
+            client.clone(),
+            api.to_string(),
+            chat_id.clone(),
+            thread_id,
+            streaming.clone(),
+        ))
+    } else {
+        None
+    };
+    let outcome = runtime
+        .handle_live(&key, "telegram", &incoming, Some(&sender_id), live.clone())
+        .await;
+    stop_typing.store(true, std::sync::atomic::Ordering::Relaxed);
+    typing_handle.abort();
+    if let Some(live) = &live {
+        if !streaming_matches_final(live, &outcome) {
+            live.discard().await;
+        }
+    }
+    match outcome {
+        Ok(mut reply) => {
+            let voice_mode = runtime.voice_mode(&key).await;
+            let want_voice = was_voice || voice_mode == "voice_only" || voice_mode == "all";
+            if runtime.footer_on(&key).await {
+                let (session_id, provider, model) = runtime.session_summary(&key).await;
+                reply.push_str(&format!(
+                    "\n\n\u{2014}\n{provider}/{model} \u{b7} {session_id}"
+                ));
+            }
+            if runtime.cfg.channels.telegram_reactions {
+                if let Some(mid) = message_id {
+                    telegram_react(client, api, &chat_id, mid, "\u{1f44d}").await;
+                }
+            }
+            let sent_voice = want_voice
+                && send_telegram_voice(runtime, client, api, &chat_id, &reply)
+                    .await
+                    .is_ok();
+            if !sent_voice {
+                send_telegram_text(
+                    runtime, client, api, &chat_id, &reply, message_id, thread_id,
+                )
+                .await;
+            }
+        }
+        Err(err) => {
+            send_telegram_text(
+                runtime,
+                client,
+                api,
+                &chat_id,
+                &format!("error: {err:#}"),
+                message_id,
+                thread_id,
+            )
+            .await;
+        }
+    }
+}
+
 pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()> {
-    let allowed: Vec<String> = cfg.channels.telegram_allowed_chats.clone();
+    let mut allowed: Vec<String> = cfg.channels.telegram_allowed_chats.clone();
+    let guest_mode = cfg.channels.telegram_guest_mode;
+    let pairing_enabled = cfg.channels.telegram_pairing;
     let runtime = ChannelRuntime::new(cfg, paths);
     let client = http_client()?;
     let api = format!("https://api.telegram.org/bot{token}");
+    register_telegram_commands(&client, &api, &runtime.cfg.channels).await;
+    create_pending_topics(&runtime, &client, &api).await;
     loop {
         let offset = runtime.state.lock().await.telegram_offset;
         let url = format!("{api}/getUpdates?offset={offset}&timeout=25");
@@ -241,38 +1710,18 @@ pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()
             let Some(message) = update.get("message") else {
                 continue;
             };
-            let chat_id = message
-                .pointer("/chat/id")
-                .and_then(Value::as_i64)
-                .map(|id| id.to_string())
-                .unwrap_or_default();
-            if chat_id.is_empty() {
-                continue;
-            }
-            if !allowed.is_empty() && !allowed.iter().any(|a| a == &chat_id) {
-                eprintln!("telegram: ignoring chat {chat_id} (not in telegram_allowed_chats)");
-                continue;
-            }
-            let Some((incoming, was_voice)) =
-                resolve_telegram_text(&runtime, &client, &api, &token, message, update_id).await
-            else {
-                continue;
-            };
-            let key = format!("telegram:{chat_id}");
-            match runtime.handle(&key, "telegram", &incoming).await {
-                Ok(reply) => {
-                    let sent_voice = was_voice
-                        && send_telegram_voice(&runtime, &client, &api, &chat_id, &reply)
-                            .await
-                            .is_ok();
-                    if !sent_voice {
-                        send_telegram(&client, &api, &chat_id, &reply).await;
-                    }
-                }
-                Err(err) => {
-                    send_telegram(&client, &api, &chat_id, &format!("error: {err:#}")).await;
-                }
-            }
+            handle_telegram_update(
+                &runtime,
+                &client,
+                &api,
+                &token,
+                message,
+                update_id,
+                &mut allowed,
+                guest_mode,
+                pairing_enabled,
+            )
+            .await;
         }
         if new_offset != offset {
             let mut state = runtime.state.lock().await;
@@ -501,17 +1950,430 @@ async fn send_telegram_voice(
     Ok(())
 }
 
-async fn send_telegram(client: &reqwest::Client, api: &str, chat_id: &str, text: &str) {
-    for chunk in text_chunks(text, 4000) {
-        let body = json!({"chat_id": chat_id, "text": chunk});
-        if let Err(err) = client
-            .post(format!("{api}/sendMessage"))
-            .json(&body)
-            .send()
-            .await
-        {
-            eprintln!("telegram: sendMessage failed: {err}");
+// ------------------------------------------------------- telegram formatting
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn escape_markdown_v2(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(
+            ch,
+            '_' | '*'
+                | '['
+                | ']'
+                | '('
+                | ')'
+                | '~'
+                | '>'
+                | '#'
+                | '+'
+                | '-'
+                | '='
+                | '|'
+                | '{'
+                | '}'
+                | '.'
+                | '!'
+                | '\\'
+        ) {
+            out.push('\\');
         }
+        out.push(ch);
+    }
+    out
+}
+
+fn format_inline_escaped(escaped: &str) -> String {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static BOLD: OnceLock<Regex> = OnceLock::new();
+    static STRIKE: OnceLock<Regex> = OnceLock::new();
+    static ITALIC_STAR: OnceLock<Regex> = OnceLock::new();
+    static ITALIC_UNDER: OnceLock<Regex> = OnceLock::new();
+    static LINK: OnceLock<Regex> = OnceLock::new();
+    let bold = BOLD.get_or_init(|| Regex::new(r"\*\*([^*]+)\*\*").unwrap());
+    let strike = STRIKE.get_or_init(|| Regex::new(r"~~([^~]+)~~").unwrap());
+    let italic_star = ITALIC_STAR.get_or_init(|| Regex::new(r"(^|[^*])\*([^*\n]+)\*").unwrap());
+    let italic_under =
+        ITALIC_UNDER.get_or_init(|| Regex::new(r"(^|[^A-Za-z0-9_])_([^_\n]+)_").unwrap());
+    let link = LINK.get_or_init(|| Regex::new(r"\[([^\]]+)\]\((https?://[^\s)]+)\)").unwrap());
+    let out = bold.replace_all(escaped, "<b>$1</b>").into_owned();
+    let out = strike.replace_all(&out, "<s>$1</s>").into_owned();
+    let out = italic_star.replace_all(&out, "$1<i>$2</i>").into_owned();
+    let out = italic_under.replace_all(&out, "$1<i>$2</i>").into_owned();
+    link.replace_all(&out, "<a href=\"$2\">$1</a>").into_owned()
+}
+
+/// Inline formatting for one raw (unescaped) line: code spans first,
+/// then HTML-escape + emphasis on the remaining segments.
+fn format_line_inline(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    loop {
+        let Some(start) = rest.find('`') else {
+            out.push_str(&format_inline_escaped(&escape_html(rest)));
+            return out;
+        };
+        out.push_str(&format_inline_escaped(&escape_html(&rest[..start])));
+        let after = &rest[start + 1..];
+        match after.find('`') {
+            Some(end) => {
+                out.push_str(&format!("<code>{}</code>", escape_html(&after[..end])));
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&format_inline_escaped(&escape_html(&rest[start..])));
+                return out;
+            }
+        }
+    }
+}
+
+fn needs_rich_message(text: &str) -> bool {
+    let mut prev_table = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("- [") || trimmed.starts_with("* [") {
+            return true;
+        }
+        let is_table =
+            trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.matches('|').count() >= 3;
+        if is_table && prev_table {
+            return true;
+        }
+        prev_table = is_table;
+    }
+    false
+}
+
+/// Converts the Markdown subset models actually emit into Telegram HTML.
+fn markdown_to_telegram_html(md: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut lines = md.lines().peekable();
+    let mut in_fence = false;
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            if in_fence {
+                out.push("</pre>".into());
+                in_fence = false;
+            } else {
+                out.push("<pre>".into());
+                in_fence = true;
+            }
+            continue;
+        }
+        if in_fence {
+            out.push(escape_html(line));
+            continue;
+        }
+        if trimmed.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        // Table: header row followed by a |---| separator row.
+        if trimmed.starts_with('|') {
+            let is_separator =
+                |s: &str| s.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')) && s.contains('-');
+            if lines
+                .peek()
+                .map(|next| is_separator(next.trim()))
+                .unwrap_or(false)
+            {
+                out.push("<pre>".into());
+                out.push(escape_html(trimmed));
+                lines.next(); // separator
+                while let Some(row) = lines.peek() {
+                    let row_trim = row.trim();
+                    if row_trim.starts_with('|') {
+                        out.push(escape_html(row_trim));
+                        lines.next();
+                    } else {
+                        break;
+                    }
+                }
+                out.push("</pre>".into());
+                continue;
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix("> ") {
+            out.push(format!(
+                "<blockquote>{}</blockquote>",
+                format_line_inline(rest)
+            ));
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('>') {
+            out.push(format!(
+                "<blockquote>{}</blockquote>",
+                format_line_inline(rest.trim())
+            ));
+            continue;
+        }
+        let heading = trimmed.trim_start_matches('#');
+        if heading.len() < trimmed.len() && heading.starts_with(' ') {
+            out.push(format!("<b>{}</b>", format_line_inline(heading.trim())));
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("- [ ] ")
+            .or_else(|| trimmed.strip_prefix("* [ ] "))
+        {
+            out.push(format!("\u{2610} {}", format_line_inline(rest)));
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("- [x] ")
+            .or_else(|| trimmed.strip_prefix("- [X] "))
+            .or_else(|| trimmed.strip_prefix("* [x] "))
+        {
+            out.push(format!("\u{2611} {}", format_line_inline(rest)));
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("+ "))
+        {
+            out.push(format!("\u{2022} {}", format_line_inline(rest)));
+            continue;
+        }
+        out.push(format_line_inline(line));
+    }
+    if in_fence {
+        out.push("</pre>".into());
+    }
+    out.join("\n")
+}
+
+/// Splits rendered HTML into <= limit-char chunks at whitespace
+/// boundaries (never mid-char; tags/entities only break at the edges,
+/// and senders re-try as plain text on parse errors anyway).
+fn chunk_telegram_html(html: &str, limit: usize) -> Vec<String> {
+    if html.len() <= limit {
+        return vec![html.to_string()];
+    }
+    let mut chunks = Vec::new();
+    let mut rest = html;
+    while rest.len() > limit {
+        let mut cut = limit;
+        while cut > 0 && !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let window = &rest[..cut];
+        if let Some(pos) = window.rfind(['\n', ' ']) {
+            cut = pos;
+        }
+        if cut == 0 {
+            cut = limit.min(rest.len());
+            while cut > 0 && !rest.is_char_boundary(cut) {
+                cut -= 1;
+            }
+        }
+        chunks.push(rest[..cut].trim_end().to_string());
+        rest = rest[cut..].trim_start();
+    }
+    if !rest.is_empty() {
+        chunks.push(rest.to_string());
+    }
+    chunks
+}
+
+async fn telegram_api_json(
+    client: &reqwest::Client,
+    api: &str,
+    method: &str,
+    body: Value,
+) -> Result<Value, String> {
+    let resp = client
+        .post(format!("{api}/{method}"))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("{method} transport: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if value.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(value);
+    }
+    let description = value
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or(&text)
+        .to_string();
+    let retry_after = value
+        .pointer("/parameters/retry_after")
+        .and_then(Value::as_u64);
+    Err(format!(
+        "HTTP {status}: {description} retry_after={retry_after:?}"
+    ))
+}
+
+/// Sends one chunk with a single FloodWait retry (server delay wins
+/// over local backoff, per Telegram guidance).
+async fn telegram_send_chunk(
+    client: &reqwest::Client,
+    api: &str,
+    mut body: Value,
+) -> Result<(), String> {
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        match telegram_api_json(client, api, "sendMessage", body.clone()).await {
+            Ok(_) => return Ok(()),
+            Err(err) => {
+                let is_flood = err.contains("retry_after=Some(");
+                if is_flood && attempts < 2 {
+                    let secs: u64 = err
+                        .rsplit("retry_after=Some(")
+                        .next()
+                        .and_then(|s| s.trim_end_matches(')').trim().parse().ok())
+                        .unwrap_or(3)
+                        .min(30);
+                    tokio::time::sleep(Duration::from_secs(secs.max(1))).await;
+                    continue;
+                }
+                // Parse failures on formatted text fall back to plain.
+                if (err.contains("can't parse entities") || err.contains("parse entities"))
+                    && body.get("parse_mode").is_some()
+                {
+                    body.as_object_mut().map(|o| o.remove("parse_mode"));
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    }
+}
+
+/// Sends reply text to a Telegram chat honoring parse-mode, link
+/// preview, rich-message, reply-quoting and thread configuration.
+/// Returns false when delivery failed after the head was already sent
+/// (partial delivery is not retried as a whole).
+#[allow(clippy::too_many_arguments)]
+async fn send_telegram_text(
+    runtime: &ChannelRuntime,
+    client: &reqwest::Client,
+    api: &str,
+    chat_id: &str,
+    text: &str,
+    reply_to: Option<i64>,
+    thread_id: Option<i64>,
+) -> bool {
+    let cfg = &runtime.cfg.channels;
+    let mode = cfg.telegram_parse_mode.trim().to_ascii_lowercase();
+
+    if cfg.telegram_rich_messages && needs_rich_message(text) {
+        let mut payload = json!({
+            "chat_id": chat_id,
+            "rich_message": {"markdown": text}
+        });
+        if let Some(thread) = thread_id {
+            payload["message_thread_id"] = json!(thread);
+        }
+        if telegram_api_json(client, api, "sendRichMessage", payload)
+            .await
+            .is_ok()
+        {
+            return true;
+        }
+        eprintln!("telegram: rich message failed, falling back to HTML");
+    }
+
+    let (chunks, parse_mode): (Vec<String>, Option<String>) = match mode.as_str() {
+        "none" => (text_chunks(text, 4000), None),
+        "markdown" | "markdownv2" => (
+            text_chunks(&escape_markdown_v2(text), 4000),
+            Some("MarkdownV2".into()),
+        ),
+        "html" => (
+            chunk_telegram_html(&escape_html(text), 4000),
+            Some("HTML".into()),
+        ),
+        _ => (
+            chunk_telegram_html(&markdown_to_telegram_html(text), 4000),
+            Some("HTML".into()),
+        ),
+    };
+    let total = chunks.len();
+    let mut delivered = 0usize;
+    for (index, chunk) in chunks.iter().enumerate() {
+        let mut body = json!({"chat_id": chat_id, "text": chunk});
+        if let Some(mode_) = &parse_mode {
+            body["parse_mode"] = json!(mode_);
+        }
+        if let Some(thread) = thread_id {
+            body["message_thread_id"] = json!(thread);
+        }
+        if cfg.telegram_disable_link_previews {
+            body["link_preview_options"] = json!({"is_disabled": true});
+        }
+        let reply_mode = cfg.telegram_reply_to_mode.trim().to_ascii_lowercase();
+        let should_reply =
+            reply_to.is_some() && (reply_mode == "all" || (reply_mode == "first" && index == 0));
+        if should_reply {
+            body["reply_parameters"] = json!({"message_id": reply_to.unwrap()});
+        }
+        match telegram_send_chunk(client, api, body).await {
+            Ok(()) => delivered += 1,
+            Err(err) => {
+                eprintln!(
+                    "telegram: sendMessage chunk {}/{} failed: {}",
+                    index + 1,
+                    total,
+                    err
+                );
+                break;
+            }
+        }
+    }
+    delivered > 0
+}
+
+/// Refresh-loop typing indicator: Telegram's `typing` action lapses
+/// after ~5s, so re-send every 4s until `stop` flips.
+fn spawn_typing(
+    client: reqwest::Client,
+    api: String,
+    chat_id: String,
+    thread_id: Option<i64>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let mut body = json!({"chat_id": chat_id, "action": "typing"});
+            if let Some(thread) = thread_id {
+                body["message_thread_id"] = json!(thread);
+            }
+            let _ = telegram_api_json(&client, &api, "sendChatAction", body).await;
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+    })
+}
+
+async fn telegram_react(
+    client: &reqwest::Client,
+    api: &str,
+    chat_id: &str,
+    message_id: i64,
+    emoji: &str,
+) {
+    let body = json!({
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "reaction": [{"type": "emoji", "emoji": emoji}]
+    });
+    if let Err(err) = telegram_api_json(client, api, "setMessageReaction", body).await {
+        eprintln!("telegram: reaction failed: {err}");
     }
 }
 
@@ -1999,6 +3861,114 @@ pub struct WebhookRequest {
     pub text: String,
 }
 
+pub struct TelegramWebhookOptions {
+    /// Public HTTPS URL Telegram will POST updates to (set via setWebhook).
+    pub public_url: String,
+    /// Local bind port for the webhook listener.
+    pub port: u16,
+    /// Secret echoed back in X-Telegram-Bot-Api-Secret-Token.
+    pub secret: String,
+}
+
+#[derive(Clone)]
+struct TelegramWebhookState {
+    runtime: Arc<ChannelRuntime>,
+    client: reqwest::Client,
+    api: String,
+    token: String,
+    secret: String,
+    allowed: Arc<Mutex<Vec<String>>>,
+    guest_mode: bool,
+    pairing_enabled: bool,
+}
+
+/// Telegram webhook mode (cloud deployments): registers the URL with
+/// setWebhook, verifies the secret header, and feeds updates through
+/// the same handler as long polling.
+pub async fn run_telegram_webhook(
+    cfg: Config,
+    paths: Paths,
+    token: String,
+    options: TelegramWebhookOptions,
+) -> Result<()> {
+    let runtime = Arc::new(ChannelRuntime::new(cfg, paths));
+    let client = http_client()?;
+    let api = format!("https://api.telegram.org/bot{token}");
+    register_telegram_commands(&client, &api, &runtime.cfg.channels).await;
+    let body = json!({
+        "url": options.public_url,
+        "secret_token": options.secret,
+        "allowed_updates": ["message"],
+        "drop_pending_updates": false,
+    });
+    telegram_api_json(&client, &api, "setWebhook", body)
+        .await
+        .map_err(|e| anyhow!("setWebhook failed: {e}"))?;
+    eprintln!(
+        "telegram: webhook registered -> {} (listening on :{})",
+        options.public_url, options.port
+    );
+    let state = TelegramWebhookState {
+        allowed: Arc::new(Mutex::new(
+            runtime.cfg.channels.telegram_allowed_chats.clone(),
+        )),
+        guest_mode: runtime.cfg.channels.telegram_guest_mode,
+        pairing_enabled: runtime.cfg.channels.telegram_pairing,
+        runtime,
+        client,
+        api,
+        token,
+        secret: options.secret,
+    };
+    let app = Router::new()
+        .route("/telegram/webhook", post(telegram_webhook_handler))
+        .route("/health", get(|| async { Json(json!({"ok": true})) }))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", options.port))
+        .await
+        .with_context(|| format!("binding Telegram webhook on :{}", options.port))?;
+    axum::serve(listener, app)
+        .await
+        .map_err(|e| anyhow!("Telegram webhook stopped: {e}"))
+}
+
+async fn telegram_webhook_handler(
+    State(state): State<TelegramWebhookState>,
+    headers: axum::http::HeaderMap,
+    Json(update): Json<Value>,
+) -> axum::http::StatusCode {
+    let provided = headers
+        .get("x-telegram-bot-api-secret-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if provided != state.secret {
+        eprintln!("telegram: webhook call with bad secret token rejected");
+        return axum::http::StatusCode::UNAUTHORIZED;
+    }
+    let update_id = update.get("update_id").and_then(Value::as_u64).unwrap_or(0);
+    let Some(message) = update.get("message") else {
+        return axum::http::StatusCode::OK;
+    };
+    let mut allowed = state.allowed.lock().await.clone();
+    handle_telegram_update(
+        &state.runtime,
+        &state.client,
+        &state.api,
+        &state.token,
+        message,
+        update_id,
+        &mut allowed,
+        state.guest_mode,
+        state.pairing_enabled,
+    )
+    .await;
+    {
+        let mut shared = state.allowed.lock().await;
+        *shared = allowed;
+    }
+    axum::http::StatusCode::OK
+}
+
 pub struct WebhookOptions {
     pub host: String,
     pub port: u16,
@@ -2167,6 +4137,103 @@ mod tests {
         let parsed = parse_email(raw);
         assert_eq!(parsed.subject, "multi");
         assert_eq!(parsed.body.trim(), "plain winner");
+    }
+
+    #[test]
+    fn telegram_html_formatting() {
+        let html = markdown_to_telegram_html("# Title\n\nSome **bold** and *italic* and `code` and [x](https://example.com) <script>\n\n- item one\n- [ ] todo\n- [x] done\n\n> quoted\n\n```\n**not bold**\n```");
+        assert!(html.contains("<b>Title</b>"), "{html}");
+        assert!(html.contains("<b>bold</b>"), "{html}");
+        assert!(html.contains("<i>italic</i>"), "{html}");
+        assert!(html.contains("<code>code</code>"), "{html}");
+        assert!(
+            html.contains("<a href=\"https://example.com\">x</a>"),
+            "{html}"
+        );
+        assert!(html.contains("&lt;script&gt;"), "{html}");
+        assert!(html.contains("\u{2611} done"), "{html}");
+        assert!(html.contains("<blockquote>quoted</blockquote>"), "{html}");
+        assert!(html.contains("<pre>\n**not bold**"), "{html}");
+        assert!(!html.contains("<b>not bold</b>"), "{html}");
+    }
+
+    #[test]
+    fn telegram_table_and_chunks() {
+        let html = markdown_to_telegram_html("| a | b |\n|---|---|\n| 1 | 2 |");
+        assert!(html.contains("<pre>"), "{html}");
+        assert!(html.contains("| a | b |"), "{html}");
+        let long = "word ".repeat(3000);
+        let chunks = chunk_telegram_html(&long, 4096);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 4096));
+        assert!(chunks.len() > 1);
+        assert!(needs_rich_message("| a | b |\n|---|---|\n| 1 | 2 |"));
+        assert!(!needs_rich_message("plain text"));
+        assert_eq!(escape_markdown_v2("a_b.c!"), "a\\_b\\.c\\!");
+    }
+
+    #[test]
+    fn slash_parsing_and_allow_tiers() {
+        assert_eq!(
+            parse_slash("/status").unwrap(),
+            ("status".into(), "".into())
+        );
+        assert_eq!(
+            parse_slash("/model openai/gpt-5").unwrap(),
+            ("model".into(), "openai/gpt-5".into())
+        );
+        assert_eq!(
+            parse_slash("/help@DikaBot").unwrap(),
+            ("help".into(), "".into())
+        );
+        assert!(parse_slash("hello /help").is_none());
+        assert!(parse_slash("/../etc").is_none());
+        assert!(DEFAULT_USER_COMMANDS.contains(&"help"));
+        assert!(ADMIN_COMMANDS.contains(&"yolo"));
+        assert!(!DEFAULT_USER_COMMANDS.contains(&"yolo"));
+    }
+
+    #[test]
+    fn help_and_pages_render_all_commands() {
+        let home = tempfile::TempDir::new().unwrap();
+        let text = help_text("telegram");
+        for (name, _, _) in CHANNEL_COMMANDS {
+            assert!(text.contains(&format!("/{name}")), "missing /{name}");
+        }
+        let paths = crate::paths::Paths::discover(Some(home.path().to_path_buf()), None).unwrap();
+        let page = commands_page(&paths, 0);
+        assert!(page.contains("page 1/"), "{page}");
+        let last = commands_page(&paths, 99);
+        assert!(last.contains("page "), "{last}");
+    }
+
+    #[test]
+    fn live_edit_buffers_and_compares_final() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let live = LiveEdit::new(
+                reqwest::Client::new(),
+                "http://127.0.0.1:1/botTEST".into(),
+                "42".into(),
+                None,
+                "edit".into(),
+            );
+            live.push("hello ");
+            live.push("world");
+            let buffered = live.buffer.lock().unwrap().clone();
+            assert_eq!(buffered, "hello world");
+            assert!(streaming_matches_final(
+                &live,
+                &Ok("hello world".to_string())
+            ));
+            assert!(!streaming_matches_final(
+                &live,
+                &Ok("different".to_string())
+            ));
+            assert!(!streaming_matches_final(&live, &Err(anyhow::anyhow!("x"))));
+        });
     }
 
     #[test]

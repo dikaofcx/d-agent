@@ -308,7 +308,7 @@ impl OpenAiStream {
             })
             .collect();
         if self.content.trim().is_empty() && tool_calls.is_empty() {
-            return Err(ProviderError::fatal(format!(
+            return Err(ProviderError::empty(format!(
                 "{name} returned an empty streamed response (finish_reason: {:?}). If this is a \
                  local model, check that it supports tool calling; otherwise retry or switch model.",
                 self.finish_reason
@@ -516,7 +516,7 @@ pub(crate) fn parse_openai_response(value: &Value) -> Result<ChatResponse, Provi
     }
     let usage = value.get("usage").map(parse_usage).unwrap_or_default();
     if content.trim().is_empty() && tool_calls.is_empty() {
-        return Err(ProviderError::fatal(format!(
+        return Err(ProviderError::empty(format!(
             "model returned an empty response (finish_reason: {:?}). If this is a local model, \
              check that it supports tool calling; otherwise retry or switch model.",
             choice.get("finish_reason").and_then(Value::as_str)

@@ -83,6 +83,30 @@
   (docker/ssh binary presence).
 - Prometheus text format for the gateway `/metrics` endpoint
   (`?format=prometheus` or `Accept: text/plain`).
+- Telegram gateway maturity: Markdown->HTML auto render (code spans,
+  bold/italic/strike, links, headings, blockquotes, tables/task lists in
+  <pre>), parse_mode auto|html|markdown|none with plain-text fallback,
+  refresh-loop typing indicator, link-preview control, emoji reactions,
+  reply threading per `reply_to_mode`, voice replies (voice-in ->
+  voice-out) with `/voice on|off|tts`, footer toggle, rich-message
+  attempt (sendRichMessage) with HTML fallback, 4k chunking with
+  FloodWait-aware retry, and webhook mode (setWebhook + secret header
+  verification) alongside long polling.
+- Telegram slash surface grew to ~40 commands via one registry:
+  /start /help /commands (paginated) /new /status /usage /whoami
+  /version /ping /model /providers /compress /rollback /rewind /undo
+  /retry /stop /memory /skills /skill /tools /voice /footer /yolo /busy
+  /diff /set_home /reload_mcp /curator /system /persona /temp /reasoning
+  /fast /imagine /search /logs /title /pair /topic /broadcast, plus
+  custom command files and /<skill> shortcuts. Admin tiering
+  (telegram_admin_users / telegram_user_commands), DM pairing codes,
+  per-chat overrides (model/provider/temperature/system/persona/yolo),
+  setMyCommands registration, and forum-topic session isolation.
+- Provider resilience: retries raised to 2 with exponential backoff that
+  honors server retry hints, empty/truncated (finish_reason length)
+  answers retried with a doubled token budget (capped 32k), streaming
+  fallback to buffered, and an actionable final error that keeps the
+  gateway/channel loops alive instead of dying.
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

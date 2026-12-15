@@ -340,6 +340,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
         msg.push(0);
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     for block in msg.chunks_exact(64) {
         let mut w = [0u32; 64];
         for i in 0..16 {

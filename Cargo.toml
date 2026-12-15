@@ -82,14 +82,16 @@ debug = false
 incremental = false
 
 # Memory-frugal release build: `cargo build --profile lowmem` (see
-# scripts/build-lowmem.sh). Size-optimized, single codegen unit for the
-# smallest binary, still fat-LTO. Pair with CARGO_BUILD_JOBS=2 on Termux.
+# scripts/build-lowmem.sh). Size-optimized with THIN LTO and 16 codegen
+# units: fat LTO with one unit made the final crate compile for tens of
+# minutes on phone-class hardware, which defeats the point off-loopback.
+# Pair with CARGO_BUILD_JOBS=2 on Termux.
 [profile.lowmem]
 inherits = "release"
 opt-level = "s"
 debug = false
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 strip = true
 panic = "abort"
 incremental = false

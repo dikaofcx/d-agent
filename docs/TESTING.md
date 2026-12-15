@@ -18,7 +18,7 @@ cargo build --release --locked
 ```
 
 Low-memory builds (Termux/Android, 2-4 GiB hosts): the `lowmem` profile
-(`opt-level = "s"`, fat LTO, no debuginfo, no incremental artifacts) plus a
+(`opt-level = "s"`, thin LTO, 16 codegen units, no debuginfo/incremental) plus a
 job cap keeps peak RSS and `target/` size down:
 
 ```bash
