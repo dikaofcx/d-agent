@@ -217,6 +217,7 @@ mod tests {
             approver: None,
             output: None,
             delegate: None,
+            call_id: None,
         }
     }
 

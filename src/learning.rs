@@ -420,6 +420,7 @@ pub async fn run_review(job: ReviewJob) -> Result<ReviewOutcome> {
         approver: job.approver.clone(),
         delegate: None,
         output: None,
+        call_id: None,
     };
 
     let mut messages = vec![Message::user(format!(

@@ -24,6 +24,10 @@ pub const EXIT_USAGE: i32 = 2;
 /// The turn finished, but at least one tool required approval and was denied
 /// because headless mode has nobody to ask.
 pub const EXIT_APPROVAL_DENIED: i32 = 3;
+/// A run stopped by SIGINT (Ctrl-C): 128 + 2.
+pub const EXIT_CANCELLED: i32 = 130;
+/// A run stopped by SIGTERM: 128 + 15.
+pub const EXIT_TERMINATED: i32 = 143;
 
 pub const SCHEMA: u64 = 1;
 
@@ -37,6 +41,7 @@ const MAX_EVENT_OUTPUT_CHARS: usize = 64 * 1024;
 pub struct EventSink {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     session: Arc<Mutex<Option<String>>>,
+    seq: Arc<AtomicUsize>,
 }
 
 impl EventSink {
@@ -44,6 +49,7 @@ impl EventSink {
         Self {
             writer: Arc::new(Mutex::new(writer)),
             session: Arc::new(Mutex::new(None)),
+            seq: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -63,7 +69,7 @@ impl EventSink {
     }
 
     /// Emits one event. `fields` must be a JSON object; `schema`, `event`,
-    /// `ts` and the session id are added here so every line agrees.
+    /// `ts`, `seq` and the session id are added here so every line agrees.
     pub fn emit(&self, event: &str, fields: Value) {
         let mut object = Map::new();
         object.insert("schema".into(), json!(SCHEMA));
@@ -80,7 +86,11 @@ impl EventSink {
         for (key, value) in object_fields(fields) {
             object.insert(key, value);
         }
+        // `seq` counts from 1 and is assigned under the writer lock, so line
+        // order and sequence order agree even when a tool emits concurrently.
         let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        object.insert("seq".into(), json!(seq));
         if serde_json::to_writer(&mut *guard, &Value::Object(object)).is_ok() {
             let _ = guard.write_all(b"\n");
             let _ = guard.flush();
@@ -96,6 +106,38 @@ impl EventSink {
         object.insert("status".into(), json!(status));
         self.emit("run.end", Value::Object(object));
     }
+}
+
+/// Makes `run --jsonl` end its stream on SIGINT or SIGTERM with one terminal
+/// `run.cancelled` event and exit 130 or 143, instead of closing mid-line.
+/// The sink writes and flushes each line under one lock, so the event is on
+/// stdout before the process exits.
+pub fn install_cancel_handler(sink: EventSink) {
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        let (signal, code) = {
+            use tokio::signal::unix::{signal, SignalKind};
+            let handlers = (
+                signal(SignalKind::interrupt()),
+                signal(SignalKind::terminate()),
+            );
+            let (mut interrupt, mut terminate) = match handlers {
+                (Ok(interrupt), Ok(terminate)) => (interrupt, terminate),
+                _ => return,
+            };
+            tokio::select! {
+                _ = interrupt.recv() => ("SIGINT", EXIT_CANCELLED),
+                _ = terminate.recv() => ("SIGTERM", EXIT_TERMINATED),
+            }
+        };
+        #[cfg(not(unix))]
+        let (signal, code) = {
+            let _ = tokio::signal::ctrl_c().await;
+            ("SIGINT", EXIT_CANCELLED)
+        };
+        sink.emit("run.cancelled", json!({ "signal": signal }));
+        std::process::exit(code);
+    });
 }
 
 /// Event fields are always a JSON object; anything else is a programming bug.
@@ -163,18 +205,23 @@ impl AgentCallbacks for JsonlCallbacks {
         );
     }
 
-    fn on_tool_start(&self, name: &str, args: &str) {
+    fn on_tool_start(&self, call_id: &str, name: &str, args: &str) {
         self.sink.emit(
             "tool.start",
-            json!({ "name": name, "arguments": tool_arguments(args) }),
+            json!({
+                "call_id": call_id,
+                "name": name,
+                "arguments": tool_arguments(args),
+            }),
         );
     }
 
-    fn on_tool_result(&self, name: &str, output: &str, is_error: bool) {
+    fn on_tool_result(&self, call_id: &str, name: &str, output: &str, is_error: bool) {
         let (output, truncated) = truncate_output(output);
         self.sink.emit(
             "tool.end",
             json!({
+                "call_id": call_id,
                 "name": name,
                 "is_error": is_error,
                 "output": output,
@@ -204,9 +251,11 @@ impl JsonlToolOutput {
 }
 
 impl crate::tools::ToolOutput for JsonlToolOutput {
-    fn chunk(&self, tool: &str, chunk: &str) {
-        self.sink
-            .emit("tool.output", json!({ "name": tool, "chunk": chunk }));
+    fn chunk(&self, call_id: &str, tool: &str, chunk: &str) {
+        self.sink.emit(
+            "tool.output",
+            json!({ "call_id": call_id, "name": tool, "chunk": chunk }),
+        );
     }
 }
 
@@ -225,10 +274,11 @@ impl DenyApprover {
 }
 
 impl Approver for DenyApprover {
-    fn approve(&self, prompt: &str) -> bool {
+    fn approve(&self, call_id: &str, prompt: &str) -> bool {
         self.sink.emit(
             "approval.denied",
             json!({
+                "call_id": call_id,
                 "prompt": prompt,
                 "reason": "headless mode has no interactive approver; pass --yolo to allow",
             }),
@@ -257,13 +307,16 @@ mod tests {
         let (sink, buffer) = EventSink::buffer();
         sink.set_session("sess_1");
         sink.emit("tool.start", json!({ "name": "terminal" }));
+        sink.emit("tool.end", json!({ "name": "terminal" }));
         let lines = lines(&buffer);
-        assert_eq!(lines.len(), 1);
+        assert_eq!(lines.len(), 2);
         let event = &lines[0];
         assert_eq!(event["schema"], json!(SCHEMA));
         assert_eq!(event["event"], json!("tool.start"));
         assert_eq!(event["session_id"], json!("sess_1"));
         assert!(event["ts"].as_str().is_some_and(|ts| ts.contains('T')));
+        assert_eq!(lines[0]["seq"], json!(1));
+        assert_eq!(lines[1]["seq"], json!(2));
     }
 
     #[test]
@@ -291,11 +344,12 @@ mod tests {
         let (sink, buffer) = EventSink::buffer();
         let denied = Arc::new(AtomicUsize::new(0));
         let approver = DenyApprover::new(sink, denied.clone());
-        assert!(!approver.approve("Run this command?"));
+        assert!(!approver.approve("call_1", "Run this command?"));
         assert_eq!(denied.load(Ordering::Relaxed), 1);
         let lines = lines(&buffer);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["event"], json!("approval.denied"));
+        assert_eq!(lines[0]["call_id"], json!("call_1"));
         assert!(lines[0]["reason"].as_str().unwrap().contains("--yolo"));
     }
 
@@ -304,8 +358,8 @@ mod tests {
         let (sink, buffer) = EventSink::buffer();
         let callbacks = JsonlCallbacks::new(sink);
         callbacks.on_turn_start(1);
-        callbacks.on_tool_start("terminal", r#"{"cmd":"ls"}"#);
-        callbacks.on_tool_result("terminal", "file.txt", false);
+        callbacks.on_tool_start("call_1", "terminal", r#"{"cmd":"ls"}"#);
+        callbacks.on_tool_result("call_1", "terminal", "file.txt", false);
         callbacks.on_turn_end(1, 1);
         let lines = lines(&buffer);
         let names: Vec<&str> = lines
@@ -317,6 +371,8 @@ mod tests {
             vec!["turn.start", "tool.start", "tool.end", "turn.end"]
         );
         assert_eq!(lines[1]["arguments"]["cmd"], "ls");
+        assert_eq!(lines[1]["call_id"], json!("call_1"));
+        assert_eq!(lines[2]["call_id"], json!("call_1"));
         assert_eq!(lines[3]["tool_calls"], 1);
     }
 }

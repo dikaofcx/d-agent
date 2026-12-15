@@ -73,13 +73,13 @@ impl ToolResult {
 /// the CLI implementation reads a line from the terminal. Test contexts leave
 /// it unset.
 pub trait Approver: Send + Sync {
-    fn approve(&self, prompt: &str) -> bool;
+    fn approve(&self, call_id: &str, prompt: &str) -> bool;
 }
 
 /// Receives tool output while the tool is still running. Headless mode turns
 /// these chunks into `tool.output` events; other front ends leave it unset.
 pub trait ToolOutput: Send + Sync {
-    fn chunk(&self, tool: &str, chunk: &str);
+    fn chunk(&self, call_id: &str, tool: &str, chunk: &str);
 }
 
 /// Lets the delegate tool start a child agent without making the tools crate
@@ -89,6 +89,7 @@ pub trait DelegateRunner: Send + Sync {
     async fn run(&self, goal: &str, context: Option<&str>, parent: &ToolContext) -> Result<String>;
 }
 
+#[derive(Clone)]
 pub struct ToolContext {
     pub paths: Paths,
     pub cwd: PathBuf,
@@ -106,9 +107,21 @@ pub struct ToolContext {
     pub approver: Option<Arc<dyn Approver>>,
     pub delegate: Option<Arc<dyn DelegateRunner>>,
     pub output: Option<Arc<dyn ToolOutput>>,
+    /// Provider id of the tool call this view belongs to. `None` outside the
+    /// agent loop; tools pass it through when they stream output or ask for
+    /// approval so a consumer can pair the events of one call.
+    pub call_id: Option<String>,
 }
 
 impl ToolContext {
+    /// A shallow copy bound to one provider tool call id. Shared state stays
+    /// shared; only `call_id` changes.
+    pub fn for_call(&self, call_id: &str) -> ToolContext {
+        let mut ctx = self.clone();
+        ctx.call_id = Some(call_id.to_string());
+        ctx
+    }
+
     pub fn approve(&self, prompt: &str) -> bool {
         if self.cfg.security.approval_mode == ApprovalMode::Never {
             return true;
@@ -117,7 +130,7 @@ impl ToolContext {
             return false;
         }
         match &self.approver {
-            Some(approver) => approver.approve(prompt),
+            Some(approver) => approver.approve(self.call_id.as_deref().unwrap_or(""), prompt),
             None => self.interactive,
         }
     }
@@ -130,7 +143,7 @@ impl ToolContext {
     /// for it, so interactive runs are unchanged.
     pub fn emit_output(&self, tool: &str, chunk: &str) {
         if let Some(output) = &self.output {
-            output.chunk(tool, chunk);
+            output.chunk(self.call_id.as_deref().unwrap_or(""), tool, chunk);
         }
     }
 
@@ -295,7 +308,7 @@ impl ToolRegistry {
             Ok(args) => args,
             Err(err) => return ToolResult::error(err.to_string()),
         };
-        let result = tool.execute(args, ctx).await;
+        let result = tool.execute(args, &ctx.for_call(&call.id)).await;
         let cap = ctx.cfg.security.max_tool_output_chars.max(1_000);
         ToolResult {
             output: truncate_chars(&result.output, cap),

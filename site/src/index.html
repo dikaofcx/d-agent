@@ -45,8 +45,8 @@
       one static binary. No account. No telemetry. No company behind it.
     </p>
     <div class="cmd">
-      <code>cargo install --git https://github.com/dikaofcx/d-agent</code>
-      <button class="copy" type="button" data-copy="cargo install --git https://github.com/dikaofcx/d-agent">copy</button>
+      <code>curl -fsSL https://dikaofcx.github.io/d-agent/install.sh | sh</code>
+      <button class="copy" type="button" data-copy="curl -fsSL https://dikaofcx.github.io/d-agent/install.sh | sh">copy</button>
     </div>
     <p class="hero-meta">
       1 binary <span>·</span> 0 accounts <span>·</span> 0 telemetry <span>·</span> MIT
@@ -176,13 +176,13 @@ curl http://127.0.0.1:8642/v1/models \
     <div class="section-head">
       <span class="section-no">04</span>
       <div>
-        <p class="kicker">No installer service</p>
-        <h2>Clone. Build. Run.</h2>
+        <p class="kicker">Prebuilt binary, no Rust needed</p>
+        <h2>Download. Verify. Run.</h2>
       </div>
     </div>
     <div class="install-grid">
       <div>
-        <p>Needs Rust 1.85 or newer. No runtime, no account. State lives under <code>~/.d-agent</code> and can be deleted with one command.</p>
+        <p>The installer downloads the release archive for your platform from GitHub Releases, checks it against <code>SHA256SUMS</code>, and installs it to <code>~/.local/bin</code>. No Rust toolchain, no account. State lives under <code>~/.d-agent</code> and can be deleted with one command.</p>
         <ol class="steps">
           <li><span>Set a provider key</span><code>OPENAI_API_KEY</code> or <code>ANTHROPIC_API_KEY</code>, or point the config at a local OpenAI-compatible server.</li>
           <li><span>Start the TUI</span><code>d-agent</code>, or <code>d-agent chat</code> for a plain REPL.</li>
@@ -190,13 +190,12 @@ curl http://127.0.0.1:8642/v1/models \
         </ol>
       </div>
       <div class="install-code">
-        <div class="code-bar"><span>bash</span><span>4 lines</span></div>
-        <pre><code>git clone https://github.com/dikaofcx/d-agent
-cd d-agent
-cargo build --release --locked
-./target/release/d-agent</code></pre>
+        <div class="code-bar"><span>bash</span><span>2 lines</span></div>
+        <pre><code>curl -fsSL https://dikaofcx.github.io/d-agent/install.sh | sh
+d-agent --version</code></pre>
       </div>
     </div>
+    <p class="hero-meta">Linux and macOS, x86_64 and aarch64. Windows: download <code>d-agent-x86_64-pc-windows-msvc.tar.gz</code> from the <a href="https://github.com/dikaofcx/d-agent/releases">releases page</a>. Installer source: <a href="install.sh">install.sh</a>.</p>
   </section>
 
   <section class="section wrap" id="claims">

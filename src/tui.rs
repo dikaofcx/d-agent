@@ -66,7 +66,7 @@ struct TuiApprover {
 }
 
 impl Approver for TuiApprover {
-    fn approve(&self, prompt: &str) -> bool {
+    fn approve(&self, _call_id: &str, prompt: &str) -> bool {
         let (reply, wait) = sync_mpsc::channel();
         if self
             .tx
@@ -143,14 +143,14 @@ impl AgentCallbacks for TuiCallbacks {
         let _ = self.tx.send(TuiEvent::Reasoning(text.to_string()));
     }
 
-    fn on_tool_start(&self, name: &str, args: &str) {
+    fn on_tool_start(&self, _call_id: &str, name: &str, args: &str) {
         let _ = self.tx.send(TuiEvent::ToolStart {
             name: name.to_string(),
             args: args.to_string(),
         });
     }
 
-    fn on_tool_result(&self, name: &str, output: &str, is_error: bool) {
+    fn on_tool_result(&self, _call_id: &str, name: &str, output: &str, is_error: bool) {
         let _ = self.tx.send(TuiEvent::ToolResult {
             name: name.to_string(),
             output: output.to_string(),
@@ -1681,7 +1681,7 @@ mod tests {
     fn tui_approver_waits_for_the_event_loop_answer() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let approver = TuiApprover { tx };
-        let worker = std::thread::spawn(move || approver.approve("run a command?"));
+        let worker = std::thread::spawn(move || approver.approve("call_1", "run a command?"));
         match rx.blocking_recv().unwrap() {
             TuiEvent::Approval { prompt, reply } => {
                 assert_eq!(prompt, "run a command?");

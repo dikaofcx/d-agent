@@ -106,6 +106,15 @@ not be resolved), `agent` (provider error, tool loop, turn or token limit) or
 {"schema":1,"event":"error","ts":"...","session_id":"ses_01","kind":"agent","message":"max turns reached"}
 ```
 
+### `run.cancelled`
+
+Exactly one, as the last event, when the process receives SIGINT or SIGTERM.
+No `run.end` follows; the exit code is `130` for SIGINT and `143` for SIGTERM:
+
+```json
+{"schema":1,"event":"run.cancelled","ts":"...","session_id":"ses_01","seq":4,"signal":"SIGINT"}
+```
+
 ### `run.end`
 
 Exactly one per run, after all other events:
@@ -122,10 +131,10 @@ Exactly one per run, after all other events:
 
 Both machine outputs have a published JSON Schema (2020-12):
 
-| Output | Schema |
-| --- | --- |
-| `run --jsonl`, one event per line | [`docs/headless-events.schema.json`](headless-events.schema.json) |
-| `run --json`, one result object | [`docs/run-json.schema.json`](run-json.schema.json) |
+| Output | Pinned schema 1 | Latest |
+| --- | --- | --- |
+| `run --jsonl`, one event per line | [`docs/schema/1/headless-events.schema.json`](schema/1/headless-events.schema.json) | [`docs/headless-events.schema.json`](headless-events.schema.json) |
+| `run --json`, one result object | [`docs/schema/1/run-json.schema.json`](schema/1/run-json.schema.json) | [`docs/run-json.schema.json`](run-json.schema.json) |
 
 The event schema describes `schema: 1`: `schema`, `event` and `ts` are always
 present, `session_id` once a session exists, and the fields an event requires
@@ -133,6 +142,18 @@ are always there with the documented type. The `--json` object carries no
 version field of its own; the published file is version 1 of that shape.
 Fields may be added to either output without a version bump, so consumers
 should ignore keys they do not know.
+
+The files under `docs/schema/1/` are the immutable copies to pin:
+`https://raw.githubusercontent.com/dikaofcx/d-agent/main/docs/schema/1/headless-events.schema.json`
+and `.../run-json.schema.json`. Their `$id` names that URL. The files directly
+under `docs/` are the same bytes and track the newest version.
+
+Every JSONL line has `seq`, counting from 1 in line order, so a consumer can
+spot a missing line. `tool.start`, `tool.output`, `tool.end` and
+`approval.denied` carry `call_id`, the provider's id for that call, so
+concurrent or repeated calls of the same tool stay distinguishable. Both
+fields are additions to schema 1 and are not in its `required` lists, so
+streams from older builds still validate.
 
 CI runs `tests/headless_schema.rs`, which drives a real `run --jsonl` against a
 stub provider and checks that stream, a failure stream and the notice events
@@ -147,6 +168,8 @@ so neither can drift from the code.
 | `1` | Run failed. An `error` event explains why. |
 | `2` | Invalid command line, including `--json --jsonl`. |
 | `3` | Turn finished, but one or more approvals were denied. Check `run.end.approvals_denied`. |
+| `130` | Stopped by SIGINT (Ctrl-C). `run.cancelled` is the last event. |
+| `143` | Stopped by SIGTERM. `run.cancelled` is the last event. |
 
 A run that fails after a denial exits `1`: failure wins over partial success.
 

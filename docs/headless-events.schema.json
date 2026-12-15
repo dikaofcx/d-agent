@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/dikaofcx/d-agent/main/docs/headless-events.schema.json",
+  "$id": "https://raw.githubusercontent.com/dikaofcx/d-agent/main/docs/schema/1/headless-events.schema.json",
   "title": "D Agent headless JSONL event (schema 1)",
-  "description": "One event per line on stdout from `d-agent run --jsonl`. Every line carries the envelope: `schema`, `event`, `ts` and, once a session exists, `session_id`. The fields required by an event are always present; fields may be added without a schema version bump, so consumers should ignore keys they do not know.",
+  "description": "One event per line on stdout from `d-agent run --jsonl`. Every line carries the envelope: `schema`, `event`, `ts`, `seq` and, once a session exists, `session_id`. The fields required by an event are always present; fields may be added without a schema version bump, so consumers should ignore keys they do not know.",
   "type": "object",
   "required": ["schema", "event", "ts"],
   "properties": {
@@ -24,6 +24,7 @@
         "learning",
         "turn.end",
         "error",
+        "run.cancelled",
         "run.end"
       ]
     },
@@ -31,6 +32,15 @@
       "type": "string",
       "format": "date-time",
       "description": "RFC 3339 UTC timestamp."
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Position of this event in the stream, counting from 1. Assigned under the same lock as the line write, so it follows line order. Not required here so streams from 1.x builds that predate it stay valid; current builds always emit it."
+    },
+    "call_id": {
+      "type": "string",
+      "description": "Provider tool call id. The same value appears on the tool.start, tool.output, tool.end and approval.denied events of one call. Present on those events, not on the rest of the stream."
     },
     "session_id": {
       "type": "string",
@@ -87,6 +97,7 @@
       "required": ["event", "name", "arguments"],
       "properties": {
         "event": { "const": "tool.start" },
+        "call_id": { "type": "string" },
         "name": { "type": "string" },
         "arguments": {
           "description": "The parsed model arguments when they are valid JSON, otherwise the raw string."
@@ -98,6 +109,7 @@
       "required": ["event", "name", "chunk"],
       "properties": {
         "event": { "const": "tool.output" },
+        "call_id": { "type": "string" },
         "name": { "type": "string" },
         "chunk": { "type": "string" }
       }
@@ -107,6 +119,7 @@
       "required": ["event", "name", "is_error", "output", "output_truncated"],
       "properties": {
         "event": { "const": "tool.end" },
+        "call_id": { "type": "string" },
         "name": { "type": "string" },
         "is_error": { "type": "boolean" },
         "output": { "type": "string" },
@@ -118,6 +131,7 @@
       "required": ["event", "prompt", "reason"],
       "properties": {
         "event": { "const": "approval.denied" },
+        "call_id": { "type": "string" },
         "prompt": { "type": "string" },
         "reason": { "type": "string" }
       }
@@ -151,7 +165,15 @@
       }
     },
     {
-      "description": "Exactly one per run, after all other events.",
+      "description": "The run was stopped by SIGINT or SIGTERM. Terminal: it is the last event and no run.end follows.",
+      "required": ["event", "signal"],
+      "properties": {
+        "event": { "const": "run.cancelled" },
+        "signal": { "type": "string", "enum": ["SIGINT", "SIGTERM"] }
+      }
+    },
+    {
+      "description": "Exactly one per run, after all other events, unless run.cancelled ended the stream.",
       "required": ["event", "status", "approvals_denied"],
       "properties": {
         "event": { "const": "run.end" },

@@ -4,6 +4,19 @@
 
 ### Added
 
+- `seq` and `call_id` in the headless JSONL stream: every line carries a
+  1-based `seq` in line order, and `tool.start`, `tool.output`, `tool.end` and
+  `approval.denied` carry the provider's `call_id` so one tool call can be
+  paired unambiguously. Both are additive to schema 1.
+- `run.cancelled` terminal event: SIGINT and SIGTERM end `run --jsonl` with one
+  validated terminal event instead of a truncated stream, exiting `130` and
+  `143`. No `run.end` follows.
+- Immutable schema URLs: schema 1 of both machine outputs is published under
+  `docs/schema/1/`, with `$id` pointing there, so consumers can pin it. The
+  files under `docs/` stay identical and track the newest version.
+- Project site installer: `https://dikaofcx.github.io/d-agent/install.sh`
+  downloads the prebuilt release archive and checks `SHA256SUMS`. No Rust
+  toolchain or cargo needed.
 - TUI approval modal: dangerous tools (and write approvals) now block on a centered modal
   that shows the exact action. `y`/`Enter` approves, `n`/`Esc` denies, `Ctrl+C` denies and
   cancels the turn, and an unanswered request is denied after five minutes. The TUI no longer

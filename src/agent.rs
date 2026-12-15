@@ -38,8 +38,8 @@ pub trait AgentCallbacks: Send + Sync {
     fn on_turn_start(&self, _index: usize) {}
     /// One provider round finished; `tool_calls` is how many it requested.
     fn on_turn_end(&self, _index: usize, _tool_calls: usize) {}
-    fn on_tool_start(&self, _name: &str, _args: &str) {}
-    fn on_tool_result(&self, _name: &str, _output: &str, _is_error: bool) {}
+    fn on_tool_start(&self, _call_id: &str, _name: &str, _args: &str) {}
+    fn on_tool_result(&self, _call_id: &str, _name: &str, _output: &str, _is_error: bool) {}
     fn on_status(&self, _text: &str) {}
     fn on_learning(&self, _text: &str) {}
 }
@@ -139,7 +139,7 @@ impl AgentCallbacks for ConsoleCallbacks {
         }
     }
 
-    fn on_tool_start(&self, name: &str, args: &str) {
+    fn on_tool_start(&self, _call_id: &str, name: &str, args: &str) {
         if self.quiet {
             return;
         }
@@ -157,7 +157,7 @@ impl AgentCallbacks for ConsoleCallbacks {
         }
     }
 
-    fn on_tool_result(&self, name: &str, output: &str, is_error: bool) {
+    fn on_tool_result(&self, _call_id: &str, name: &str, output: &str, is_error: bool) {
         if self.quiet {
             return;
         }
@@ -476,6 +476,7 @@ impl Agent {
             approver: self.options.approver.clone(),
             delegate,
             output: self.options.tool_output.clone(),
+            call_id: None,
         })
     }
 
@@ -579,14 +580,14 @@ impl Agent {
             }
             tool_calls_total += assistant.tool_calls.len();
             for call in &assistant.tool_calls {
-                callbacks.on_tool_start(&call.name, &call.arguments);
+                callbacks.on_tool_start(&call.id, &call.name, &call.arguments);
             }
             let results = self.tools.execute_all(&assistant.tool_calls, &ctx).await;
             for (call, result) in assistant.tool_calls.iter().zip(results) {
                 if result.is_error {
                     tool_errors += 1;
                 }
-                callbacks.on_tool_result(&call.name, &result.output, result.is_error);
+                callbacks.on_tool_result(&call.id, &call.name, &result.output, result.is_error);
                 self.persist(Message::tool(call, result.to_message()))?;
             }
             callbacks.on_turn_end(turns, assistant.tool_calls.len());
@@ -962,7 +963,7 @@ mod tests {
             self.deltas.lock().unwrap().push(text.to_string());
         }
 
-        fn on_tool_result(&self, name: &str, _output: &str, is_error: bool) {
+        fn on_tool_result(&self, _call_id: &str, name: &str, _output: &str, is_error: bool) {
             self.tool_events
                 .lock()
                 .unwrap()

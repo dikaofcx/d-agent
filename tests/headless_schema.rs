@@ -16,6 +16,8 @@ use tempfile::TempDir;
 
 const SCHEMA: &str = include_str!("../docs/headless-events.schema.json");
 const RUN_JSON_SCHEMA: &str = include_str!("../docs/run-json.schema.json");
+const PINNED_EVENTS_SCHEMA: &str = include_str!("../docs/schema/1/headless-events.schema.json");
+const PINNED_RUN_JSON_SCHEMA: &str = include_str!("../docs/schema/1/run-json.schema.json");
 
 fn schema(source: &str) -> jsonschema::Validator {
     let schema: Value = serde_json::from_str(source).unwrap();
@@ -38,10 +40,16 @@ fn parse(stdout: &[u8]) -> Vec<Value> {
 fn validate(validator: &jsonschema::Validator, events: &[Value]) -> Vec<String> {
     events
         .iter()
-        .map(|event| {
+        .enumerate()
+        .map(|(index, event)| {
             if let Err(error) = validator.validate(event) {
                 panic!("event does not match the published schema: {error}\n{event}");
             }
+            assert_eq!(
+                event["seq"],
+                json!(index + 1),
+                "seq must count from 1 in line order: {event}"
+            );
             event["event"].as_str().unwrap().to_string()
         })
         .collect()
@@ -121,6 +129,15 @@ fn a_real_run_matches_the_schema() {
     assert_eq!(last["status"], "denied");
     assert_eq!(last["approvals_denied"], 1);
     assert_eq!(last["text"], "Done.");
+
+    for event in &events {
+        if matches!(
+            event["event"].as_str(),
+            Some("tool.start" | "tool.output" | "tool.end" | "approval.denied")
+        ) {
+            assert_eq!(event["call_id"], json!("call_1"), "{event}");
+        }
+    }
 }
 
 /// A failure before a session exists: one `error` and one `run.end`, without
@@ -179,6 +196,11 @@ fn tool_output_streams_before_the_tool_ends() {
         .map(|event| event["chunk"].as_str().unwrap())
         .collect();
     assert_eq!(streamed.trim(), "streamed");
+    let call_id = &events[start]["call_id"];
+    assert_eq!(*call_id, json!("call_1"));
+    assert!(events[start + 1..end]
+        .iter()
+        .all(|event| &event["call_id"] == call_id));
     assert_eq!(names.last().unwrap(), "run.end");
 }
 
@@ -200,6 +222,113 @@ fn run_json_payload_matches_its_schema() {
     assert_eq!(payload["tool_calls"], 1);
     assert_eq!(payload["learning"], Value::Null);
     assert!(payload["session_id"].as_str().unwrap().starts_with("ses_"));
+}
+
+/// The pinned copies under `docs/schema/1/` are the URLs consumers rely on,
+/// so they must stay byte-identical to the latest files and carry that URL.
+#[test]
+fn pinned_schemas_match_the_latest_ones() {
+    assert_eq!(SCHEMA, PINNED_EVENTS_SCHEMA);
+    assert_eq!(RUN_JSON_SCHEMA, PINNED_RUN_JSON_SCHEMA);
+    for source in [PINNED_EVENTS_SCHEMA, PINNED_RUN_JSON_SCHEMA] {
+        let schema: Value = serde_json::from_str(source).unwrap();
+        assert!(
+            schema["$id"].as_str().unwrap().contains("/docs/schema/1/"),
+            "$id must name the immutable versioned URL: {}",
+            schema["$id"]
+        );
+    }
+}
+
+/// SIGINT stops a blocked run with one terminal `run.cancelled` event, exit
+/// 130 and no `run.end`, so the stream still validates end to end.
+#[cfg(unix)]
+#[test]
+fn a_cancelled_run_ends_with_one_terminal_event() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let validator = validator();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        // Accept the provider request and never answer, so the run blocks.
+        let held: Vec<TcpStream> = listener.incoming().flatten().collect();
+        drop(held);
+    });
+    let home = TempDir::new().unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_d-agent"))
+        .env("D_AGENT_HOME", home.path())
+        .env("D_AGENT_LEARNING", "0")
+        .env("NO_COLOR", "1")
+        .env_remove("D_AGENT_PROVIDER")
+        .env_remove("D_AGENT_MODEL")
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("ANTHROPIC_API_KEY")
+        .args([
+            "--endpoint",
+            &base_url,
+            "--provider-kind",
+            "openai",
+            "--auth-style",
+            "none",
+            "--model",
+            "stub-model",
+            "--no-learning",
+            "run",
+            "--jsonl",
+            "wait forever",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut events = Vec::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert!(
+            reader.read_line(&mut line).unwrap() > 0,
+            "stream ended before run.start"
+        );
+        let event: Value = serde_json::from_str(line.trim()).unwrap();
+        let is_start = event["event"] == "run.start";
+        events.push(event);
+        if is_start {
+            break;
+        }
+    }
+
+    let killed = std::process::Command::new("kill")
+        .arg("-INT")
+        .arg(child.id().to_string())
+        .status()
+        .unwrap();
+    assert!(killed.success(), "could not send SIGINT");
+    let code = child.wait().unwrap().code();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).unwrap() == 0 {
+            break;
+        }
+        events.push(serde_json::from_str(line.trim()).unwrap());
+    }
+
+    assert_eq!(code, Some(130));
+    let names = validate(&validator, &events);
+    assert_eq!(names.first().map(String::as_str), Some("run.start"));
+    assert_eq!(names.last().map(String::as_str), Some("run.cancelled"));
+    assert_eq!(
+        names
+            .iter()
+            .filter(|name| *name == "run.cancelled" || *name == "run.end")
+            .count(),
+        1,
+        "exactly one terminal event: {names:?}"
+    );
+    assert_eq!(events.last().unwrap()["signal"], json!("SIGINT"));
 }
 
 /// The notice events have no cheap end-to-end trigger, so they are produced

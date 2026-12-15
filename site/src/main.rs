@@ -7,6 +7,7 @@ const CSS: &str = include_str!("site.css");
 const VIZ: &str = include_str!("viz.js");
 const FAVICON: &str = include_str!("favicon.svg");
 const APP_JS: &str = include_str!("../legal/app.js");
+const INSTALL: &str = include_str!("install.sh");
 
 fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -32,6 +33,7 @@ fn build(root: &Path, out: &Path) -> std::io::Result<()> {
     fs::write(out.join("index.html"), html)?;
     fs::write(out.join("viz.js"), VIZ)?;
     fs::write(out.join("favicon.svg"), FAVICON)?;
+    fs::write(out.join("install.sh"), INSTALL)?;
 
     copy_dir(&root.join("legal"), &out.join("legal"))?;
     // One shared script at the root; the legal pages reference it with ../app.js.

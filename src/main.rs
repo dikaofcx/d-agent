@@ -835,6 +835,7 @@ async fn one_shot_events(
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let sink = EventSink::stdout();
+    d_agent::headless::install_cancel_handler(sink.clone());
     let denied = Arc::new(AtomicUsize::new(0));
     let approver =
         Some(Arc::new(DenyApprover::new(sink.clone(), denied.clone())) as Arc<dyn Approver>);
@@ -1185,7 +1186,7 @@ async fn handle_slash(
 struct StdinApprover;
 
 impl Approver for StdinApprover {
-    fn approve(&self, prompt: &str) -> bool {
+    fn approve(&self, _call_id: &str, prompt: &str) -> bool {
         eprintln!("\n{prompt}");
         print!("> ");
         let _ = std::io::stdout().flush();

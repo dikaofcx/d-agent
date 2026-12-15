@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/dikaofcx/d-agent/main/docs/run-json.schema.json",
+  "$id": "https://raw.githubusercontent.com/dikaofcx/d-agent/main/docs/schema/1/run-json.schema.json",
   "title": "D Agent `run --json` result (version 1)",
   "description": "The single pretty-printed object `d-agent run --json` writes to stdout when the turn finishes. It carries the same fields as the `run.end` JSONL event, plus the session id, and no version field of its own: this document is version 1 of that shape. Fields may be added without a new version, so consumers should ignore keys they do not know.",
   "type": "object",

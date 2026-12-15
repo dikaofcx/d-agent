@@ -381,11 +381,14 @@ totals, skill reliability, recent sessions and the learning journal.
 
 For machines, `d-agent run --jsonl "..."` streams typed events (`run.start`,
 `turn.start`/`turn.end`, `tool.start`/`tool.output`/`tool.end`, `approval.denied`,
-`error`, `run.end`) as one JSON object per line, with stable
-exit codes: `0` finished, `1` failed, `2` bad usage, `3` approvals denied. The
-repository also ships a composite GitHub Action around it. Both machine outputs
-have a published JSON Schema: [docs/headless-events.schema.json](docs/headless-events.schema.json)
-for the JSONL stream and [docs/run-json.schema.json](docs/run-json.schema.json)
+`status`, `learning`, `error`, `run.cancelled`, `run.end`) as one JSON object per
+line, with a 1-based `seq` on every line and a `call_id` linking every event of
+one tool call. Exit codes: `0` finished, `1` failed, `2` bad usage,
+`3` approvals denied, `130` SIGINT, `143` SIGTERM. The repository also ships a
+composite GitHub Action around it. Both machine outputs have a published JSON
+Schema at immutable versioned URLs:
+[docs/schema/1/headless-events.schema.json](docs/schema/1/headless-events.schema.json)
+for the JSONL stream and [docs/schema/1/run-json.schema.json](docs/schema/1/run-json.schema.json)
 for the `run --json` result. Field list and action inputs:
 [docs/HEADLESS.md](docs/HEADLESS.md).
 
