@@ -697,30 +697,7 @@ impl SpeakTextTool {
             .map(str::to_string)
             .unwrap_or_else(|| ctx.cfg.media.tts_voice.clone());
         let ep = endpoint(ctx, Some(&model))?;
-        let url = format!("{}/audio/speech", ep.base_url);
-        let resp = client()?
-            .post(&url)
-            .headers(ep.headers.clone())
-            .json(&json!({
-                "model": model,
-                "voice": voice,
-                "input": text,
-                "response_format": "mp3"
-            }))
-            .send()
-            .await
-            .map_err(|e| anyhow!("POST {url}: {e}"))?;
-        let status = resp.status();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| anyhow!("reading {url} response: {e}"))?;
-        if !status.is_success() {
-            return Err(anyhow!(
-                "{url} returned HTTP {status}: {}",
-                crate::util::truncate_chars(&String::from_utf8_lossy(&bytes), 800)
-            ));
-        }
+        let bytes = speech_bytes(&ep, &model, &voice, text).await?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).ok();
         }
@@ -731,6 +708,41 @@ impl SpeakTextTool {
             target.display()
         ))
     }
+}
+
+/// Synthesizes speech via the provider's audio/speech endpoint.
+/// Shared by `speak_text` and Telegram voice replies.
+pub(crate) async fn speech_bytes(
+    ep: &MediaEndpoint,
+    model: &str,
+    voice: &str,
+    text: &str,
+) -> Result<Vec<u8>> {
+    let url = format!("{}/audio/speech", ep.base_url.trim_end_matches('/'));
+    let resp = client()?
+        .post(&url)
+        .headers(ep.headers.clone())
+        .json(&json!({
+            "model": model,
+            "voice": voice,
+            "input": text,
+            "response_format": "mp3"
+        }))
+        .send()
+        .await
+        .map_err(|e| anyhow!("POST {url}: {e}"))?;
+    let status = resp.status();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| anyhow!("reading {url} response: {e}"))?;
+    if !status.is_success() {
+        return Err(anyhow!(
+            "{url} returned HTTP {status}: {}",
+            crate::util::truncate_chars(&String::from_utf8_lossy(&bytes), 800)
+        ));
+    }
+    Ok(bytes.to_vec())
 }
 
 #[cfg(test)]

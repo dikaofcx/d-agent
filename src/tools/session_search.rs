@@ -1,5 +1,5 @@
 use super::{object_schema, Tool, ToolContext, ToolResult};
-use crate::message::{Role, ToolSchema};
+use crate::message::{ChatRequest, Message, Role, ToolSchema};
 use crate::util::truncate_chars;
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
@@ -20,7 +20,8 @@ impl Tool for SessionSearchTool {
             object_schema(
                 json!({
                     "query": {"type": "string", "description": "Words or a phrase to find."},
-                    "limit": {"type": "integer", "description": "Maximum hits (default 8, max 30).", "minimum": 1}
+                    "limit": {"type": "integer", "description": "Maximum hits (default 8, max 30).", "minimum": 1},
+                    "summarize": {"type": "boolean", "description": "Ask the model to summarize the hits into one answer (costs one completion)."}
                 }),
                 &["query"],
             ),
@@ -36,7 +37,7 @@ impl Tool for SessionSearchTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
-        match self.run(args, ctx) {
+        match self.run(args, ctx).await {
             Ok(out) => out,
             Err(err) => ToolResult::error(format!("{err:#}")),
         }
@@ -44,7 +45,7 @@ impl Tool for SessionSearchTool {
 }
 
 impl SessionSearchTool {
-    fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult> {
+    async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult> {
         let query = args
             .get("query")
             .and_then(Value::as_str)
@@ -76,6 +77,42 @@ impl SessionSearchTool {
             ));
         }
         out.push_str("\nUse session_read(session_id=..., limit=...) to load the end of a matching session.\n");
+        if args
+            .get("summarize")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            if let Some(chain) = &ctx.providers {
+                let mut context = String::new();
+                for hit in &hits {
+                    context.push_str(&format!(
+                        "- [{title}] ({sid}, {when}) {snippet}\n",
+                        title = hit.title,
+                        sid = hit.session_id,
+                        when = hit.updated_at,
+                        snippet = hit.snippet.replace('\n', " ")
+                    ));
+                }
+                let request = ChatRequest {
+                    model: chain.primary_model(),
+                    system: "You summarize what a user discussed in past sessions. Be concrete: name decisions, preferences, files and outcomes in the excerpts. If they do not answer the question, say what is missing. No preamble.".into(),
+                    messages: vec![Message::user(format!(
+                        "Question: {query}\n\nExcerpts from past sessions:\n{context}"
+                    ))],
+                    tools: Vec::new(),
+                    max_tokens: ctx.cfg.agent.max_tokens.max(1024),
+                    temperature: Some(0.2),
+                };
+                return match chain.complete(request).await {
+                    Ok(response) => Ok(ToolResult::ok(format!(
+                        "{}\n\n--- raw hits ---\n{}",
+                        response.response.content.trim(),
+                        out
+                    ))),
+                    Err(err) => Ok(ToolResult::ok(format!("{out}\n[summary failed: {err:#}]"))),
+                };
+            }
+        }
         Ok(ToolResult::ok(out))
     }
 }

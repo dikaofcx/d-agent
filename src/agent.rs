@@ -592,6 +592,7 @@ impl Agent {
             delegate,
             output: self.options.tool_output.clone(),
             call_id: None,
+            providers: Some(self.providers.clone()),
         })
     }
 

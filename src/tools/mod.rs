@@ -115,6 +115,9 @@ pub struct ToolContext {
     /// agent loop; tools pass it through when they stream output or ask for
     /// approval so a consumer can pair the events of one call.
     pub call_id: Option<String>,
+    /// Provider chain for tools offering an optional model summary
+    /// (`session_search` with `summarize=true`). `None` in unit tests.
+    pub providers: Option<Arc<crate::provider::ProviderChain>>,
 }
 
 impl ToolContext {

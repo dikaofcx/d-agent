@@ -69,6 +69,10 @@
   when `limits.price_usd_per_mtok` is configured, gateway upstream-model
   passthrough tests, TUI click-to-cursor in the input box, and a session
   picker in the gateway web UI.
+- Gateway `/v1/embeddings` passthrough, `session_search` optional
+  model summarization, MCP resources (`__list_resources` /
+  `__read_resource` synthetic tools over stdio and HTTP), and Telegram
+  voice-in/voice-out replies via the TTS endpoint.
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

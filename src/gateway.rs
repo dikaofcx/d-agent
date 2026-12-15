@@ -197,6 +197,7 @@ pub async fn start(cfg: Config, paths: Paths, options: GatewayOptions) -> Result
         .route("/metrics", get(metrics))
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/embeddings", post(embeddings_proxy))
         .route("/v1/sessions", get(list_sessions))
         .route(
             "/v1/sessions/{id}",
@@ -643,6 +644,108 @@ async fn delete_session_gw(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
     }
+}
+
+/// OpenAI embeddings passthrough: forwards the request body to the
+/// active provider's `/embeddings` endpoint and returns its response
+/// verbatim (status included). Requires an OpenAI-compatible provider.
+async fn embeddings_proxy(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    state.counters.requests.fetch_add(1, Ordering::Relaxed);
+    if let Err(resp) = check_auth(&state, &headers) {
+        state.counters.errors.fetch_add(1, Ordering::Relaxed);
+        return resp;
+    }
+    let token_label = token_label(&headers);
+    if state.token_cap_tokens > 0 {
+        let used = state
+            .token_usage
+            .lock()
+            .await
+            .get(&token_label)
+            .copied()
+            .unwrap_or(0);
+        if used >= state.token_cap_tokens {
+            state.counters.rejected.fetch_add(1, Ordering::Relaxed);
+            return error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("token budget exceeded for this client ({used} tokens used)"),
+            );
+        }
+    }
+    let provider = match state.cfg.active_provider() {
+        Ok(provider) => provider,
+        Err(err) => {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}"));
+        }
+    };
+    if provider.kind != crate::config::ProviderKind::Openai {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "embeddings passthrough requires an OpenAI-compatible provider",
+        );
+    }
+    let api_key = provider.resolved_api_key(&state.cfg.agent.provider);
+    let req_headers = match crate::provider::build_headers(
+        api_key.as_deref(),
+        provider.auth_style(),
+        &provider
+            .headers
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>(),
+        &[],
+    ) {
+        Ok(headers) => headers,
+        Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err}")),
+    };
+    let url = format!("{}/embeddings", provider.base_url.trim_end_matches('/'));
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+    {
+        Ok(client) => client,
+        Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err}")),
+    };
+    let resp = match client
+        .post(&url)
+        .headers(req_headers)
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            state.counters.errors.fetch_add(1, Ordering::Relaxed);
+            return error_response(
+                StatusCode::BAD_GATEWAY,
+                format!("embeddings upstream: {err}"),
+            );
+        }
+    };
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if status.is_success() {
+        state.counters.completed.fetch_add(1, Ordering::Relaxed);
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            let tokens = value
+                .pointer("/usage/total_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            record_token_usage(&state, &token_label, tokens).await;
+        }
+    } else {
+        state.counters.errors.fetch_add(1, Ordering::Relaxed);
+    }
+    let mut response = text.into_response();
+    *response.status_mut() = status;
+    response
+        .headers_mut()
+        .insert("content-type", "application/json".parse().unwrap());
+    response
 }
 
 async fn models(State(state): State<Arc<GatewayState>>, headers: HeaderMap) -> Response {
@@ -1153,6 +1256,17 @@ mod tests {
                 get(|| async { Json(json!({"data": [{"id": "mock-model"}, {"id": "mock-alt"}]})) }),
             )
             .route(
+                "/v1/embeddings",
+                post(|Json(_body): Json<Value>| async {
+                    Json(json!({
+                        "object": "list",
+                        "data": [{"object": "embedding", "embedding": [0.1, 0.2], "index": 0}],
+                        "model": "mock-embed",
+                        "usage": {"prompt_tokens": 3, "total_tokens": 3}
+                    }))
+                }),
+            )
+            .route(
                 "/v1/chat/completions",
                 post(move |Json(body): Json<Value>| {
                     let log = log.clone();
@@ -1265,6 +1379,42 @@ mod tests {
             .unwrap();
         assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(second.headers().get(header::RETRY_AFTER).is_some());
+        provider_task.abort();
+    }
+
+    #[tokio::test]
+    async fn gateway_embeddings_passthrough() {
+        let (provider_url, _seen, provider_task) = mock_openai().await;
+        let home = TempDir::new().unwrap();
+        let paths = Paths::discover(Some(home.path().to_path_buf()), Some("gw".into())).unwrap();
+        let server = start(
+            gateway_config(provider_url),
+            paths,
+            GatewayOptions {
+                host: "127.0.0.1".into(),
+                port: 0,
+                token: None,
+                cors: false,
+                max_concurrent: 16,
+                live_stream: false,
+                rate_limit_per_minute: 0,
+                token_cap_tokens: 0,
+                pidfile: None,
+            },
+        )
+        .await
+        .unwrap();
+        let base = format!("http://{}", server.addr);
+        let resp: Value = reqwest::Client::new()
+            .post(format!("{base}/v1/embeddings"))
+            .json(&json!({"model": "mock-embed", "input": "hello"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resp["data"][0]["embedding"][0], 0.1);
         provider_task.abort();
     }
 

@@ -253,7 +253,7 @@ pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()
                 eprintln!("telegram: ignoring chat {chat_id} (not in telegram_allowed_chats)");
                 continue;
             }
-            let Some(incoming) =
+            let Some((incoming, was_voice)) =
                 resolve_telegram_text(&runtime, &client, &api, &token, message, update_id).await
             else {
                 continue;
@@ -261,7 +261,13 @@ pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()
             let key = format!("telegram:{chat_id}");
             match runtime.handle(&key, "telegram", &incoming).await {
                 Ok(reply) => {
-                    send_telegram(&client, &api, &chat_id, &reply).await;
+                    let sent_voice = was_voice
+                        && send_telegram_voice(&runtime, &client, &api, &chat_id, &reply)
+                            .await
+                            .is_ok();
+                    if !sent_voice {
+                        send_telegram(&client, &api, &chat_id, &reply).await;
+                    }
                 }
                 Err(err) => {
                     send_telegram(&client, &api, &chat_id, &format!("error: {err:#}")).await;
@@ -327,10 +333,10 @@ async fn resolve_telegram_text(
     token: &str,
     message: &Value,
     update_id: u64,
-) -> Option<String> {
+) -> Option<(String, bool)> {
     if let Some(text) = message.get("text").and_then(Value::as_str) {
         if !text.trim().is_empty() {
-            return Some(text.to_string());
+            return Some((text.to_string(), false));
         }
     }
     let caption = message
@@ -357,8 +363,9 @@ async fn resolve_telegram_text(
                         .await
                         {
                             Ok(transcript) => {
-                                return Some(format!(
-                                    "[voice note transcript] {transcript}\n\n{caption}"
+                                return Some((
+                                    format!("[voice note transcript] {transcript}\n\n{caption}"),
+                                    true,
                                 ));
                             }
                             Err(err) => {
@@ -371,17 +378,20 @@ async fn resolve_telegram_text(
                     }
                 }
                 let saved = save_incoming(runtime, &format!("voice-{update_id}.ogg"), &bytes);
-                return Some(match saved {
-                    Ok(path) => format!(
+                return Some((
+                    match saved {
+                        Ok(path) => format!(
                         "[voice note saved at {} — transcription failed; the user spoke a message you cannot hear. Ask them to type it or check media.transcription_model]\n\n{caption}",
                         path.display()
                     ),
-                    Err(_) => "[voice note could not be saved or transcribed]".into(),
-                });
+                        Err(_) => "[voice note could not be saved or transcribed]".into(),
+                    },
+                    false,
+                ));
             }
             Err(err) => {
                 eprintln!("telegram: voice download failed: {err:#}");
-                return Some("[voice note download failed]".into());
+                return Some(("[voice note download failed]".into(), false));
             }
         }
     }
@@ -396,14 +406,17 @@ async fn resolve_telegram_text(
     if let Some(file_id) = photo_id {
         return match download_telegram_file(client, api, token, &file_id).await {
             Ok(bytes) => match save_incoming(runtime, &format!("photo-{update_id}.jpg"), &bytes) {
-                Ok(path) => Some(format!(
-                    "[photo saved at {} — use the vision tool on it if the user asks about it]\n\n{}",
+                Ok(path) => Some((
+                    format!(
+                        "[photo saved at {} — use the vision tool on it if the user asks about it]\n\n{}",
                     path.display(),
                     if caption.is_empty() {
                         "Describe this image.".to_string()
                     } else {
                         caption
                     }
+                    ),
+                    false,
                 )),
                 Err(err) => {
                     eprintln!("telegram: saving photo failed: {err:#}");
@@ -426,10 +439,9 @@ async fn resolve_telegram_text(
         return match download_telegram_file(client, api, token, file_id).await {
             Ok(bytes) => {
                 match save_incoming(runtime, &format!("doc-{update_id}-{file_name}"), &bytes) {
-                    Ok(path) => Some(format!(
-                        "[document saved at {}]\n\n{}",
-                        path.display(),
-                        caption
+                    Ok(path) => Some((
+                        format!("[document saved at {}]\n\n{}", path.display(), caption),
+                        false,
                     )),
                     Err(_) => None,
                 }
@@ -441,6 +453,52 @@ async fn resolve_telegram_text(
         };
     }
     None
+}
+
+/// Replies with a synthesized voice message (voice-in, voice-out).
+/// Falls back to text in the caller when this errors.
+async fn send_telegram_voice(
+    runtime: &ChannelRuntime,
+    client: &reqwest::Client,
+    api: &str,
+    chat_id: &str,
+    text: &str,
+) -> Result<()> {
+    let model = runtime.cfg.media.tts_model.clone();
+    let voice = runtime.cfg.media.tts_voice.clone();
+    let ep = crate::tools::media::endpoint_for_config(&runtime.cfg, Some(&model))?;
+    let spoken = crate::util::truncate_chars(text, 1000);
+    let audio = crate::tools::media::speech_bytes(&ep, &model, &voice, &spoken).await?;
+    let boundary = format!("dagent{}", crate::util::new_id("b"));
+    let mut body: Vec<u8> = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"voice\"; filename=\"reply.mp3\"\r\nContent-Type: audio/mpeg\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(&audio);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let resp = client
+        .post(format!("{api}/sendVoice"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| anyhow!("sendVoice: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("sendVoice HTTP {}", resp.status()));
+    }
+    Ok(())
 }
 
 async fn send_telegram(client: &reqwest::Client, api: &str, chat_id: &str, text: &str) {

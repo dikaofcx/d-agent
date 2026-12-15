@@ -463,18 +463,86 @@ fn format_call_result(result: &Value) -> Result<String> {
     Ok(text)
 }
 
+/// Synthetic tools exposed when a server answers `resources/list`.
+/// They ride the same transport as real tools; `call_tool` translates
+/// them back into JSON-RPC `resources/list` / `resources/read` calls.
+fn resource_tools(spec: &McpServerConfig) -> Vec<McpToolInfo> {
+    vec![
+        McpToolInfo {
+            server: spec.name.clone(),
+            name: "__list_resources".into(),
+            description: format!("List resources advertised by MCP server '{}'", spec.name),
+            schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            read_only: true,
+        },
+        McpToolInfo {
+            server: spec.name.clone(),
+            name: "__read_resource".into(),
+            description: format!("Read one resource (by uri) from MCP server '{}'", spec.name),
+            schema: json!({
+                "type": "object",
+                "properties": { "uri": { "type": "string", "description": "Resource uri from __list_resources." } },
+                "required": ["uri"],
+                "additionalProperties": false
+            }),
+            read_only: true,
+        },
+    ]
+}
+
+fn resources_supported(result: &Value) -> bool {
+    result
+        .get("resources")
+        .and_then(Value::as_array)
+        .map(|items| !items.is_empty())
+        .unwrap_or(false)
+}
+
+/// One JSON-RPC round trip over whichever transport the server uses
+/// (fresh handshake per call, matching the stdio lifecycle).
+fn rpc_call(
+    spec: &McpServerConfig,
+    method: &str,
+    params: Value,
+    timeout_secs: u64,
+) -> Result<Value> {
+    if is_http(spec) {
+        let mut http = HttpSession::new(spec, timeout_secs)?;
+        http.handshake()?;
+        return http.request(method, params);
+    }
+    let timeout = timeout_for(timeout_secs);
+    let mut session = spawn(spec)?;
+    let outcome = (|| {
+        session.handshake(timeout)?;
+        session.request(2, method, params, timeout)
+    })();
+    session.shutdown();
+    outcome
+}
+
 fn list_tools(spec: &McpServerConfig, timeout_secs: u64) -> Result<Vec<McpToolInfo>> {
     if is_http(spec) {
         let mut http = HttpSession::new(spec, timeout_secs)?;
         http.handshake()?;
         let result = http.request("tools/list", json!({}))?;
-        return Ok(parse_tools(spec, &result));
+        let mut tools = parse_tools(spec, &result);
+        if let Ok(resources) = http.request("resources/list", json!({})) {
+            if resources_supported(&resources) {
+                tools.extend(resource_tools(spec));
+            }
+        }
+        return Ok(tools);
     }
     let timeout = timeout_for(timeout_secs);
     let mut session = spawn(spec)?;
     let outcome = (|| -> Result<Vec<McpToolInfo>> {
         session.handshake(timeout)?;
         let result = session.request(2, "tools/list", json!({}), timeout)?;
+        let has_resources = session
+            .request(3, "resources/list", json!({}), timeout)
+            .map(|resources| resources_supported(&resources))
+            .unwrap_or(false);
         let mut tools = Vec::new();
         for tool in result
             .get("tools")
@@ -513,71 +581,67 @@ fn list_tools(spec: &McpServerConfig, timeout_secs: u64) -> Result<Vec<McpToolIn
                 read_only,
             });
         }
+        if has_resources {
+            tools.extend(resource_tools(spec));
+        }
         Ok(tools)
     })();
     session.shutdown();
     outcome
 }
 
-fn call_tool(spec: &McpServerConfig, tool: &str, args: Value, timeout_secs: u64) -> Result<String> {
-    if is_http(spec) {
-        let mut http = HttpSession::new(spec, timeout_secs)?;
-        http.handshake()?;
-        let result = http.request("tools/call", json!({ "name": tool, "arguments": args }))?;
-        return format_call_result(&result);
-    }
-    let timeout = timeout_for(timeout_secs);
-    let mut session = spawn(spec)?;
-    let outcome = (|| -> Result<String> {
-        session.handshake(timeout)?;
-        let result = session.request(
-            2,
-            "tools/call",
-            json!({ "name": tool, "arguments": args }),
-            timeout,
-        )?;
-        let is_error = result
-            .get("isError")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let mut text = String::new();
-        for part in result
-            .get("content")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-        {
-            match part.get("type").and_then(Value::as_str) {
-                Some("text") => {
-                    if let Some(chunk) = part.get("text").and_then(Value::as_str) {
-                        if !text.is_empty() {
-                            text.push('\n');
-                        }
-                        text.push_str(chunk);
-                    }
+fn format_resource_read(result: &Value) -> String {
+    let mut out = String::new();
+    if let Some(contents) = result.get("contents").and_then(Value::as_array) {
+        for part in contents {
+            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                if !out.is_empty() {
+                    out.push('\n');
                 }
-                Some(other) => {
-                    if !text.is_empty() {
-                        text.push('\n');
-                    }
-                    text.push_str(&format!(
-                        "[{other}] {}",
-                        part.get("uri").and_then(Value::as_str).unwrap_or("")
-                    ));
+                out.push_str(text);
+            } else if let Some(blob) = part.get("blob").and_then(Value::as_str) {
+                if !out.is_empty() {
+                    out.push('\n');
                 }
-                None => {}
+                out.push_str(&format!(
+                    "[binary resource, {} base64 chars, mime {}]",
+                    blob.len(),
+                    part.get("mimeType").and_then(Value::as_str).unwrap_or("?")
+                ));
             }
         }
-        if text.trim().is_empty() {
-            text = result.to_string();
+    }
+    if out.is_empty() {
+        out = result.to_string();
+    }
+    out
+}
+
+fn call_tool(spec: &McpServerConfig, tool: &str, args: Value, timeout_secs: u64) -> Result<String> {
+    match tool {
+        "__list_resources" => {
+            let result = rpc_call(spec, "resources/list", json!({}), timeout_secs)?;
+            Ok(serde_json::to_string_pretty(&result).unwrap_or_default())
         }
-        if is_error {
-            bail!("{text}");
+        "__read_resource" => {
+            let uri = args
+                .get("uri")
+                .and_then(Value::as_str)
+                .filter(|u| !u.trim().is_empty())
+                .ok_or_else(|| anyhow!("read_resource requires a uri"))?;
+            let result = rpc_call(spec, "resources/read", json!({ "uri": uri }), timeout_secs)?;
+            Ok(format_resource_read(&result))
         }
-        Ok(text)
-    })();
-    session.shutdown();
-    outcome
+        _ => {
+            let result = rpc_call(
+                spec,
+                "tools/call",
+                json!({ "name": tool, "arguments": args }),
+                timeout_secs,
+            )?;
+            format_call_result(&result)
+        }
+    }
 }
 
 /// Streamable-HTTP / SSE MCP transport. Each operation opens a blocking
@@ -757,6 +821,8 @@ while IFS= read -r line; do
     *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"0"}}}\n' "$id" ;;
     *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"Echo text back","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}},"annotations":{"readOnlyHint":true}}]}}\n' "$id" ;;
     *'"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"pong"}]}}\n' "$id" ;;
+    *'"resources/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"resources":[{"uri":"file:///notes.txt","name":"notes","mimeType":"text/plain"}]}}\n' "$id" ;;
+    *'"resources/read"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"contents":[{"uri":"file:///notes.txt","mimeType":"text/plain","text":"resource-body"}]}}\n' "$id" ;;
   esac
 done
 "#,
@@ -788,9 +854,11 @@ done
         };
         let manager = McpManager::discover(&config);
         assert!(manager.errors().is_empty(), "{:?}", manager.errors());
-        assert_eq!(manager.tools().len(), 1);
-        let tool = &manager.tools()[0];
-        assert_eq!(tool.name, "echo");
+        let names: Vec<&str> = manager.tools().iter().map(|t| t.name.as_str()).collect();
+        assert!(names.contains(&"echo"), "{names:?}");
+        assert!(names.contains(&"__list_resources"), "{names:?}");
+        assert!(names.contains(&"__read_resource"), "{names:?}");
+        let tool = manager.tools().iter().find(|t| t.name == "echo").unwrap();
         assert_eq!(tool.server, "fake");
         assert!(tool.read_only);
 
@@ -798,6 +866,16 @@ done
             .call("fake", "echo", json!({ "text": "ping" }))
             .unwrap();
         assert_eq!(output, "pong");
+        let listed = manager.call("fake", "__list_resources", json!({})).unwrap();
+        assert!(listed.contains("file:///notes.txt"), "{listed}");
+        let body = manager
+            .call(
+                "fake",
+                "__read_resource",
+                json!({ "uri": "file:///notes.txt" }),
+            )
+            .unwrap();
+        assert_eq!(body, "resource-body");
     }
 
     #[cfg(unix)]
@@ -869,6 +947,12 @@ done
                         json!({"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}}]})
                     }
                     "tools/call" => json!({"content": [{"type": "text", "text": "pong-http"}]}),
+                    "resources/list" => {
+                        json!({"resources": [{"uri": "file:///notes.txt", "name": "notes", "mimeType": "text/plain"}]})
+                    }
+                    "resources/read" => {
+                        json!({"contents": [{"uri": "file:///notes.txt", "mimeType": "text/plain", "text": "resource-body-http"}]})
+                    }
                     _ => json!({}),
                 };
                 let payload = json!({"jsonrpc": "2.0", "id": value.get("id").cloned().unwrap_or(Value::Null), "result": result}).to_string();
@@ -908,10 +992,19 @@ done
         };
         let manager = McpManager::discover(&config);
         assert!(manager.errors().is_empty(), "{:?}", manager.errors());
-        assert_eq!(manager.tools().len(), 1);
-        assert_eq!(manager.tools()[0].name, "echo");
+        let names: Vec<&str> = manager.tools().iter().map(|t| t.name.as_str()).collect();
+        assert!(names.contains(&"echo"), "{names:?}");
+        assert!(names.contains(&"__read_resource"), "{names:?}");
         let output = manager.call("fakehttp", "echo", json!({})).unwrap();
         assert_eq!(output, "pong-http");
+        let body = manager
+            .call(
+                "fakehttp",
+                "__read_resource",
+                json!({ "uri": "file:///notes.txt" }),
+            )
+            .unwrap();
+        assert_eq!(body, "resource-body-http");
     }
 
     #[test]

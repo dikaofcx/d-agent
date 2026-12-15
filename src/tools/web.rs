@@ -647,6 +647,7 @@ mod tests {
             output: None,
             delegate: None,
             call_id: None,
+            providers: None,
         }
     }
 
