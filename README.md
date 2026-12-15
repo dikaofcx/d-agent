@@ -11,7 +11,7 @@
 [![CI](https://github.com/dikaofcx/d-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/d-agent/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/dikaofcx/d-agent?color=35d6e8&label=release&logo=github)](https://github.com/dikaofcx/d-agent/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-35d6e8.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.85%2B-5b8cff.svg?logo=rust)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-1.88%2B-5b8cff.svg?logo=rust)](https://www.rust-lang.org)
 [![Stars](https://img.shields.io/github/stars/dikaofcx/d-agent?style=flat&color=8cf8e8&logo=github)](https://github.com/dikaofcx/d-agent/stargazers)
 
 [![Install](https://img.shields.io/badge/INSTALL-cargo_install-35d6e8?style=for-the-badge&logo=rust)](#install)
@@ -115,7 +115,7 @@ JSON (`dagent.json`) — not a Python file, not a pile of vendor-specific enviro
 
 ## Install
 
-No toolchain is needed once a release binary exists. Building from source requires **Rust 1.85+**
+No toolchain is needed once a release binary exists. Building from source requires **Rust 1.88+**
 and a C compiler (SQLite is compiled in); no system SQLite or `pkg-config` required.
 
 <details open>
