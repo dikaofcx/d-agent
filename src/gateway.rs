@@ -202,6 +202,7 @@ pub async fn start(cfg: Config, paths: Paths, options: GatewayOptions) -> Result
             "/v1/sessions/{id}",
             get(get_session).delete(delete_session_gw),
         )
+        .route("/v1/sessions/{id}/messages", get(get_session_messages))
         .with_state(state);
     if options.cors {
         app = app.layer(CorsLayer::permissive());
@@ -526,60 +527,6 @@ async fn metrics(State(state): State<Arc<GatewayState>>, headers: HeaderMap) -> 
     .into_response()
 }
 
-/// Models endpoint for the active provider, per wire format.
-fn models_endpoint(cfg: &crate::config::ProviderConfig) -> String {
-    use crate::config::ProviderKind;
-    let base = cfg.base_url.trim().trim_end_matches('/');
-    match cfg.kind {
-        ProviderKind::Openai => format!("{base}/models"),
-        ProviderKind::Anthropic => {
-            if base.ends_with("/v1") {
-                format!("{base}/models")
-            } else {
-                format!("{base}/v1/models")
-            }
-        }
-        ProviderKind::Gemini => {
-            let root = base
-                .strip_suffix("/v1beta")
-                .or_else(|| base.strip_suffix("/v1"))
-                .unwrap_or(base);
-            format!("{root}/v1beta/models")
-        }
-    }
-}
-
-/// Extracts model ids from an upstream models response, per wire format.
-fn parse_model_ids(kind: crate::config::ProviderKind, value: &Value) -> Vec<String> {
-    use crate::config::ProviderKind;
-    match kind {
-        ProviderKind::Gemini => value
-            .get("models")
-            .and_then(Value::as_array)
-            .map(|models| {
-                models
-                    .iter()
-                    .filter_map(|m| m.get("name").and_then(Value::as_str))
-                    .map(|name| name.strip_prefix("models/").unwrap_or(name).to_string())
-                    .filter(|name| !name.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default(),
-        _ => value
-            .get("data")
-            .and_then(Value::as_array)
-            .map(|models| {
-                models
-                    .iter()
-                    .filter_map(|m| m.get("id").and_then(Value::as_str))
-                    .map(str::to_string)
-                    .filter(|id| !id.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default(),
-    }
-}
-
 /// Asks the upstream provider for its model list (short timeout, silent
 /// fallback to the configured model). The configured model is always
 /// included first so clients that key off it keep working.
@@ -610,13 +557,13 @@ async fn upstream_model_ids(state: &Arc<GatewayState>) -> Vec<String> {
         Err(_) => return vec![configured],
     };
     let fetched = client
-        .get(models_endpoint(provider))
+        .get(crate::provider::models_endpoint(provider))
         .headers(headers)
         .send()
         .await;
     let ids = match fetched {
         Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
-            Ok(value) => parse_model_ids(provider.kind, &value),
+            Ok(value) => crate::provider::parse_model_ids(provider.kind, &value),
             Err(_) => Vec::new(),
         },
         _ => Vec::new(),
@@ -628,6 +575,31 @@ async fn upstream_model_ids(state: &Arc<GatewayState>) -> Vec<String> {
         }
     }
     out
+}
+
+async fn get_session_messages(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers) {
+        return resp;
+    }
+    let store = match SessionStore::open(&state.paths.state_db()) {
+        Ok(store) => store,
+        Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
+    };
+    match store.get_session(&id) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return error_response(StatusCode::NOT_FOUND, format!("session '{id}' not found"));
+        }
+        Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
+    }
+    match store.session_messages_all(&id) {
+        Ok(messages) => Json(json!({"session_id": id, "messages": messages})).into_response(),
+        Err(err) => error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
+    }
 }
 
 async fn delete_session_gw(
@@ -1786,26 +1758,29 @@ mod tests {
         use crate::config::ProviderKind;
         let openai = json!({"data": [{"id": "gpt-x"}, {"id": "gpt-y"}]});
         assert_eq!(
-            parse_model_ids(ProviderKind::Openai, &openai),
+            crate::provider::parse_model_ids(ProviderKind::Openai, &openai),
             vec!["gpt-x".to_string(), "gpt-y".to_string()]
         );
         let gemini = json!({"models": [{"name": "models/gemini-2.5-flash"}]});
         assert_eq!(
-            parse_model_ids(ProviderKind::Gemini, &gemini),
+            crate::provider::parse_model_ids(ProviderKind::Gemini, &gemini),
             vec!["gemini-2.5-flash".to_string()]
         );
         let cfg = crate::config::ProviderConfig {
             base_url: "https://api.openai.com/v1".into(),
             ..Default::default()
         };
-        assert_eq!(models_endpoint(&cfg), "https://api.openai.com/v1/models");
+        assert_eq!(
+            crate::provider::models_endpoint(&cfg),
+            "https://api.openai.com/v1/models"
+        );
         let cfg = crate::config::ProviderConfig {
             kind: ProviderKind::Gemini,
             base_url: "https://generativelanguage.googleapis.com".into(),
             ..Default::default()
         };
         assert_eq!(
-            models_endpoint(&cfg),
+            crate::provider::models_endpoint(&cfg),
             "https://generativelanguage.googleapis.com/v1beta/models"
         );
     }

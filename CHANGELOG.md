@@ -54,6 +54,10 @@
   auto-detection), `tools --enable/--disable` persisted config,
   `doctor --fix` (dirs, bundled skills, VACUUM, stale cron locks),
   `d-agent claw migrate` alias, and a GHCR container-image release job.
+- `provider models` (upstream model listing), gateway session
+  transcripts (`GET /v1/sessions/{id}/messages`), `chat -p --stream`,
+  `/title` session renaming, opt-in `agent.auto_title`, and
+  `update --channel canary` (newest prerelease).
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

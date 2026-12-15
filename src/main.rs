@@ -255,6 +255,9 @@ enum Commands {
         /// Download and run install.sh for the latest release.
         #[arg(long)]
         apply: bool,
+        /// Release channel: stable (latest release) or canary (newest prerelease).
+        #[arg(long, value_name = "stable|canary")]
+        channel: Option<String>,
     },
     /// Search the bundled documentation (embedded; works offline).
     Docs {
@@ -474,6 +477,9 @@ struct ChatArgs {
     /// One-shot prompt instead of interactive mode.
     #[arg(short = 'p', long)]
     prompt: Option<String>,
+    /// Stream the answer to stdout as tokens arrive (-p mode).
+    #[arg(long)]
+    stream: bool,
     /// Resume the most recent session.
     #[arg(short = 'c', long = "continue")]
     continue_session: bool,
@@ -673,6 +679,13 @@ enum ProviderCmd {
         #[arg(long)]
         model: Option<String>,
     },
+    /// List the models the provider actually serves (upstream /models).
+    Models {
+        name: Option<String>,
+        /// Print model ids as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Args, Debug, Clone)]
@@ -802,9 +815,18 @@ async fn run() -> Result<()> {
                 SessionChoice::New
             };
             if let Some(prompt) = args.prompt {
-                one_shot(&cfg, &paths, &cli, &prompt, choice, false, false, false)
-                    .await
-                    .map(|_| ())
+                one_shot(
+                    &cfg,
+                    &paths,
+                    &cli,
+                    &prompt,
+                    choice,
+                    false,
+                    false,
+                    args.stream,
+                )
+                .await
+                .map(|_| ())
             } else {
                 interactive(cfg, paths, cli).await
             }
@@ -951,7 +973,9 @@ async fn run() -> Result<()> {
         Some(Commands::Claw { cmd }) => match cmd {
             ClawCmd::Migrate(args) => cmd_import_agent(&paths, args),
         },
-        Some(Commands::Update { apply }) => cmd_update(&paths, apply).await,
+        Some(Commands::Update { apply, channel }) => {
+            cmd_update(&paths, apply, channel.as_deref()).await
+        }
         Some(Commands::Docs { cmd }) => cmd_docs(cmd),
         Some(Commands::Bundle { cmd }) => cmd_bundle(&cfg, &paths, cmd),
         Some(Commands::Symbols {
@@ -1461,6 +1485,16 @@ async fn handle_slash(
             print_insights(cfg, &SessionStore::open(&paths.state_db())?, false, days)?
         }
         "usage" => print_status(agent, paths)?,
+        "title" => {
+            if rest.is_empty() {
+                println!("Session title: {}", agent.session().title);
+            } else {
+                match agent.set_title(&rest) {
+                    Ok(()) => println!("Title set to '{rest}'."),
+                    Err(err) => eprintln!("title error: {err:#}"),
+                }
+            }
+        }
         "retry" => {
             let callbacks = ConsoleCallbacks::new(cfg);
             if let Err(err) = agent.retry_last(&callbacks).await {
@@ -1564,6 +1598,7 @@ fn print_help(cfg: &Config) {
     println!("  /journey [n]       recent learning events");
     println!("  /insights [days]   cumulative learning statistics (optional last-N-days filter)");
     println!("  /usage             alias for /status");
+    println!("  /title [text]      show or rename this session");
     println!("  /retry             re-run the last user prompt");
     println!("  /undo              remove the last user exchange");
     println!("  /tools             available tools");
@@ -2052,12 +2087,21 @@ fn cmd_import_agent(paths: &Paths, args: ImportArgs) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_update(paths: &Paths, apply: bool) -> Result<()> {
+async fn cmd_update(paths: &Paths, apply: bool, channel: Option<&str>) -> Result<()> {
+    let canary = match channel.unwrap_or("stable") {
+        "stable" => false,
+        "canary" => true,
+        other => bail!("unknown update channel '{other}' (use stable or canary)"),
+    };
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .user_agent(format!("d-agent/{VERSION}"))
         .build()?;
-    let url = "https://api.github.com/repos/dikaofcx/d-agent/releases/latest";
+    let url = if canary {
+        "https://api.github.com/repos/dikaofcx/d-agent/releases?per_page=10"
+    } else {
+        "https://api.github.com/repos/dikaofcx/d-agent/releases/latest"
+    };
     let resp = client
         .get(url)
         .header("Accept", "application/vnd.github+json")
@@ -2072,7 +2116,19 @@ async fn cmd_update(paths: &Paths, apply: bool) -> Result<()> {
             truncate_chars(&text, 400)
         );
     }
-    let value: serde_json::Value = serde_json::from_str(&text).context("parsing release JSON")?;
+    let parsed: serde_json::Value = serde_json::from_str(&text).context("parsing release JSON")?;
+    let value = if canary {
+        // Newest prerelease first (the list endpoint is newest-first);
+        // fall back to the newest entry of any kind.
+        let list = parsed.as_array().cloned().unwrap_or_default();
+        list.iter()
+            .find(|r| r.get("prerelease").and_then(serde_json::Value::as_bool) == Some(true))
+            .or_else(|| list.first())
+            .cloned()
+            .ok_or_else(|| anyhow!("no releases found on GitHub"))?
+    } else {
+        parsed
+    };
     let tag = value
         .get("tag_name")
         .and_then(serde_json::Value::as_str)
@@ -2080,7 +2136,7 @@ async fn cmd_update(paths: &Paths, apply: bool) -> Result<()> {
         .to_string();
     let latest = tag.trim_start_matches('v');
     println!("current: {VERSION}");
-    println!("latest:  {tag}");
+    println!("latest:  {tag}{}", if canary { " (canary)" } else { "" });
     let newer = |a: &str, b: &str| -> bool {
         let parse = |s: &str| -> Vec<u64> {
             s.split(['.', '-'])
@@ -3966,6 +4022,20 @@ async fn cmd_provider(cfg: &Config, paths: &Paths, cmd: ProviderCmd) -> Result<(
             }
             updated.save(paths)?;
             println!("Removed provider '{name}'.");
+            Ok(())
+        }
+        ProviderCmd::Models { name, json } => {
+            let name = name.unwrap_or_else(|| cfg.agent.provider.clone());
+            let ids = d_agent::provider::list_models(cfg, &name).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&ids)?);
+            } else if ids.is_empty() {
+                println!("Provider '{name}' returned no models.");
+            } else {
+                for id in &ids {
+                    println!("{id}");
+                }
+            }
             Ok(())
         }
         ProviderCmd::Test { name, model } => {

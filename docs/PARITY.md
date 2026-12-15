@@ -33,7 +33,7 @@ differs. It is not a claim of 100% feature parity.
 | CLI + one-shot runs | ✅ | `d-agent`, `run`, `chat -p` |
 | Interactive REPL | ✅ | slash commands, history, streaming callbacks |
 | Full-screen TUI | ✅ | `d-agent tui`, ratatui, command palette, tool/learning stream, mouse scroll, approval modal (five-minute timeout) |
-| OpenAI-compatible gateway | ✅ | `/v1/models`, `/v1/chat/completions`, SSE `[DONE]`, sessions, `/metrics`, concurrency cap |
+| OpenAI-compatible gateway | ✅ | `/v1/models` (upstream list passthrough), `/v1/chat/completions`, SSE `[DONE]`, sessions incl. transcript + DELETE, `/metrics`, concurrency/rate/token caps |
 | Machine-readable output | ✅ | `--json` on `sessions`, `skills`, `cron`, `journey` and `doctor` |
 | Gateway authentication | ✅ | bearer token, loopback default, CORS option |
 | Background process management | ✅ | `process` tool: start, list, tail output, kill; bounded buffers and 8-process cap |

@@ -236,6 +236,9 @@ pub struct AgentConfig {
     /// under Settings -> Model -> Subagents).
     pub delegate_provider: Option<String>,
     pub delegate_model: Option<String>,
+    /// Generate a short session title with the model after the first turn
+    /// (one tiny extra completion per new session).
+    pub auto_title: bool,
     pub disabled_tools: Vec<String>,
 }
 
@@ -257,6 +260,7 @@ impl Default for AgentConfig {
             personality: None,
             delegate_provider: None,
             delegate_model: None,
+            auto_title: false,
             toolsets: Vec::new(),
             disabled_tools: Vec::new(),
         }

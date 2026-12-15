@@ -467,6 +467,7 @@ const COMMANDS: &[(&str, &str)] = &[
         "show usage and learning stats: /insights [days]",
     ),
     ("/usage", "alias for /status"),
+    ("/title", "show or rename this session: /title <text>"),
     ("/retry", "re-run the last user prompt"),
     ("/undo", "remove the last user exchange"),
     ("/commands", "list custom slash commands"),
@@ -1351,6 +1352,27 @@ impl App {
                     .collect::<Vec<_>>()
                     .join(", ");
                 self.push(EntryKind::Info, names);
+            }
+            "title" => {
+                if args.is_empty() {
+                    let title = {
+                        let agent = self.agent.lock().await;
+                        agent.session().title.clone()
+                    };
+                    self.push(EntryKind::Info, format!("Session title: {title}"));
+                } else {
+                    let mut agent = self.agent.lock().await;
+                    match agent.set_title(args) {
+                        Ok(()) => {
+                            drop(agent);
+                            self.push(EntryKind::Info, format!("Title set to '{args}'."));
+                        }
+                        Err(err) => {
+                            drop(agent);
+                            self.push(EntryKind::Error, format!("{err:#}"));
+                        }
+                    }
+                }
             }
             "usage" => self.push(
                 EntryKind::Info,

@@ -74,6 +74,8 @@ Unknown fields are ignored by serde defaults; missing fields use the defaults be
 | `protect_last_n` | `12` | recent messages kept verbatim |
 | `platform` | `"cli"` | stored with sessions |
 | `system_message` | `null` | optional operator instructions in the stable tier |
+| `auto_title` | `false` | generate a short session title with one tiny completion after the first turn |
+| `delegate_provider` / `delegate_model` | `null` | provider/model route for `delegate_task` subagents |
 | `toolsets` | `[]` | empty = all; otherwise only these |
 | `disabled_tools` | `[]` | individual tool names to remove |
 

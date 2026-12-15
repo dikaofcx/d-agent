@@ -6,6 +6,7 @@ use crate::config::{AuthStyle, Config, ProviderConfig, ProviderKind};
 use crate::message::{ChatRequest, ChatResponse};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
+use serde_json::Value;
 use std::sync::Arc;
 use thiserror::Error;
 use tokio::time::{sleep, Duration};
@@ -383,6 +384,104 @@ fn http_client(timeout_secs: u64) -> Result<reqwest::Client> {
 
 pub(crate) fn truncate_error_body(body: &str) -> String {
     crate::util::truncate_chars(body.trim(), 2_000)
+}
+
+/// Models endpoint for the active provider, per wire format.
+pub(crate) fn models_endpoint(cfg: &crate::config::ProviderConfig) -> String {
+    use crate::config::ProviderKind;
+    let base = cfg.base_url.trim().trim_end_matches('/');
+    match cfg.kind {
+        ProviderKind::Openai => format!("{base}/models"),
+        ProviderKind::Anthropic => {
+            if base.ends_with("/v1") {
+                format!("{base}/models")
+            } else {
+                format!("{base}/v1/models")
+            }
+        }
+        ProviderKind::Gemini => {
+            let root = base
+                .strip_suffix("/v1beta")
+                .or_else(|| base.strip_suffix("/v1"))
+                .unwrap_or(base);
+            format!("{root}/v1beta/models")
+        }
+    }
+}
+
+/// Extracts model ids from an upstream models response, per wire format.
+pub(crate) fn parse_model_ids(kind: crate::config::ProviderKind, value: &Value) -> Vec<String> {
+    use crate::config::ProviderKind;
+    match kind {
+        ProviderKind::Gemini => value
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|models| {
+                models
+                    .iter()
+                    .filter_map(|m| m.get("name").and_then(Value::as_str))
+                    .map(|name| name.strip_prefix("models/").unwrap_or(name).to_string())
+                    .filter(|name| !name.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => value
+            .get("data")
+            .and_then(Value::as_array)
+            .map(|models| {
+                models
+                    .iter()
+                    .filter_map(|m| m.get("id").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .filter(|id| !id.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+/// Lists the models a configured provider actually serves, via its
+/// native models endpoint. Used by `d-agent provider models` and the
+/// gateway's `/v1/models` passthrough.
+pub async fn list_models(cfg: &Config, name: &str) -> Result<Vec<String>> {
+    let pcfg = cfg
+        .providers
+        .get(name)
+        .ok_or_else(|| anyhow!("provider '{name}' is not configured"))?;
+    let api_key = pcfg.resolved_api_key(name);
+    let defaults: &[(&str, &str)] = if pcfg.kind == ProviderKind::Anthropic {
+        &[("anthropic-version", "2023-06-01")]
+    } else {
+        &[]
+    };
+    let headers = build_headers(
+        api_key.as_deref(),
+        pcfg.auth_style(),
+        &pcfg
+            .headers
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>(),
+        defaults,
+    )?;
+    let url = models_endpoint(pcfg);
+    let resp = http_client(30)?
+        .get(&url)
+        .headers(headers)
+        .send()
+        .await
+        .map_err(|e| anyhow!("GET {url}: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(anyhow!(
+            "provider '{name}' models endpoint returned HTTP {status}: {}",
+            crate::util::truncate_chars(&text, 400)
+        ));
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| anyhow!("{url} returned non-JSON ({e})"))?;
+    Ok(parse_model_ids(pcfg.kind, &value))
 }
 
 #[cfg(test)]

@@ -251,6 +251,9 @@ pub struct Agent {
     loaded_skills: HashSet<String>,
     /// Most recent user input, for `/retry`.
     last_input: Option<String>,
+    /// True while the session title is still the auto-derived placeholder
+    /// (eligible for `agent.auto_title` replacement on the first turn).
+    title_placeholder: bool,
 }
 
 impl Agent {
@@ -392,6 +395,7 @@ impl Agent {
             learning_state,
             loaded_skills: HashSet::new(),
             last_input: None,
+            title_placeholder: resume_id.is_none(),
         })
     }
 
@@ -427,6 +431,51 @@ impl Agent {
     /// Removes the most recent user exchange from the live history and
     /// the store (`/undo`). Learning events from that turn are kept:
     /// they describe what was learned, not what was said.
+    /// Renames the session (`/title`). Clears the auto-title placeholder.
+    pub fn set_title(&mut self, title: &str) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(anyhow!("title must not be empty"));
+        }
+        self.sessions.set_title(&self.session.id, title)?;
+        self.session.title = title.to_string();
+        self.title_placeholder = false;
+        Ok(())
+    }
+
+    /// One tiny completion to name the session from the first prompt.
+    /// Best-effort: any failure keeps the derived placeholder title.
+    async fn maybe_auto_title(&mut self, first_input: &str) {
+        if !self.title_placeholder || !self.cfg.agent.auto_title {
+            return;
+        }
+        let request = ChatRequest {
+            model: self.providers.primary_model(),
+            system: "Write a short session title (max 6 words) for the conversation the user is starting. Reply with the title only, no quotes, no preamble.".into(),
+            messages: vec![Message::user(truncate_chars(first_input, 500))],
+            tools: Vec::new(),
+            max_tokens: 32,
+            temperature: Some(0.0),
+        };
+        let Ok(response) = self.providers.complete(request).await else {
+            return;
+        };
+        let raw = response.response.content;
+        let title = raw
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches(['"', '\'', '`', '#'])
+            .trim()
+            .to_string();
+        if title.is_empty() {
+            return;
+        }
+        let title = truncate_chars(&title, 72);
+        let _ = self.set_title(&title);
+    }
+
     pub fn undo_last_turn(&mut self) -> Result<usize> {
         let removed = self.sessions.delete_last_exchange(&self.session.id)?;
         if removed > 0 {
@@ -542,6 +591,7 @@ impl Agent {
             bail!("empty input");
         }
         if self.session.title == "New session" {
+            self.title_placeholder = true;
             let title =
                 truncate_chars(input.lines().next().unwrap_or(input), 72).replace('\n', " ");
             self.sessions.set_title(&self.session.id, &title)?;
@@ -697,6 +747,9 @@ impl Agent {
             &[],
         );
 
+        if self.title_placeholder {
+            self.maybe_auto_title(input).await;
+        }
         let mut learning = None;
         if self.options.automatic_learning && self.cfg.learning.enabled {
             let user_turns = self
@@ -1202,6 +1255,32 @@ mod tests {
         assert!(!token_budget_exceeded(&usage, 0));
         assert!(!token_budget_exceeded(&usage, 12));
         assert!(token_budget_exceeded(&usage, 11));
+    }
+
+    #[tokio::test]
+    async fn auto_title_names_the_session_once() {
+        let (_tmp, cfg, paths, mock, work) = setup(vec![
+            text_response("answer"),
+            text_response("\"Fix the Parser\""),
+            text_response("second answer"),
+        ]);
+        let mut cfg = (*cfg).clone();
+        cfg.agent.auto_title = true;
+        let mut agent = agent_with(Arc::new(cfg), &paths, &mock, &work, false);
+        agent
+            .run_turn(
+                "the parser is broken in weird ways please fix it",
+                &RecordingCallbacks::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(agent.session().title, "Fix the Parser");
+        // Second turn must not spend another title completion.
+        agent
+            .run_turn("and again", &RecordingCallbacks::default())
+            .await
+            .unwrap();
+        assert_eq!(agent.session().title, "Fix the Parser");
     }
 
     #[tokio::test]
