@@ -218,6 +218,13 @@ pub struct AgentConfig {
     pub model: String,
     pub fallbacks: Vec<ModelRef>,
     pub max_turns: usize,
+    /// Wall-clock ceiling for one user turn (provider + tools). `0` disables.
+    pub max_turn_seconds: u64,
+    /// A single provider call that makes no progress for this long is
+    /// aborted and retried/fallbacked. `0` disables.
+    pub provider_stall_seconds: u64,
+    /// Ceiling for one `delegate_task` child turn. `0` disables.
+    pub delegate_timeout_secs: u64,
     pub max_tokens: u32,
     pub temperature: Option<f32>,
     pub context_window: usize,
@@ -250,6 +257,9 @@ impl Default for AgentConfig {
             model: "gpt-4o-mini".into(),
             fallbacks: Vec::new(),
             max_turns: 120,
+            max_turn_seconds: 600,
+            provider_stall_seconds: 180,
+            delegate_timeout_secs: 240,
             max_tokens: 4096,
             temperature: Some(0.3),
             context_window: 128_000,
@@ -1279,6 +1289,12 @@ impl Config {
         }
         if self.agent.max_turns == 0 {
             bail!("agent.max_turns must be greater than 0");
+        }
+        if self.agent.max_turn_seconds > 86_400 {
+            bail!("agent.max_turn_seconds must be at most 86400 (a day)");
+        }
+        if self.agent.provider_stall_seconds > 3_600 {
+            bail!("agent.provider_stall_seconds must be at most 3600");
         }
         if self.limits.max_cost_usd_per_session < 0.0
             || !self.limits.max_cost_usd_per_session.is_finite()

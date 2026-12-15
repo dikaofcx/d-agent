@@ -163,6 +163,18 @@ enum Commands {
         #[command(subcommand)]
         cmd: McpCmd,
     },
+    /// Scripting one-shot: print only the final answer (exit 0 ok,
+    /// 1 finished without text, 2 failed, 130 interrupted).
+    Z {
+        /// Prompt text, or '-' to read it from stdin.
+        prompt: Vec<String>,
+        /// Write final usage counters to this JSON file.
+        #[arg(long = "usage-file")]
+        usage_file: Option<PathBuf>,
+        /// Resume a specific session.
+        #[arg(long)]
+        session: Option<String>,
+    },
     /// Launch the full-screen terminal interface.
     Tui {
         /// Resume a specific session id.
@@ -964,6 +976,55 @@ async fn run() -> Result<()> {
         Some(Commands::Cron { cmd }) => cmd_cron(&cfg, &paths, cmd).await,
         Some(Commands::Mcp { cmd }) => cmd_mcp(&cfg, cmd),
         Some(Commands::Report { out, json }) => cmd_report(&cfg, &paths, out, json),
+        Some(Commands::Z {
+            prompt,
+            usage_file,
+            session,
+        }) => {
+            let prompt = resolve_stdin_prompt(&prompt.join(" "))?;
+            if prompt.trim().is_empty() {
+                bail!("usage: d-agent z \"prompt\" (or pipe with '-')");
+            }
+            let choice = session.map(SessionChoice::Id).unwrap_or(SessionChoice::New);
+            let mut agent = create_agent(&cfg, &paths, &cli, false, choice)?;
+            let result = agent.run_turn(&prompt, &NoopCallbacks).await;
+            match result {
+                Ok(turn) => {
+                    if let Some(path) = &usage_file {
+                        let payload = serde_json::json!({
+                            "session_id": turn.session_id,
+                            "turns": turn.turns,
+                            "tool_calls": turn.tool_calls,
+                            "prompt_tokens": turn.usage.prompt_tokens,
+                            "completion_tokens": turn.usage.completion_tokens,
+                            "total_tokens": turn.usage.total_tokens,
+                            "provider": turn.provider,
+                            "model": turn.model,
+                            "duration_ms": turn.duration_ms,
+                        });
+                        if let Some(parent) = path.parent() {
+                            if !parent.as_os_str().is_empty() {
+                                std::fs::create_dir_all(parent).ok();
+                            }
+                        }
+                        if let Err(err) =
+                            std::fs::write(path, serde_json::to_string_pretty(&payload)?)
+                        {
+                            eprintln!("usage-file write failed: {err}");
+                        }
+                    }
+                    if turn.text.trim().is_empty() {
+                        std::process::exit(1);
+                    }
+                    println!("{}", turn.text.trim());
+                    Ok(())
+                }
+                Err(err) => {
+                    eprintln!("d-agent: {err:#}");
+                    std::process::exit(2);
+                }
+            }
+        }
         Some(Commands::Tui {
             resume,
             continue_session,
@@ -1408,6 +1469,18 @@ async fn interactive(mut cfg: Config, paths: Paths, cli: Cli) -> Result<()> {
                     }
                     continue;
                 }
+                if let Some(command) = line.strip_prefix('!') {
+                    match run_shell_captured(command, cfg.security.terminal_timeout_secs).await {
+                        Ok((output, code)) => {
+                            if !output.trim().is_empty() {
+                                println!("{}", output.trim_end());
+                            }
+                            println!("[exit {}]", code);
+                        }
+                        Err(err) => eprintln!("shell: {err:#}"),
+                    }
+                    continue;
+                }
                 let callbacks = if cli.quiet {
                     ConsoleCallbacks::quiet()
                 } else {
@@ -1622,6 +1695,120 @@ async fn handle_slash(
         "clear" => {
             let _ = console::Term::stdout().clear_screen();
         }
+        "history" => {
+            let limit = rest.parse::<usize>().unwrap_or(20).clamp(1, 200);
+            let store = SessionStore::open(&paths.state_db())?;
+            let messages = store.session_tail_messages(agent.session_id(), limit)?;
+            if messages.is_empty() {
+                println!("No messages yet.");
+            }
+            for message in &messages {
+                let role = match message.role {
+                    Role::User => "you",
+                    Role::Assistant => "agent",
+                    Role::Tool => "tool",
+                    Role::System => "system",
+                };
+                if message.content.trim().is_empty() {
+                    continue;
+                }
+                println!(
+                    "{role:>6} | {}",
+                    truncate_chars(&message.content.replace('\n', " "), 160)
+                );
+            }
+        }
+        "save" => {
+            let mut parts = rest.split_whitespace();
+            let format = parts.next().unwrap_or("md");
+            let out = parts.next().map(PathBuf::from);
+            let store = SessionStore::open(&paths.state_db())?;
+            let session = store
+                .get_session(agent.session_id())?
+                .ok_or_else(|| anyhow!("session not found"))?;
+            let messages = store.session_messages_all(agent.session_id())?;
+            let content = match format {
+                "json" => export::to_json(&session, &messages)?,
+                "html" => export::to_html(&session, &messages),
+                "trajectory" | "jsonl" => export::to_trajectory(&session, &messages)?,
+                _ => export::to_markdown(&session, &messages),
+            };
+            match out {
+                Some(path) => {
+                    std::fs::write(&path, content)
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    println!("Saved session to {}", path.display());
+                }
+                None => print!("{content}"),
+            }
+        }
+        "branch" => {
+            let store = SessionStore::open(&paths.state_db())?;
+            let count = store.message_count(agent.session_id())? as usize;
+            let title = if rest.is_empty() {
+                None
+            } else {
+                Some(rest.as_str())
+            };
+            let child = store.fork_session(agent.session_id(), Some(count), title)?;
+            let child_id = child.id.clone();
+            drop(store);
+            *agent = create_agent(cfg, paths, cli, true, SessionChoice::Id(child_id.clone()))?;
+            println!("Branched into session {child_id} ({} messages).", count);
+            print_banner(cfg, agent, paths);
+        }
+        "snapshot" => handle_snapshot(&rest, cfg, paths)?,
+        "profile" => {
+            println!("Profile: {}", paths.profile);
+            println!("Home:    {}", paths.root.display());
+            println!("Config:  {}", paths.config_file().display());
+            println!("Model:   {}/{}", cfg.agent.provider, cfg.agent.model);
+            println!("Session: {}", agent.session_id());
+        }
+        "resume" => {
+            let store = SessionStore::open(&paths.state_db())?;
+            let sessions = store.list_sessions(10, false)?;
+            if sessions.is_empty() {
+                println!("No sessions yet.");
+            } else if rest.is_empty() {
+                for (index, session) in sessions.iter().enumerate() {
+                    println!(
+                        "  {}. {}  {}  {}",
+                        index + 1,
+                        session.id,
+                        short_time(&session.updated_at),
+                        truncate_chars(&session.title, 60)
+                    );
+                }
+                println!("Resume with /resume <number|id> or /session <id>.");
+            } else if let Ok(number) = rest.parse::<usize>() {
+                match sessions.get(number.saturating_sub(1)) {
+                    Some(session) => {
+                        let id = session.id.clone();
+                        *agent =
+                            create_agent(cfg, paths, cli, true, SessionChoice::Id(id.clone()))?;
+                        println!("Resumed {id}.");
+                        print_banner(cfg, agent, paths);
+                    }
+                    None => println!("No session at position {rest}."),
+                }
+            } else {
+                *agent = create_agent(cfg, paths, cli, true, SessionChoice::Id(rest.clone()))?;
+                println!("Resumed {rest}.");
+                print_banner(cfg, agent, paths);
+            }
+        }
+        "agents" | "tasks" => {
+            print_bg_tasks();
+        }
+        "bg" => {
+            if rest.is_empty() {
+                println!("Usage: /bg <prompt>");
+            } else {
+                spawn_background_task(cfg.clone(), paths.clone(), rest.clone());
+                println!("Started background task. /agents lists running work.");
+            }
+        }
         other => {
             if let Some(cmd) = commands::find(paths, other) {
                 let expanded = cmd.expand(&rest);
@@ -1640,6 +1827,200 @@ async fn handle_slash(
         }
     }
     Ok(SlashAction::Continue)
+}
+
+/// Runs a shell command for REPL shell mode (`!cmd`), returning output
+/// and exit code. The child is killed on timeout.
+async fn run_shell_captured(command: &str, timeout_secs: u64) -> Result<(String, i32)> {
+    let shell = d_agent::util::shell_command_line();
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs.clamp(1, 600)),
+        tokio::process::Command::new(&shell.program)
+            .args(&shell.args)
+            .arg(command)
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
+            .output(),
+    )
+    .await
+    .map_err(|_| anyhow!("command timed out after {timeout_secs}s"))?
+    .map_err(|e| anyhow!("running command: {e}"))?;
+    let mut text = String::from_utf8_lossy(&output.stdout).to_string();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    Ok((text, output.status.code().unwrap_or(-1)))
+}
+
+#[derive(Default)]
+struct BgTasks {
+    tasks: std::sync::Mutex<Vec<BgTaskHandle>>,
+}
+
+struct BgTaskHandle {
+    id: String,
+    prompt: String,
+    started: std::time::Instant,
+    done: bool,
+    summary: Option<String>,
+}
+
+fn bg_tasks() -> &'static BgTasks {
+    static TASKS: std::sync::OnceLock<BgTasks> = std::sync::OnceLock::new();
+    TASKS.get_or_init(BgTasks::default)
+}
+
+/// Launches a background agent turn in a fresh session, tracked for
+/// `/agents`. Results print when finished; failures are recorded.
+fn spawn_background_task(cfg: Config, paths: Paths, prompt: String) {
+    let id = d_agent::util::new_id("bg");
+    {
+        let mut tasks = bg_tasks().tasks.lock().unwrap_or_else(|e| e.into_inner());
+        tasks.push(BgTaskHandle {
+            id: id.clone(),
+            prompt: prompt.clone(),
+            started: std::time::Instant::now(),
+            done: false,
+            summary: None,
+        });
+    }
+    tokio::spawn(async move {
+        let options = AgentOptions {
+            interactive: false,
+            automatic_learning: cfg.learning.enabled,
+            approver: None,
+            tool_output: None,
+            delegate_depth: 0,
+            cwd: None,
+            title: Some(format!("bg: {}", truncate_chars(&prompt, 40))),
+            quiet: true,
+            platform: "cli".into(),
+        };
+        let outcome = match Agent::new(cfg, paths, options) {
+            Ok(mut agent) => match agent.run_turn(&prompt, &ConsoleCallbacks::quiet()).await {
+                Ok(turn) => {
+                    eprintln!("\n[bg {id}] {}", truncate_chars(&turn.text, 2000));
+                    Ok(format!(
+                        "{} turn(s), {} tool call(s)",
+                        turn.turns, turn.tool_calls
+                    ))
+                }
+                Err(err) => {
+                    eprintln!("\n[bg {id}] failed: {err:#}");
+                    Err(format!("{err:#}"))
+                }
+            },
+            Err(err) => Err(format!("{err:#}")),
+        };
+        let mut tasks = bg_tasks().tasks.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(task) = tasks.iter_mut().find(|t| t.id == id) {
+            task.done = true;
+            task.summary = Some(match outcome {
+                Ok(summary) => summary,
+                Err(err) => err,
+            });
+        }
+    });
+}
+
+fn print_bg_tasks() {
+    let tasks = bg_tasks().tasks.lock().unwrap_or_else(|e| e.into_inner());
+    let running = tasks.iter().filter(|t| !t.done).count();
+    if tasks.is_empty() {
+        println!("No background tasks. Start one with /bg <prompt>.");
+        return;
+    }
+    println!("Background tasks ({running} running):");
+    for task in tasks.iter().rev().take(12) {
+        let status = if task.done { "done" } else { "running" };
+        println!(
+            "  {}  {}  {}s  {}",
+            task.id,
+            status,
+            task.started.elapsed().as_secs(),
+            truncate_chars(&task.prompt, 60)
+        );
+        if let Some(summary) = &task.summary {
+            println!("      {}", truncate_chars(summary, 120));
+        }
+    }
+}
+
+/// `/snapshot [create|restore <id>|list|prune]`: whole-profile snapshots
+/// (config without secrets, memory, skills, personalities, SOUL) under
+/// `<home>/snapshots/`, built on the bundle format.
+fn handle_snapshot(rest: &str, cfg: &Config, paths: &Paths) -> Result<()> {
+    let mut parts = rest.split_whitespace();
+    let action = parts.next().unwrap_or("list");
+    let arg = parts.next();
+    let dir = paths.root.join("snapshots");
+    std::fs::create_dir_all(&dir).ok();
+    match action {
+        "create" | "new" => {
+            let id = d_agent::util::new_id("snap");
+            let file = dir.join(format!("{id}.zip"));
+            let count = d_agent::bundle::export_bundle(paths, cfg, &file)?;
+            println!(
+                "Snapshot {id} created ({count} files) at {}",
+                file.display()
+            );
+        }
+        "restore" => {
+            let Some(id) = arg else {
+                bail!("usage: /snapshot restore <id>");
+            };
+            let file = dir.join(format!("{id}.zip"));
+            if !file.exists() {
+                bail!("snapshot '{id}' not found in {}", dir.display());
+            }
+            let data = std::fs::read(&file)?;
+            let plan = d_agent::bundle::plan_bundle(&data)?;
+            println!("Restoring {} entries from {id}...", plan.entries.len());
+            let written = d_agent::bundle::apply_bundle(paths, &data, true)?;
+            println!(
+                "Restored {} file(s). Restart or /new to load the restored config.",
+                written.len()
+            );
+        }
+        "prune" => {
+            let keep = arg.and_then(|a| a.parse::<usize>().ok()).unwrap_or(5);
+            let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&dir)?
+                .flatten()
+                .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("zip"))
+                .filter_map(|e| {
+                    let meta = e.metadata().ok()?;
+                    let modified = meta.modified().ok()?;
+                    Some((modified, e.path()))
+                })
+                .collect();
+            files.sort_by_key(|a| std::cmp::Reverse(a.0));
+            let mut removed = 0usize;
+            for (_, path) in files.into_iter().skip(keep) {
+                if std::fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                }
+            }
+            println!("Removed {removed} old snapshot(s), kept {keep}.");
+        }
+        _ => {
+            let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&dir)?
+                .flatten()
+                .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("zip"))
+                .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+                .collect();
+            files.sort_by_key(|a| std::cmp::Reverse(a.0));
+            if files.is_empty() {
+                println!("No snapshots yet. /snapshot create");
+            }
+            for (modified, path) in &files {
+                let when: chrono::DateTime<chrono::Local> = (*modified).into();
+                println!(
+                    "  {}  {}",
+                    path.file_stem().and_then(|s| s.to_str()).unwrap_or("?"),
+                    when.format("%Y-%m-%d %H:%M")
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 struct StdinApprover;
@@ -1680,6 +2061,14 @@ fn print_help(cfg: &Config) {
     println!("  /insights [days]   cumulative learning statistics (optional last-N-days filter)");
     println!("  /usage             alias for /status");
     println!("  /title [text]      show or rename this session");
+    println!("  /history [n]       show the last n messages");
+    println!("  /save [fmt] [file] export session (md, json, html, trajectory)");
+    println!("  /branch [title]    fork this session at the current message into a new one");
+    println!("  /resume [n|id]     list and resume past sessions");
+    println!("  /snapshot [..]     create|restore <id>|list|prune whole-profile snapshots");
+    println!("  /profile           active profile, config, model and session");
+    println!("  /agents            background tasks (/bg <prompt> starts one)");
+    println!("  !<command>         run a shell command without the agent");
     println!("  /retry             re-run the last user prompt");
     println!("  /undo              remove the last user exchange");
     println!("  /rewind <n>        rewind this session to its first n messages");

@@ -640,9 +640,20 @@ impl Agent {
         let mut last_provider;
         let mut last_model;
         let max_turns = self.cfg.agent.max_turns.max(1);
+        let turn_deadline = turn_deadline(self.cfg.agent.max_turn_seconds);
+        let stall_limit = stall_limit(self.cfg.agent.provider_stall_seconds);
 
         loop {
             turns += 1;
+            if let Some(deadline) = turn_deadline {
+                if Instant::now() >= deadline {
+                    bail!(
+                        "turn exceeded agent.max_turn_seconds = {}s; the session is saved. \
+                         Narrow the task or raise the limit.",
+                        self.cfg.agent.max_turn_seconds
+                    );
+                }
+            }
             if turns > max_turns {
                 return Err(anyhow!(
                     "agent reached the maximum of {max_turns} tool turns without a final answer. \
@@ -659,10 +670,33 @@ impl Agent {
                 max_tokens: self.cfg.agent.max_tokens,
                 temperature: self.cfg.agent.temperature,
             };
-            let response = self
-                .providers
-                .complete_stream(request, &mut |delta| callbacks.on_assistant_delta(delta))
-                .await?;
+            let response = match stall_limit {
+                Some(limit) => match tokio::time::timeout(
+                    limit,
+                    self.providers
+                        .complete_stream(request, &mut |delta| callbacks.on_assistant_delta(delta)),
+                )
+                .await
+                {
+                    Ok(result) => result?,
+                    Err(_) => {
+                        callbacks.on_status(&format!(
+                            "provider stalled for {}s; aborting this call",
+                            self.cfg.agent.provider_stall_seconds
+                        ));
+                        bail!(
+                            "provider made no progress for {}s (agent.provider_stall_seconds); \
+                             retry, switch model, or raise the limit",
+                            self.cfg.agent.provider_stall_seconds
+                        );
+                    }
+                },
+                None => {
+                    self.providers
+                        .complete_stream(request, &mut |delta| callbacks.on_assistant_delta(delta))
+                        .await?
+                }
+            };
             last_provider = response.provider.clone();
             last_model = response.model.clone();
             let assistant = response.response;
@@ -1029,7 +1063,18 @@ impl DelegateRunner for SubagentRunner {
             Some(providers),
             Some(_parent.session_id.clone()),
         )?;
-        let result = agent.run_turn(&prompt, &NoopCallbacks).await?;
+        let result = match stall_limit(self.cfg.agent.delegate_timeout_secs) {
+            Some(limit) => {
+                match tokio::time::timeout(limit, agent.run_turn(&prompt, &NoopCallbacks)).await {
+                    Ok(result) => result?,
+                    Err(_) => bail!(
+                    "child agent exceeded agent.delegate_timeout_secs = {}s; the parent continues",
+                    self.cfg.agent.delegate_timeout_secs
+                ),
+                }
+            }
+            None => agent.run_turn(&prompt, &NoopCallbacks).await?,
+        };
         if result.text.trim().is_empty() {
             bail!("child agent produced no report");
         }
@@ -1040,6 +1085,20 @@ impl DelegateRunner for SubagentRunner {
 /// True when a turn has spent more than its token budget. `0` disables the
 /// check. Prompt and completion are summed because some providers leave
 /// `total_tokens` at zero.
+/// Wall-clock deadline for one turn (`0` disables).
+pub(crate) fn turn_deadline(max_turn_seconds: u64) -> Option<Instant> {
+    if max_turn_seconds == 0 {
+        None
+    } else {
+        Some(Instant::now() + std::time::Duration::from_secs(max_turn_seconds))
+    }
+}
+
+/// Per-provider-call stall limit (`0` disables).
+pub(crate) fn stall_limit(seconds: u64) -> Option<std::time::Duration> {
+    (seconds > 0).then(|| std::time::Duration::from_secs(seconds))
+}
+
 pub(crate) fn token_budget_exceeded(usage: &Usage, limit: u64) -> bool {
     limit > 0 && usage.prompt_tokens.saturating_add(usage.completion_tokens) > limit
 }
@@ -1256,6 +1315,14 @@ mod tests {
             .unwrap_err();
         let text = format!("{err:#}");
         assert!(text.contains("session cost budget exceeded"), "{text}");
+    }
+
+    #[test]
+    fn deadline_helpers_respect_zero() {
+        assert!(turn_deadline(0).is_none());
+        assert!(turn_deadline(300).is_some());
+        assert!(stall_limit(0).is_none());
+        assert_eq!(stall_limit(180).unwrap().as_secs(), 180);
     }
 
     #[test]

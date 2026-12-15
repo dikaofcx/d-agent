@@ -109,7 +109,7 @@ JSON (`dagent.json`) — not a Python file, not a pile of vendor-specific enviro
 | Safety | Dangerous-command approval, reviewer whitelist, secret redaction, `.env` without overwrites |
 | MCP | stdio and Streamable HTTP Model Context Protocol servers exposed as `mcp__<server>__<tool>` tools |
 | Automation | `d-agent cron`: interval or daily prompts, `tick` for system cron, `daemon` for a resident scheduler |
-| Streaming | Token-level deltas from OpenAI-compatible and Anthropic adapters, with automatic buffered fallback |
+| Streaming | Token-level deltas from OpenAI-compatible, Anthropic and Gemini adapters, with automatic buffered fallback and per-call stall limits |
 | Reporting | `d-agent report`: one self-contained HTML dashboard of usage, skills, sessions and learning |
 | Ops | `doctor`, structured project context, profiles, JSON config, CI, integration tests |
 

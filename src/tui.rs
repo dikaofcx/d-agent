@@ -474,6 +474,11 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("/usage", "alias for /status"),
     ("/title", "show or rename this session: /title <text>"),
+    ("/history", "show the last messages: /history [n]"),
+    ("/branch", "fork this session into a new one"),
+    ("/resume", "list and resume sessions"),
+    ("/profile", "profile, config and session details"),
+    ("/agents", "background tasks: /bg <prompt> starts one"),
     ("/retry", "re-run the last user prompt"),
     ("/undo", "remove the last user exchange"),
     ("/rewind", "rewind session to first N messages: /rewind <n>"),
@@ -1449,6 +1454,122 @@ impl App {
                     }
                 }
             }
+            "history" => {
+                let limit = args.parse::<usize>().unwrap_or(20).clamp(1, 200);
+                match SessionStore::open(&self.paths.state_db())
+                    .and_then(|store| store.session_tail_messages(&self.session_id, limit))
+                {
+                    Ok(messages) if !messages.is_empty() => {
+                        let text = messages
+                            .iter()
+                            .filter(|m| !m.content.trim().is_empty())
+                            .map(|m| {
+                                let role = m.role.as_str();
+                                format!(
+                                    "{role:>9} | {}",
+                                    crate::util::truncate_chars(
+                                        &m.content.replace('\n', " "),
+                                        140
+                                    )
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.push(EntryKind::Info, text);
+                    }
+                    Ok(_) => self.push(EntryKind::Info, "No messages yet."),
+                    Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+                }
+            }
+            "branch" => {
+                let store = SessionStore::open(&self.paths.state_db());
+                let forked = store.and_then(|store| {
+                    let count = store.message_count(&self.session_id)? as usize;
+                    let title = if args.is_empty() { None } else { Some(args) };
+                    let child = store.fork_session(&self.session_id, Some(count), title)?;
+                    Ok(child.id)
+                });
+                match forked {
+                    Ok(child) => {
+                        match make_agent(
+                            &self.cfg,
+                            &self.paths,
+                            &self.agent_options,
+                            StartChoice::Id(child.clone()),
+                        ) {
+                            Ok(agent) => {
+                                self.set_agent(agent);
+                                self.push(
+                                    EntryKind::Info,
+                                    format!("Branched into session {child}."),
+                                );
+                            }
+                            Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+                        }
+                    }
+                    Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+                }
+            }
+            "resume" => {
+                if args.is_empty() {
+                    match SessionStore::open(&self.paths.state_db())
+                        .and_then(|store| store.list_sessions(10, false))
+                    {
+                        Ok(sessions) if !sessions.is_empty() => {
+                            let text = sessions
+                                .iter()
+                                .enumerate()
+                                .map(|(i, s)| {
+                                    format!(
+                                        "  {}. {}  {}  {}",
+                                        i + 1,
+                                        s.id,
+                                        s.updated_at.replace('T', " "),
+                                        s.title
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            self.push(
+                                EntryKind::Info,
+                                format!("{text}\nResume with /session <id>."),
+                            );
+                        }
+                        Ok(_) => self.push(EntryKind::Info, "No sessions yet."),
+                        Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+                    }
+                } else {
+                    match make_agent(
+                        &self.cfg,
+                        &self.paths,
+                        &self.agent_options,
+                        StartChoice::Id(args.to_string()),
+                    ) {
+                        Ok(agent) => {
+                            self.set_agent(agent);
+                            self.push(EntryKind::Info, format!("Resumed {args}."));
+                        }
+                        Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+                    }
+                }
+            }
+            "profile" => self.push(
+                EntryKind::Info,
+                format!(
+                    "profile {} · home {} · config {} · {}/{} · session {}",
+                    self.paths.profile,
+                    self.paths.root.display(),
+                    self.paths.config_file().display(),
+                    self.provider,
+                    self.model,
+                    self.session_id
+                ),
+            ),
+            "agents" => self.push(
+                EntryKind::Info,
+                "Background tasks started with /bg run in the REPL; TUI turns are foreground."
+                    .to_string(),
+            ),
             "usage" => self.push(
                 EntryKind::Info,
                 format!(

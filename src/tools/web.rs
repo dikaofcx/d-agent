@@ -341,7 +341,7 @@ impl WebSearchTool {
                 return brave(&client, query, max_results, key.trim()).await;
             }
         }
-        duckduckgo(&client, query, max_results).await
+        free_search(&client, query, max_results).await
     }
 }
 
@@ -455,49 +455,194 @@ async fn brave(
     Ok(ToolResult::ok(out))
 }
 
+async fn free_search(
+    client: &reqwest::Client,
+    query: &str,
+    max_results: usize,
+) -> Result<ToolResult> {
+    let mut errors: Vec<String> = Vec::new();
+    match duckduckgo(client, query, max_results).await {
+        Ok(result) => return Ok(result),
+        Err(err) => errors.push(format!("duckduckgo: {err}")),
+    }
+    match bing(client, query, max_results).await {
+        Ok(result) => return Ok(result),
+        Err(err) => errors.push(format!("bing: {err}")),
+    }
+    Err(anyhow!(
+        "no free search engine answered:\n{}\n\nSet TAVILY_API_KEY or BRAVE_SEARCH_API_KEY \
+         for a reliable provider, or use web_fetch on a specific URL.",
+        errors.join("\n")
+    ))
+}
+
+async fn bing(client: &reqwest::Client, query: &str, max_results: usize) -> Result<ToolResult> {
+    let url = format!(
+        "https://www.bing.com/search?q={}&setlang=en",
+        percent_encode(query)
+    );
+    let fetched = tokio::time::timeout(
+        Duration::from_secs(20),
+        client
+            .get(&url)
+            .header(
+                reqwest::header::ACCEPT,
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+            )
+            .send(),
+    )
+    .await;
+    let resp = match fetched {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(err)) => return Err(anyhow!("Bing request failed: {err}")),
+        Err(_) => return Err(anyhow!("Bing timed out after 20s")),
+    };
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(anyhow!("Bing returned HTTP {status}"));
+    }
+    parse_bing(query, &body, max_results)
+}
+
+fn parse_bing(query: &str, body: &str, max_results: usize) -> Result<ToolResult> {
+    let item_re = Regex::new(r#"(?is)<li class="b_algo".*?</li>"#).unwrap();
+    let link_re = Regex::new(r#"(?is)<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#).unwrap();
+    let caption_re =
+        Regex::new(r#"(?is)<p[^>]*class="[^"]*b_lineclamp[^"]*"[^>]*>(.*?)</p>"#).unwrap();
+    let mut out = String::new();
+    let mut count = 0usize;
+    for item in item_re.find_iter(body).map(|m| m.as_str()) {
+        if count >= max_results {
+            break;
+        }
+        let Some(caps) = link_re.captures(item) else {
+            continue;
+        };
+        let url = decode_bing_redirect(&html_unescape(&caps[1]));
+        let title = html_to_text(&caps[2]).replace('\n', " ");
+        let snippet = caption_re
+            .captures(item)
+            .map(|c| html_to_text(&c[1]).replace('\n', " "))
+            .unwrap_or_default();
+        count += 1;
+        out.push_str(&format!(
+            "{count}. {}\n   {}\n   {}\n",
+            truncate_chars(title.trim(), 200),
+            url,
+            compact(&snippet, 400)
+        ));
+    }
+    if count == 0 {
+        return Err(anyhow!(
+            "Bing returned no parseable results (CAPTCHA or layout change)"
+        ));
+    }
+    Ok(ToolResult::ok(format!(
+        "[web results for \"{query}\" — Bing]\n{out}"
+    )))
+}
+
+/// Bing wraps result URLs in `bing.com/ck/a?...&u=a1<base64url>`; decode
+/// the real target, else keep the redirect (still openable).
+fn decode_bing_redirect(raw: &str) -> String {
+    let Some(pos) = raw.find("u=a1") else {
+        return raw.to_string();
+    };
+    let tail = &raw[pos + 4..]; // skip "u=a1"
+    let encoded = tail.split('&').next().unwrap_or(tail);
+    let mut b64 = encoded.replace('-', "+").replace('_', "/");
+    while !b64.len().is_multiple_of(4) {
+        b64.push('=');
+    }
+    let decoded = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    if decoded.starts_with("http") {
+        decoded
+    } else {
+        html_unescape(raw)
+    }
+}
+
 async fn duckduckgo(
     client: &reqwest::Client,
     query: &str,
     max_results: usize,
 ) -> Result<ToolResult> {
-    let url = format!(
-        "https://html.duckduckgo.com/html/?q={}",
-        percent_encode(query)
-    );
-    let resp = client
-        .get(&url)
-        .header(
-            reqwest::header::ACCEPT,
-            "text/html,application/xhtml+xml,text/plain;q=0.8",
+    // Try the full HTML endpoint, then the lite one: DDG rate-limits one
+    // while the other still answers, and lite markup differs.
+    let endpoints = [
+        ("https://html.duckduckgo.com/html/", "html"),
+        ("https://lite.duckduckgo.com/lite/", "lite"),
+    ];
+    let mut last_error: Option<anyhow::Error> = None;
+    for (base, kind) in endpoints {
+        let url = format!("{base}?q={}", percent_encode(query));
+        let fetched = tokio::time::timeout(
+            Duration::from_secs(20),
+            client
+                .get(&url)
+                .header(
+                    reqwest::header::ACCEPT,
+                    "text/html,application/xhtml+xml,text/plain;q=0.8",
+                )
+                .send(),
         )
-        .send()
-        .await
-        .map_err(|e| anyhow!("DuckDuckGo request failed: {e}"))?;
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(anyhow!(
-            "DuckDuckGo returned HTTP {status}. Configure TAVILY_API_KEY or BRAVE_SEARCH_API_KEY \
-             for a reliable search provider."
-        ));
+        .await;
+        let resp = match fetched {
+            Ok(Ok(resp)) => resp,
+            Ok(Err(err)) => {
+                last_error = Some(anyhow!("DuckDuckGo ({kind}) request failed: {err}"));
+                continue;
+            }
+            Err(_) => {
+                last_error = Some(anyhow!("DuckDuckGo ({kind}) timed out after 20s"));
+                continue;
+            }
+        };
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            last_error = Some(anyhow!("DuckDuckGo ({kind}) returned HTTP {status}"));
+            continue;
+        }
+        match parse_duckduckgo(query, &body, max_results, kind) {
+            Ok(result) => return Ok(result),
+            Err(err) => last_error = Some(err),
+        }
     }
-    static RESULT_RE: OnceLock<Regex> = OnceLock::new();
-    static SNIPPET_RE: OnceLock<Regex> = OnceLock::new();
-    let result_re = RESULT_RE.get_or_init(|| {
-        Regex::new(r#"(?is)<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#)
-            .unwrap()
-    });
-    let snippet_re = SNIPPET_RE.get_or_init(|| {
-        Regex::new(r#"(?is)<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>"#).unwrap()
-    });
+    Err(last_error.unwrap_or_else(|| anyhow!("DuckDuckGo returned no results")))
+}
+
+fn parse_duckduckgo(query: &str, body: &str, max_results: usize, kind: &str) -> Result<ToolResult> {
+    // Compiled per call: two markup variants, and web search is not hot.
+    let (result_re, snippet_re) = if kind == "lite" {
+        (
+            Regex::new(
+                r#"(?is)<a[^>]*class="[^"]*result-link[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#,
+            )
+            .unwrap(),
+            Regex::new(r#"(?is)<td[^>]*class="[^"]*result-snippet[^"]*"[^>]*>(.*?)</td>"#).unwrap(),
+        )
+    } else {
+        (
+            Regex::new(
+                r#"(?is)<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#,
+            )
+            .unwrap(),
+            Regex::new(r#"(?is)<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>"#).unwrap(),
+        )
+    };
     let snippets: Vec<String> = snippet_re
-        .captures_iter(&body)
+        .captures_iter(body)
         .map(|cap| html_to_text(&cap[1]).replace('\n', " "))
         .collect();
 
     let mut out = String::new();
     let mut count = 0;
-    for (idx, cap) in result_re.captures_iter(&body).enumerate() {
+    for (idx, cap) in result_re.captures_iter(body).enumerate() {
         if count >= max_results {
             break;
         }
@@ -526,7 +671,7 @@ async fn duckduckgo(
              web_fetch on a specific documentation URL."
         ));
     }
-    let mut header = format!("[web results for \"{query}\" — DuckDuckGo HTML]\n");
+    let mut header = format!("[web results for \"{query}\" — DuckDuckGo {kind}]\n");
     header.push_str(&out);
     Ok(ToolResult::ok(header))
 }
@@ -614,6 +759,45 @@ fn hex_value(byte: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    use super::parse_duckduckgo;
+
+    #[test]
+    fn bing_parses_and_decodes_redirect() {
+        let body = r#"<li class="b_algo"><h2><a href="https://www.rust-lang.org/">Rust</a></h2>
+            <p class="b_lineclamp4">Fast and memory efficient.</p></li>"#;
+        let result = parse_bing("rust", body, 5).unwrap();
+        assert!(result.output.contains("Rust"), "{}", result.output);
+        assert!(result.output.contains("https://www.rust-lang.org/"));
+        assert!(result.output.contains("Fast and memory"));
+        // base64url-wrapped redirect: u=a1<base64url of URL>
+        let target = "https://example.com/page";
+        let encoded = base64::Engine::encode(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            target.as_bytes(),
+        );
+        let redirect = format!("https://www.bing.com/ck/a?!&&u=a1{encoded}&ntb=1");
+        assert_eq!(decode_bing_redirect(&redirect), target);
+        assert_eq!(
+            decode_bing_redirect("https://plain.example/x"),
+            "https://plain.example/x"
+        );
+    }
+
+    #[test]
+    fn duckduckgo_html_and_lite_parse() {
+        let html = r#"<a class="result__a" href="https://example.com/a">Example <b>A</b></a>
+            <a class="result__snippet">Snippet one.</a>"#;
+        let result = parse_duckduckgo("q", html, 5, "html").unwrap();
+        assert!(result.output.contains("Example A"), "{}", result.output);
+        assert!(result.output.contains("https://example.com/a"));
+        assert!(result.output.contains("Snippet one."));
+        let lite = r#"<a rel="nofollow" class="result-link" href="https://example.org/b">Lite B</a>
+            <td class="result-snippet">Lite snippet.</td>"#;
+        let result = parse_duckduckgo("q", lite, 5, "lite").unwrap();
+        assert!(result.output.contains("Lite B"), "{}", result.output);
+        assert!(result.output.contains("Lite snippet."));
+        assert!(parse_duckduckgo("q", "<html>captcha</html>", 5, "html").is_err());
+    }
     use super::*;
     use crate::config::{ApprovalMode, Config};
     use crate::memory::MemoryStore;

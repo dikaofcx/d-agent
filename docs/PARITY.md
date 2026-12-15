@@ -44,7 +44,7 @@ differs. It is not a claim of 100% feature parity.
 | Session fork | ✅ | `sessions fork <id> --at N` copies a prefix into a child session |
 | Library embedding | ✅ | `d_agent` lib with callbacks and provider injection |
 | MCP client | ✅ | stdio and Streamable HTTP (JSON or SSE bodies) servers as `mcp__*` tools; `tools/list` + `tools/call` plus synthetic `__list_resources`/`__read_resource` tools when a server advertises resources |
-| Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ⚠️ | Telegram long-poll (text, voice-note transcription with spoken replies, photo/document intake), Discord gateway, Slack Socket Mode, WhatsApp Cloud API webhook (HMAC-verified, voice/image intake), email (IMAP poll + SMTP reply), and a generic HTTP webhook ship (`d-agent channels`); Signal does not |
+| Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ⚠️ | Telegram (long-poll and webhook, Markdown→HTML rendering, typing loop, streaming edits, reactions, topics, ~40 slash commands with admin tiering and DM pairing), Discord gateway, Slack Socket Mode, WhatsApp Cloud API webhook (HMAC-verified), email (IMAP+SMTP), generic HTTP webhook; Signal does not |
 | Web UI | ⚠️ | minimal self-contained chat page served by the gateway at `/ui` (not a desktop app) |
 | Image generation / editing | ⚠️ | `generate_image` tool (OpenAI-compatible `/images/generations`); no editing/inpainting |
 | Browser automation | ⚠️ | `browser` tool: legacy dump-dom/screenshot modes plus persistent CDP sessions (navigate/text/screenshot/evaluate/click/type) against local Chromium or `media.browser_cdp_url`; no cloud-browser (Browser Use) backend |
@@ -72,7 +72,7 @@ differs. It is not a claim of 100% feature parity.
 | Literal or env credentials | ✅ | runtime key never serialized |
 | Native Gemini/Bedrock/Vertex/Mistral SDKs | ⚠️ | native Gemini adapter ships (`kind: "gemini"`, buffered + SSE streaming, tools); Bedrock/Vertex/Mistral still need a compatible gateway in front |
 | Token-level streaming from provider | ✅ | OpenAI + Anthropic adapters stream text and tool-call fragments into the CLI; gateway SSE remains transport-level |
-| Provider-specific tool schemas | ⚠️ | neutral schema translated to OpenAI/Anthropic only |
+| Provider-specific tool schemas | ⚠️ | neutral schema translated to OpenAI/Anthropic/Gemini; retries honor server retry hints, empty answers retry with a doubled budget, streaming falls back to buffered, and exhausted chains keep the surface alive |
 | Multimodal image input | ⚠️ | agent-side `vision` tool sends image parts to the provider; messages stored as text, and the HTTP gateway still extracts text parts only |
 
 ## Configuration and operations

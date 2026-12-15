@@ -67,6 +67,9 @@ Unknown fields are ignored by serde defaults; missing fields use the defaults be
 | `model` | `"gpt-4o-mini"` | model id sent to the provider |
 | `fallbacks` | `[]` | `[{ "provider": "...", "model": "..." }]` |
 | `max_turns` | `120` | model turns per user turn |
+| `max_turn_seconds` | `600` | wall-clock ceiling for one user turn (provider + tools); `0` disables |
+| `provider_stall_seconds` | `180` | abort a provider call that makes no progress for this long; `0` disables |
+| `delegate_timeout_secs` | `240` | ceiling for one `delegate_task` child turn; `0` disables |
 | `max_tokens` | `4096` | completion budget |
 | `temperature` | `0.3` | omitted when `null` |
 | `context_window` | `128000` | ceiling for the provider window |
@@ -272,6 +275,21 @@ call the active provider's OpenAI-compatible endpoints.
 | --- | --- | --- |
 | `telegram_token_env` | `"TELEGRAM_BOT_TOKEN"` | env var holding the bot token for `d-agent channels telegram` |
 | `telegram_allowed_chats` | `[]` | chat ids allowed to drive the bot; empty = anyone (set this) |
+| `telegram_allowed_users` | `[]` | user ids allowed to drive the bot |
+| `telegram_admin_users` | `[]` | user ids with full slash access when tiering is on |
+| `telegram_user_commands` | `[]` | non-admin slash commands (empty = built-in safe defaults) |
+| `telegram_parse_mode` | `"auto"` | `auto` (Markdown→HTML), `html`, `markdown`, `none` |
+| `telegram_streaming` | `"off"` | `off`, `auto`, `draft`, `edit` (progressive edits) |
+| `telegram_disable_link_previews` | `false` | suppress link previews |
+| `telegram_reactions` | `false` | add an emoji reaction to handled messages |
+| `telegram_guest_mode` | `false` | allow @mentions from non-allowlisted groups |
+| `telegram_reply_to_mode` | `"off"` | `off`, `first`, `all` |
+| `telegram_rich_messages` | `false` | try `sendRichMessage` for tables/task lists, falling back to HTML |
+| `telegram_max_commands` | `60` | commands registered via setMyCommands (cap 100) |
+| `telegram_pairing` | `false` | DM pairing codes for unauthorized users (admin `/pair`) |
+| `telegram_webhook_url` | `""` | public HTTPS URL for webhook mode (needs the secret env) |
+| `telegram_webhook_port` | `8443` | local bind port in webhook mode |
+| `telegram_webhook_secret_env` | `"TELEGRAM_WEBHOOK_SECRET"` | env var with the secret header value |
 | `discord_token_env` | `"DISCORD_BOT_TOKEN"` | env var for `d-agent channels discord` |
 | `discord_allowed_users` | `[]` | Discord user ids allowed to drive the bot |
 | `slack_app_token_env` | `"SLACK_APP_TOKEN"` | env var for the Socket Mode app token (`xapp-...`) |

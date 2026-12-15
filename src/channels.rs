@@ -1603,9 +1603,18 @@ async fn handle_telegram_update(
     } else {
         None
     };
-    let outcome = runtime
-        .handle_live(&key, "telegram", &incoming, Some(&sender_id), live.clone())
-        .await;
+    let turn_ceiling = runtime.cfg.agent.max_turn_seconds.max(30) + 60;
+    let outcome = match tokio::time::timeout(
+        Duration::from_secs(turn_ceiling),
+        runtime.handle_live(&key, "telegram", &incoming, Some(&sender_id), live.clone()),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Ok(format!(
+            "Turn cancelled after {turn_ceiling}s (agent.max_turn_seconds). The session is saved; send a narrower request or raise the limit."
+        )),
+    };
     stop_typing.store(true, std::sync::atomic::Ordering::Relaxed);
     typing_handle.abort();
     if let Some(live) = &live {
