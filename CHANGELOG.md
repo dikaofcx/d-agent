@@ -107,6 +107,10 @@
   answers retried with a doubled token budget (capped 32k), streaming
   fallback to buffered, and an actionable final error that keeps the
   gateway/channel loops alive instead of dying.
+- Telegram E2E test against a fake Bot API (`tests/telegram_mock.rs`)
+  proving setMyCommands registration, inline typing action, and an
+  HTML-rendered /status reply; `D_AGENT_TELEGRAM_API` points the
+  channel at a local Bot API server or test double.
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

@@ -1481,6 +1481,18 @@ fn streaming_matches_final(live: &Arc<LiveEdit>, outcome: &Result<String>) -> bo
     !buffered.is_empty() && buffered == reply.trim()
 }
 
+/// Bot API base. `D_AGENT_TELEGRAM_API` points the channel at a local
+/// Bot API server (or a test double); default is the public API.
+fn telegram_api_base(token: &str) -> String {
+    let base = std::env::var("D_AGENT_TELEGRAM_API")
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "https://api.telegram.org".to_string());
+    // Include the /bot{token} suffix here: callers append method names.
+    format!("{base}/bot{token}")
+}
+
 fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
@@ -1575,7 +1587,8 @@ async fn handle_telegram_update(
         chat_id.clone(),
         thread_id,
         stop_typing.clone(),
-    );
+    )
+    .await;
     let resolved = resolve_telegram_text(runtime, client, api, token, message, update_id).await;
     let Some((incoming, was_voice)) = resolved else {
         stop_typing.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1669,7 +1682,7 @@ pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()
     let pairing_enabled = cfg.channels.telegram_pairing;
     let runtime = ChannelRuntime::new(cfg, paths);
     let client = http_client()?;
-    let api = format!("https://api.telegram.org/bot{token}");
+    let api = telegram_api_base(&token);
     register_telegram_commands(&client, &api, &runtime.cfg.channels).await;
     create_pending_topics(&runtime, &client, &api).await;
     loop {
@@ -2347,24 +2360,45 @@ async fn send_telegram_text(
 
 /// Refresh-loop typing indicator: Telegram's `typing` action lapses
 /// after ~5s, so re-send every 4s until `stop` flips.
-fn spawn_typing(
+async fn spawn_typing(
     client: reqwest::Client,
     api: String,
     chat_id: String,
     thread_id: Option<i64>,
     stop: Arc<std::sync::atomic::AtomicBool>,
 ) -> tokio::task::JoinHandle<()> {
+    // First action inline so even fast replies show the indicator; the
+    // spawned loop refreshes it every 4s (Telegram lapses typing ~5s).
+    let typing_body = |chat_id: &str, thread_id: Option<i64>| {
+        let mut body = json!({"chat_id": chat_id, "action": "typing"});
+        if let Some(thread) = thread_id {
+            body["message_thread_id"] = json!(thread);
+        }
+        body
+    };
+    let _ = telegram_api_json(
+        &client,
+        &api,
+        "sendChatAction",
+        typing_body(&chat_id, thread_id),
+    )
+    .await;
+    let client_for_loop = client.clone();
+    let api_for_loop = api.clone();
+    let chat_for_loop = chat_id.clone();
     tokio::spawn(async move {
         loop {
+            tokio::time::sleep(Duration::from_secs(4)).await;
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
                 return;
             }
-            let mut body = json!({"chat_id": chat_id, "action": "typing"});
-            if let Some(thread) = thread_id {
-                body["message_thread_id"] = json!(thread);
-            }
-            let _ = telegram_api_json(&client, &api, "sendChatAction", body).await;
-            tokio::time::sleep(Duration::from_secs(4)).await;
+            let _ = telegram_api_json(
+                &client_for_loop,
+                &api_for_loop,
+                "sendChatAction",
+                typing_body(&chat_for_loop, thread_id),
+            )
+            .await;
         }
     })
 }
@@ -3902,7 +3936,7 @@ pub async fn run_telegram_webhook(
 ) -> Result<()> {
     let runtime = Arc::new(ChannelRuntime::new(cfg, paths));
     let client = http_client()?;
-    let api = format!("https://api.telegram.org/bot{token}");
+    let api = telegram_api_base(&token);
     register_telegram_commands(&client, &api, &runtime.cfg.channels).await;
     let body = json!({
         "url": options.public_url,
