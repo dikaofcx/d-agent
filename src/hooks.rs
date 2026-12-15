@@ -60,13 +60,10 @@ async fn run_one(command: &str, event: &str, payload: &Value, timeout: Duration)
 
     if let Some(mut stdin) = child.stdin.take() {
         let body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".into());
-        if let Err(err) = stdin.write_all(body.as_bytes()).await {
-            return HookOutcome {
-                command: command.to_string(),
-                ok: false,
-                detail: format!("hook {event} failed writing stdin: {err}"),
-            };
-        }
+        // A hook that exits without reading stdin closes the pipe first, so a
+        // broken pipe here is not a hook failure; report the exit status instead.
+        let _ = stdin.write_all(body.as_bytes()).await;
+        let _ = stdin.shutdown().await;
         // Dropping stdin closes the pipe so the hook can observe EOF.
     }
 
