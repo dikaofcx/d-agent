@@ -582,6 +582,8 @@ enum SessionCmd {
         #[arg(long)]
         all: bool,
     },
+    /// Rename a session.
+    Rename { id: String, title: Vec<String> },
     /// Delete a session and its messages.
     Delete {
         id: String,
@@ -692,6 +694,8 @@ enum ConfigCmd {
     Set { key: String, value: String },
     /// Print the config file path.
     Path,
+    /// Open the config file in $VISUAL/$EDITOR (falls back to vi/notepad).
+    Edit,
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -848,6 +852,7 @@ async fn run() -> Result<()> {
                 SessionChoice::New
             };
             if let Some(prompt) = args.prompt {
+                let prompt = resolve_stdin_prompt(&prompt)?;
                 one_shot(
                     &cfg,
                     &paths,
@@ -869,11 +874,12 @@ async fn run() -> Result<()> {
                 .session
                 .map(SessionChoice::Id)
                 .unwrap_or(SessionChoice::New);
+            let prompt_text = resolve_stdin_prompt(&args.prompt.join(" "))?;
             let code = one_shot(
                 &cfg,
                 &paths,
                 &cli,
-                &args.prompt.join(" "),
+                &prompt_text,
                 choice,
                 args.json,
                 args.jsonl,
@@ -2574,6 +2580,22 @@ async fn cmd_recall(cfg: &Config, paths: &Paths, query: &str, limit: usize) -> R
     Ok(())
 }
 
+/// A lone `-` prompt means "read the prompt from stdin" (piping).
+fn resolve_stdin_prompt(prompt: &str) -> Result<String> {
+    if prompt.trim() != "-" {
+        return Ok(prompt.to_string());
+    }
+    use std::io::Read;
+    let mut buf = String::new();
+    std::io::stdin()
+        .read_to_string(&mut buf)
+        .context("reading prompt from stdin")?;
+    if buf.trim().is_empty() {
+        bail!("stdin prompt was empty");
+    }
+    Ok(buf)
+}
+
 fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
     let store = SessionStore::open(&paths.state_db())?;
     match cmd {
@@ -2705,6 +2727,15 @@ fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
                 sessions.len(),
                 out.display()
             );
+            Ok(())
+        }
+        SessionCmd::Rename { id, title } => {
+            let title = title.join(" ");
+            if title.trim().is_empty() {
+                bail!("usage: d-agent sessions rename <id> <new title>");
+            }
+            store.set_title(&id, title.trim())?;
+            println!("Renamed {id} to '{title}'.");
             Ok(())
         }
         SessionCmd::Delete { id, yes } => {
@@ -3163,6 +3194,38 @@ fn cmd_config(cfg: &Config, paths: &Paths, cmd: ConfigCmd) -> Result<()> {
         }
         ConfigCmd::Path => {
             println!("{}", paths.config_file().display());
+            Ok(())
+        }
+        ConfigCmd::Edit => {
+            let file = paths.config_file();
+            if !file.exists() {
+                cfg.save(paths)?;
+            }
+            let editor = std::env::var("VISUAL")
+                .or_else(|_| std::env::var("EDITOR"))
+                .ok()
+                .filter(|e| !e.trim().is_empty())
+                .unwrap_or_else(|| {
+                    if cfg!(windows) {
+                        "notepad".to_string()
+                    } else {
+                        "vi".to_string()
+                    }
+                });
+            let mut parts = editor.split_whitespace();
+            let program = parts.next().unwrap_or("vi");
+            let extra: Vec<&str> = parts.collect();
+            let status = std::process::Command::new(program)
+                .args(&extra)
+                .arg(&file)
+                .status()
+                .with_context(|| format!("launching editor '{program}'"))?;
+            if !status.success() {
+                bail!("editor exited with {status}");
+            }
+            // Validate so a broken edit is reported now, not next launch.
+            let _ = Config::load(paths)?;
+            println!("Config validated: {}", file.display());
             Ok(())
         }
     }

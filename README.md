@@ -142,7 +142,7 @@ d-agent doctor
 
 The installer detects the platform, downloads the latest release, verifies it against the
 published `SHA256SUMS`, and puts the binary in `~/.local/bin`. Pin a version with
-`D_AGENT_VERSION=v0.12.0`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
+`D_AGENT_VERSION=v0.13.0`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
 From a checkout it builds the current source with cargo instead.
 
 </details>

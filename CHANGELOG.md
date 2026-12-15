@@ -73,6 +73,8 @@
   model summarization, MCP resources (`__list_resources` /
   `__read_resource` synthetic tools over stdio and HTTP), and Telegram
   voice-in/voice-out replies via the TTS endpoint.
+- `config edit` ($VISUAL/$EDITOR with validation), `sessions rename`,
+  and `-` stdin prompts for `run`/`chat -p` (piping).
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

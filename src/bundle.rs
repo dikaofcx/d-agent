@@ -294,6 +294,8 @@ pub fn plan_bundle(data: &[u8]) -> Result<BundlePlan> {
 fn validate_entry_name(name: &str) -> Result<()> {
     let path = Path::new(name);
     if path.is_absolute()
+        || name.starts_with('/')
+        || name.starts_with('\\')
         || name.contains('\\')
         || path
             .components()
