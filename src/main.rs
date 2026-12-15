@@ -4156,6 +4156,47 @@ async fn doctor(cfg: &Config, paths: &Paths, network: bool, json: bool, fix: boo
         }
     }
 
+    {
+        let backend = cfg.security.terminal_backend.trim().to_ascii_lowercase();
+        let (program, detail) = match backend.as_str() {
+            "docker" => (
+                "docker".to_string(),
+                format!("docker · image {}", cfg.security.terminal_docker_image),
+            ),
+            "ssh" => (
+                "ssh".to_string(),
+                format!(
+                    "ssh · {}",
+                    cfg.security
+                        .terminal_ssh_target
+                        .as_deref()
+                        .unwrap_or("(unset)")
+                ),
+            ),
+            _ => {
+                let shell = d_agent::util::shell_command_line();
+                (shell.program.clone(), format!("local · {}", shell.program))
+            }
+        };
+        let found = d_agent::util::command_exists(&program);
+        if !found && backend != "local" {
+            failures += 1;
+        }
+        push_doctor_check(
+            &mut checks,
+            "terminal",
+            found || backend == "local",
+            format!(
+                "{detail} · {program} {}",
+                if found { "found" } else { "NOT FOUND" }
+            ),
+        );
+        lines.push(format!(
+            "  terminal    {detail} · {}",
+            if found { "found" } else { "NOT FOUND" }
+        ));
+    }
+
     let memory = MemoryStore::load(paths.clone(), cfg.memory.clone());
     let (mem_used, mem_limit) = memory.usage(MemoryTarget::Memory);
     let (user_used, user_limit) = memory.usage(MemoryTarget::User);

@@ -198,6 +198,8 @@ pub async fn start(cfg: Config, paths: Paths, options: GatewayOptions) -> Result
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/embeddings", post(embeddings_proxy))
+        .route("/v1/audio/transcriptions", post(audio_transcriptions_proxy))
+        .route("/v1/audio/speech", post(audio_speech_proxy))
         .route("/v1/sessions", get(list_sessions))
         .route(
             "/v1/sessions/{id}",
@@ -748,6 +750,129 @@ async fn embeddings_proxy(
     response
 }
 
+/// Audio endpoints passthrough (`/v1/audio/transcriptions`,
+/// `/v1/audio/speech`): forwards the raw multipart/JSON body to the
+/// active OpenAI-compatible provider and returns its bytes verbatim.
+async fn audio_proxy(
+    state: Arc<GatewayState>,
+    headers: HeaderMap,
+    body: Vec<u8>,
+    suffix: &str,
+) -> Response {
+    state.counters.requests.fetch_add(1, Ordering::Relaxed);
+    if let Err(resp) = check_auth(&state, &headers) {
+        state.counters.errors.fetch_add(1, Ordering::Relaxed);
+        return resp;
+    }
+    let token_label = token_label(&headers);
+    if state.token_cap_tokens > 0 {
+        let used = state
+            .token_usage
+            .lock()
+            .await
+            .get(&token_label)
+            .copied()
+            .unwrap_or(0);
+        if used >= state.token_cap_tokens {
+            state.counters.rejected.fetch_add(1, Ordering::Relaxed);
+            return error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("token budget exceeded for this client ({used} tokens used)"),
+            );
+        }
+    }
+    let provider = match state.cfg.active_provider() {
+        Ok(provider) => provider,
+        Err(err) => {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}"));
+        }
+    };
+    if provider.kind != crate::config::ProviderKind::Openai {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "audio passthrough requires an OpenAI-compatible provider",
+        );
+    }
+    let api_key = provider.resolved_api_key(&state.cfg.agent.provider);
+    let mut req_headers = match crate::provider::build_headers(
+        api_key.as_deref(),
+        provider.auth_style(),
+        &provider
+            .headers
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>(),
+        &[],
+    ) {
+        Ok(headers) => headers,
+        Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err}")),
+    };
+    if let Some(content_type) = headers.get("content-type") {
+        req_headers.insert("content-type", content_type.clone());
+    }
+    let url = format!("{}/{suffix}", provider.base_url.trim_end_matches('/'));
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+    {
+        Ok(client) => client,
+        Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err}")),
+    };
+    let resp = match client
+        .post(&url)
+        .headers(req_headers)
+        .body(body)
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            state.counters.errors.fetch_add(1, Ordering::Relaxed);
+            return error_response(StatusCode::BAD_GATEWAY, format!("audio upstream: {err}"));
+        }
+    };
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .cloned()
+        .unwrap_or_else(|| "application/octet-stream".parse().unwrap());
+    let bytes = resp.bytes().await.unwrap_or_default();
+    if status.is_success() {
+        state.counters.completed.fetch_add(1, Ordering::Relaxed);
+        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+            let tokens = value
+                .pointer("/usage/total_tokens")
+                .or_else(|| value.pointer("/usage/input_tokens"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            record_token_usage(&state, &token_label, tokens).await;
+        }
+    } else {
+        state.counters.errors.fetch_add(1, Ordering::Relaxed);
+    }
+    let mut response = bytes.to_vec().into_response();
+    *response.status_mut() = status;
+    response.headers_mut().insert("content-type", content_type);
+    response
+}
+
+async fn audio_transcriptions_proxy(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    audio_proxy(state, headers, body.to_vec(), "audio/transcriptions").await
+}
+
+async fn audio_speech_proxy(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    audio_proxy(state, headers, body.to_vec(), "audio/speech").await
+}
+
 async fn models(State(state): State<Arc<GatewayState>>, headers: HeaderMap) -> Response {
     if let Err(resp) = check_auth(&state, &headers) {
         return resp;
@@ -1267,6 +1392,18 @@ mod tests {
                 }),
             )
             .route(
+                "/v1/audio/transcriptions",
+                post(|Json(_body): Json<Value>| async {
+                    Json(json!({"text": "transcribed", "usage": {"total_tokens": 5}}))
+                }),
+            )
+            .route(
+                "/v1/audio/speech",
+                post(|Json(_body): Json<Value>| async {
+                    ([("content-type", "audio/mpeg")], "FAKEmp3".to_string())
+                }),
+            )
+            .route(
                 "/v1/chat/completions",
                 post(move |Json(body): Json<Value>| {
                     let log = log.clone();
@@ -1379,6 +1516,52 @@ mod tests {
             .unwrap();
         assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(second.headers().get(header::RETRY_AFTER).is_some());
+        provider_task.abort();
+    }
+
+    #[tokio::test]
+    async fn gateway_audio_passthrough() {
+        let (provider_url, _seen, provider_task) = mock_openai().await;
+        let home = TempDir::new().unwrap();
+        let paths = Paths::discover(Some(home.path().to_path_buf()), Some("gw".into())).unwrap();
+        let server = start(
+            gateway_config(provider_url),
+            paths,
+            GatewayOptions {
+                host: "127.0.0.1".into(),
+                port: 0,
+                token: None,
+                cors: false,
+                max_concurrent: 16,
+                live_stream: false,
+                rate_limit_per_minute: 0,
+                token_cap_tokens: 0,
+                pidfile: None,
+            },
+        )
+        .await
+        .unwrap();
+        let base = format!("http://{}", server.addr);
+        let client = reqwest::Client::new();
+        let transcribed: Value = client
+            .post(format!("{base}/v1/audio/transcriptions"))
+            .json(&json!({"model": "whisper-1", "file": "x"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(transcribed["text"], "transcribed");
+        let speech = client
+            .post(format!("{base}/v1/audio/speech"))
+            .json(&json!({"model": "tts-1", "voice": "alloy", "input": "hi"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(speech.status(), StatusCode::OK);
+        assert_eq!(speech.headers()["content-type"], "audio/mpeg");
+        assert_eq!(speech.text().await.unwrap(), "FAKEmp3");
         provider_task.abort();
     }
 
