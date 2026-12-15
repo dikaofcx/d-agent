@@ -3,7 +3,7 @@
 # Run the gateway / a channel / a one-shot:
 #   docker run --rm -p 8642:8642 -v d-agent-home:/root/.d-agent d-agent gateway --host 0.0.0.0
 #   docker run --rm -v d-agent-home:/root/.d-agent -e OPENROUTER_API_KEY d-agent run "hello"
-FROM rust:1.85-slim-bookworm AS build
+FROM rust:1-slim-bookworm AS build
 WORKDIR /src
 COPY . .
 # Low-memory profile: smallest binary, no incremental/debug artifacts.
