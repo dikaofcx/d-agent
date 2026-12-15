@@ -209,6 +209,32 @@ if [ -z "$VERSION" ]; then
   [ -n "$VERSION" ] || die "could not determine the latest release; set D_AGENT_VERSION"
 fi
 
+# Termux/Android: release archives are glibc/gnu or macOS binaries and
+# will not run under bionic. Download the tagged source archive instead
+# and build natively (cargo is required).
+if [ "$os" = android ]; then
+  need cargo
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  src_url="https://github.com/${REPO}/archive/refs/tags/${VERSION}.tar.gz"
+  say "Android/Termux: building ${VERSION} from source (${src_url})..."
+  curl -fsSL -o "${tmp}/src.tar.gz" "$src_url" || die "source download failed: ${src_url}"
+  tar -xzf "${tmp}/src.tar.gz" -C "$tmp"
+  src_dir="$(find "$tmp" -maxdepth 1 -type d -name "d-agent-*" | head -n 1)"
+  [ -n "$src_dir" ] || die "unexpected source archive layout"
+  cd "$src_dir"
+  if [ -x ./scripts/build-lowmem.sh ]; then
+    JOBS="${JOBS:-2}" ./scripts/build-lowmem.sh >/dev/null
+    binary="${src_dir}/target/lowmem/d-agent"
+  else
+    cargo build --release --locked
+    binary="${src_dir}/target/release/d-agent"
+  fi
+  [ -f "$binary" ] || die "build did not produce ${binary}"
+  install_binary "$binary"
+  exit 0
+fi
+
 asset="d-agent-${target}.tar.gz"
 base="${D_AGENT_BASE_URL:-https://github.com/${REPO}/releases/download/${VERSION}}"
 
