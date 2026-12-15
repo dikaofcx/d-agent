@@ -19,7 +19,8 @@ use anyhow::{bail, Context, Result};
 use crossterm::{
     event::{
         DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
+        Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
+        MouseEventKind,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -377,6 +378,11 @@ impl InputState {
         self.last_edit = None;
     }
 
+    fn set_cursor(&mut self, pos: usize) {
+        self.cursor = pos.min(self.text.chars().count());
+        self.last_edit = None;
+    }
+
     fn line_and_column(&self) -> (usize, usize) {
         let before = &self.text[..self.byte_index(self.cursor)];
         let line = before.matches('\n').count();
@@ -525,6 +531,10 @@ struct App {
     /// Rebuilt only when entries change, so keystrokes and resizes within
     /// the same width reuse them instead of re-styling every entry per frame.
     transcript_cache: Option<(u64, u16, usize, Vec<ratatui::text::Line<'static>>)>,
+    /// Last rendered input box (border included) for click-to-cursor.
+    input_area: Rect,
+    /// First visible input row, set during render for click mapping.
+    input_scroll: usize,
 }
 
 /// Columns a character occupies in a terminal. Wide CJK and emoji take two,
@@ -564,6 +574,42 @@ fn text_width(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 
+/// Maps a click inside the wrapped input box to a char index.
+/// `visual_row`/`visual_col` are cell coordinates inside the inner box
+/// (already scrolled); lines wrap at `inner_width` cells.
+fn cursor_for_click(text: &str, inner_width: usize, visual_row: usize, visual_col: usize) -> usize {
+    let inner_width = inner_width.max(1);
+    let mut char_pos = 0usize;
+    let mut rows_before = 0usize;
+    for (line_index, line) in text.split('\n').enumerate() {
+        let width = text_width(line);
+        let rows = if width == 0 {
+            1
+        } else {
+            width.div_ceil(inner_width)
+        };
+        if visual_row < rows_before + rows {
+            let offset_in_line = (visual_row - rows_before) * inner_width + visual_col;
+            let mut walked = 0usize;
+            for ch in line.chars() {
+                let w = char_width(ch);
+                if walked + w > offset_in_line {
+                    break;
+                }
+                walked += w;
+                char_pos += 1;
+            }
+            return char_pos;
+        }
+        rows_before += rows;
+        char_pos += line.chars().count();
+        if line_index + 1 < text.split('\n').count() {
+            char_pos += 1; // the newline itself
+        }
+    }
+    text.chars().count()
+}
+
 impl App {
     fn push(&mut self, kind: EntryKind, text: impl Into<String>) {
         self.entries_rev = self.entries_rev.wrapping_add(1);
@@ -577,6 +623,29 @@ impl App {
         if self.follow {
             self.scroll = usize::MAX;
         }
+    }
+
+    /// Click-to-cursor inside the input box (borders excluded).
+    fn handle_input_click(&mut self, column: u16, row: u16) {
+        let area = self.input_area;
+        if area.width < 3 || area.height < 3 {
+            return;
+        }
+        let inner_x = area.x + 1;
+        let inner_y = area.y + 1;
+        let inner_width = (area.width - 2) as usize;
+        let inner_height = (area.height - 2) as usize;
+        if column < inner_x || row < inner_y {
+            return;
+        }
+        let col = (column - inner_x) as usize;
+        let rel_row = (row - inner_y) as usize;
+        if col >= inner_width || rel_row >= inner_height {
+            return;
+        }
+        let visual_row = self.input_scroll + rel_row;
+        let pos = cursor_for_click(&self.input.text, inner_width, visual_row, col);
+        self.input.set_cursor(pos);
     }
 
     fn set_agent(&mut self, agent: Agent) {
@@ -688,6 +757,8 @@ pub async fn run(cfg: Config, paths: Paths, options: TuiOptions) -> Result<()> {
         max_scroll: 0,
         entries_rev: 0,
         transcript_cache: None,
+        input_area: Rect::default(),
+        input_scroll: 0,
     };
     app.push(
         EntryKind::Info,
@@ -811,6 +882,9 @@ impl App {
                     if self.scroll >= self.max_scroll {
                         self.follow = true;
                     }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    self.handle_input_click(mouse.column, mouse.row);
                 }
                 _ => {}
             },
@@ -1779,7 +1853,8 @@ impl App {
         frame.render_stateful_widget(list, area, &mut state);
     }
 
-    fn render_input(&self, frame: &mut Frame, area: Rect) {
+    fn render_input(&mut self, frame: &mut Frame, area: Rect) {
+        self.input_area = area;
         let title = if self.busy {
             " Message (turn running) "
         } else {
@@ -1811,6 +1886,7 @@ impl App {
             rows_before += rows;
         }
         let scroll = caret_row.saturating_sub(inner_height.saturating_sub(1));
+        self.input_scroll = scroll;
         let paragraph = Paragraph::new(self.input.text.clone())
             .block(block)
             .wrap(Wrap { trim: false });
@@ -1906,6 +1982,22 @@ mod tests {
             approval_decision(key(KeyCode::Backspace, KeyModifiers::NONE)),
             None
         );
+    }
+
+    #[test]
+    fn click_maps_to_wrapped_positions() {
+        // Single line, no wrap: row 0 col 3 -> char 3.
+        assert_eq!(cursor_for_click("hello world", 20, 0, 3), 3);
+        // Width 5: "hello world" wraps to rows [hello][ worl][d];
+        // row 2 col 1 -> char index 11 (past 'd' at visual col 0... walked: row2 starts at char 10 ('d'), col 1 lands after it).
+        assert_eq!(cursor_for_click("hello world", 5, 2, 1), 11);
+        // Row 1 col 0 -> char 5 (space).
+        assert_eq!(cursor_for_click("hello world", 5, 1, 0), 5);
+        // Multiline: second line starts after the newline char.
+        assert_eq!(cursor_for_click("ab\ncd", 10, 1, 1), 4);
+        // Clicking past everything clamps to the end.
+        assert_eq!(cursor_for_click("ab\ncd", 10, 9, 9), 5);
+        assert_eq!(cursor_for_click("", 10, 0, 0), 0);
     }
 
     #[test]

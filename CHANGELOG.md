@@ -65,6 +65,10 @@
 - Email channel (`d-agent channels email`): IMAP polling with
   RFC2047/quoted-printable/base64 decoding, per-sender sessions, and
   SMTP replies (implicit TLS off-loopback, AUTH LOGIN).
+- `notify` tool (Termux/notify-send/osascript), insights cost estimates
+  when `limits.price_usd_per_mtok` is configured, gateway upstream-model
+  passthrough tests, TUI click-to-cursor in the input box, and a session
+  picker in the gateway web UI.
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

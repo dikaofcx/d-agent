@@ -3713,8 +3713,21 @@ fn print_journey(cfg: &Config, store: &SessionStore, limit: usize, json: bool) -
 
 fn print_insights(cfg: &Config, store: &SessionStore, json: bool, days: Option<u32>) -> Result<()> {
     let insights = store.insights_since(days)?;
+    let total_tokens = insights.prompt_tokens + insights.completion_tokens;
+    let estimated_cost = if cfg.limits.price_usd_per_mtok > 0.0 {
+        Some(d_agent::agent::estimate_cost_usd(
+            total_tokens,
+            cfg.limits.price_usd_per_mtok,
+        ))
+    } else {
+        None
+    };
     if json {
-        println!("{}", serde_json::to_string_pretty(&insights)?);
+        let mut payload = serde_json::to_value(&insights)?;
+        if let Some(cost) = estimated_cost {
+            payload["estimated_cost_usd"] = serde_json::json!(cost);
+        }
+        println!("{}", serde_json::to_string_pretty(&payload)?);
         return Ok(());
     }
     let color = cfg.ui.color && console::colors_enabled();
@@ -3727,6 +3740,12 @@ fn print_insights(cfg: &Config, store: &SessionStore, json: bool, days: Option<u
         "  tokens            {} prompt + {} completion",
         insights.prompt_tokens, insights.completion_tokens
     );
+    if let Some(cost) = estimated_cost {
+        println!(
+            "  estimated cost    ${cost:.4} (@ ${}/Mtok configured price)",
+            cfg.limits.price_usd_per_mtok
+        );
+    }
     println!("  learning reviews  {}", insights.reviews);
     println!(
         "  review tokens     {} prompt + {} completion",

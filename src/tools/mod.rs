@@ -14,6 +14,7 @@ pub mod git;
 pub mod inspect;
 pub mod media;
 pub mod memory_tool;
+pub mod notify;
 pub mod process;
 pub mod search;
 pub mod session_search;
@@ -225,6 +226,7 @@ impl ToolRegistry {
         registry.add(Arc::new(search::SearchFilesTool));
         registry.add(Arc::new(search::SymbolsTool));
         registry.add(Arc::new(inspect::SystemInfoTool));
+        registry.add(Arc::new(notify::NotifyTool));
         registry.add(Arc::new(git::GitStatusTool));
         registry.add(Arc::new(git::GitDiffTool));
         // Web.

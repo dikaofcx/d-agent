@@ -453,7 +453,8 @@ input{padding:7px;border-radius:6px}
 <h1>D Agent</h1>
 <p>Browser UI for the local gateway. State (memory, skills, sessions) is shared with the CLI/TUI.</p>
 <div class="row"><label>Token <input id="token" type="password" placeholder="gateway token (if any)"></label>
-<label>Model <input id="model" placeholder="auto"></label></div>
+<label>Model <input id="model" placeholder="auto"></label>
+<label>Session <select id="sessions"><option value="">current</option></select></label></div>
 <div id="log"></div>
 <textarea id="prompt" rows="4" placeholder="Ask something..."></textarea>
 <div class="row"><button id="send">Send</button><button id="clear" type="button">Clear</button><span id="status"></span></div>
@@ -484,7 +485,23 @@ document.getElementById('send').onclick=async()=>{
   status.textContent='';
 };
 prompt.addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))document.getElementById('send').click();});
-models();
+async function loadSessions(){
+  try{
+    const r=await fetch('/v1/sessions',{headers:token.value?{Authorization:'Bearer '+token.value}:{}});
+    const j=await r.json();
+    const sel=document.getElementById('sessions');
+    const sessions=(j.sessions||j.data||[]);
+    for(const s of sessions){
+      const id=s.id||s.session_id; if(!id)continue;
+      const opt=document.createElement('option');opt.value=id;
+      opt.textContent=(s.title||id)+' · '+(s.updated_at||'');
+      if(id===sessionId)opt.selected=true;
+      sel.appendChild(opt);
+    }
+    sel.onchange=()=>{sessionId=sel.value;if(sessionId)localStorage.setItem('d-agent-session',sessionId);log.innerHTML='';history.length=0;};
+  }catch(e){}
+}
+models();loadSessions();
 </script>
 </body>
 </html>
@@ -1130,30 +1147,35 @@ mod tests {
     ) {
         let seen = Arc::new(AsyncMutex::new(Vec::new()));
         let log = seen.clone();
-        let app = Router::new().route(
-            "/v1/chat/completions",
-            post(move |Json(body): Json<Value>| {
-                let log = log.clone();
-                async move {
-                    log.lock().await.push(body);
-                    Json(json!({
-                        "id": "chatcmpl-mock",
-                        "object": "chat.completion",
-                        "model": "mock-model",
-                        "choices": [{
-                            "index": 0,
-                            "message": {"role": "assistant", "content": "pong"},
-                            "finish_reason": "stop"
-                        }],
-                        "usage": {
-                            "prompt_tokens": 12,
-                            "completion_tokens": 2,
-                            "total_tokens": 14
-                        }
-                    }))
-                }
-            }),
-        );
+        let app = Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "mock-model"}, {"id": "mock-alt"}]})) }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(move |Json(body): Json<Value>| {
+                    let log = log.clone();
+                    async move {
+                        log.lock().await.push(body);
+                        Json(json!({
+                            "id": "chatcmpl-mock",
+                            "object": "chat.completion",
+                            "model": "mock-model",
+                            "choices": [{
+                                "index": 0,
+                                "message": {"role": "assistant", "content": "pong"},
+                                "finish_reason": "stop"
+                            }],
+                            "usage": {
+                                "prompt_tokens": 12,
+                                "completion_tokens": 2,
+                                "total_tokens": 14
+                            }
+                        }))
+                    }
+                }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = tokio::spawn(async move {
@@ -1243,6 +1265,47 @@ mod tests {
             .unwrap();
         assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(second.headers().get(header::RETRY_AFTER).is_some());
+        provider_task.abort();
+    }
+
+    #[tokio::test]
+    async fn gateway_models_passthrough_upstream_list() {
+        let (provider_url, _seen, provider_task) = mock_openai().await;
+        let home = TempDir::new().unwrap();
+        let paths = Paths::discover(Some(home.path().to_path_buf()), Some("gw".into())).unwrap();
+        let server = start(
+            gateway_config(provider_url),
+            paths,
+            GatewayOptions {
+                host: "127.0.0.1".into(),
+                port: 0,
+                token: None,
+                cors: false,
+                max_concurrent: 16,
+                live_stream: false,
+                rate_limit_per_minute: 0,
+                token_cap_tokens: 0,
+                pidfile: None,
+            },
+        )
+        .await
+        .unwrap();
+        let base = format!("http://{}", server.addr);
+        let models: Value = reqwest::Client::new()
+            .get(format!("{base}/v1/models"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let ids: Vec<&str> = models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["mock-model", "mock-alt"], "{models}");
         provider_task.abort();
     }
 

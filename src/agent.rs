@@ -1048,7 +1048,7 @@ pub(crate) fn session_budget_exceeded(session_tokens: u64, limit: u64) -> bool {
 }
 
 /// Blended cost estimate: tokens are priced per million (USD/Mtok).
-pub(crate) fn estimate_cost_usd(tokens: u64, price_usd_per_mtok: f64) -> f64 {
+pub fn estimate_cost_usd(tokens: u64, price_usd_per_mtok: f64) -> f64 {
     tokens as f64 / 1_000_000.0 * price_usd_per_mtok
 }
 
