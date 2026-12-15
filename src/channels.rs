@@ -1643,6 +1643,61 @@ struct ParsedEmail {
     body: String,
 }
 
+/// Pulls the first text/plain part (else first text/html, stripped)
+/// out of a multipart body. Returns `None` for non-multipart input.
+fn extract_text_part(body: &str, content_type: &str) -> Option<String> {
+    let boundary = content_type
+        .split(';')
+        .find_map(|part| part.trim().strip_prefix("boundary="))
+        .map(|b| b.trim().trim_matches('"'))?;
+    if boundary.is_empty() {
+        return None;
+    }
+    let marker = format!("--{boundary}");
+    let mut html_fallback: Option<String> = None;
+    for chunk in body.split(&marker) {
+        let chunk = chunk.trim();
+        if chunk.is_empty() || chunk.starts_with("--") {
+            continue;
+        }
+        let (part_head, part_body) = match chunk.split_once("\r\n\r\n") {
+            Some(pair) => pair,
+            None => match chunk.split_once("\n\n") {
+                Some(pair) => pair,
+                None => continue,
+            },
+        };
+        let mut pcte = String::new();
+        let mut ptype = String::new();
+        for line in part_head.lines() {
+            if let Some((key, value)) = line.split_once(':') {
+                match key.trim().to_ascii_lowercase().as_str() {
+                    "content-transfer-encoding" => pcte = value.trim().to_ascii_lowercase(),
+                    "content-type" => ptype = value.trim().to_ascii_lowercase(),
+                    _ => {}
+                }
+            }
+        }
+        let decoded = if pcte.contains("base64") {
+            let compact: String = part_body.chars().filter(|c| !c.is_whitespace()).collect();
+            crate::tools::media::base64_decode(&compact)
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_else(|_| part_body.to_string())
+        } else if pcte.contains("quoted-printable") {
+            String::from_utf8_lossy(&decode_qp(part_body.as_bytes())).into_owned()
+        } else {
+            part_body.to_string()
+        };
+        if ptype.contains("text/plain") {
+            return Some(decoded.trim().to_string());
+        }
+        if ptype.contains("text/html") && html_fallback.is_none() {
+            html_fallback = Some(crate::util::html_to_text(&decoded));
+        }
+    }
+    html_fallback
+}
+
 fn parse_email(raw: &[u8]) -> ParsedEmail {
     let text = String::from_utf8_lossy(raw);
     let (head, body) = match text.split_once("\r\n\r\n") {
@@ -1677,24 +1732,27 @@ fn parse_email(raw: &[u8]) -> ParsedEmail {
         .get("content-transfer-encoding")
         .map(|v| v.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    let ctype = headers
-        .get("content-type")
-        .map(|v| v.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    let decoded: Vec<u8> = if cte.contains("base64") {
-        let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-        crate::tools::media::base64_decode(&compact).unwrap_or_else(|_| body.as_bytes().to_vec())
-    } else if cte.contains("quoted-printable") {
-        decode_qp(body.as_bytes())
-    } else {
-        body.as_bytes().to_vec()
+    let ctype_raw = headers.get("content-type").cloned().unwrap_or_default();
+    let ctype = ctype_raw.trim().to_ascii_lowercase();
+    let decode_cte = |text: &str, encoding: &str| -> String {
+        let decoded: Vec<u8> = if encoding.contains("base64") {
+            let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+            crate::tools::media::base64_decode(&compact)
+                .unwrap_or_else(|_| text.as_bytes().to_vec())
+        } else if encoding.contains("quoted-printable") {
+            decode_qp(text.as_bytes())
+        } else {
+            text.as_bytes().to_vec()
+        };
+        String::from_utf8_lossy(&decoded).into_owned()
     };
-    let mut body_text = String::from_utf8_lossy(&decoded).into_owned();
-    if ctype.contains("text/html") && !ctype.contains("text/plain") {
-        body_text = crate::util::html_to_text(&body_text);
-    }
-    // Multipart messages: keep the whole decoded dump; the agent can ask
-    // for a specific part. Trim to a sane prompt size here.
+    let mut body_text = if ctype.contains("multipart/") {
+        extract_text_part(body, &ctype_raw).unwrap_or_else(|| decode_cte(body, &cte))
+    } else if ctype.contains("text/html") {
+        crate::util::html_to_text(&decode_cte(body, &cte))
+    } else {
+        decode_cte(body, &cte)
+    };
     if body_text.len() > 20_000 {
         body_text.truncate(20_000);
     }
@@ -2101,6 +2159,14 @@ mod tests {
         assert_eq!(parsed2.from_addr, "bob@example.com");
         assert!(parsed2.body.trim().starts_with("Hello, world!"));
         assert_eq!(extract_addr("Carol <carol@x.io>"), "carol@x.io");
+    }
+
+    #[test]
+    fn email_multipart_prefers_plain_part() {
+        let raw = b"From: alice@example.com\r\nSubject: multi\r\nContent-Type: multipart/alternative; boundary=\"B\"\r\n\r\n--B\r\nContent-Type: text/html\r\n\r\n<p>html version</p>\r\n--B\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nplain=20winner\r\n--B--\r\n";
+        let parsed = parse_email(raw);
+        assert_eq!(parsed.subject, "multi");
+        assert_eq!(parsed.body.trim(), "plain winner");
     }
 
     #[test]

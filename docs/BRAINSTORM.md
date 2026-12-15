@@ -1,7 +1,8 @@
 # Brainstorm: what is still missing
 
-Written after 0.4. The rule stays the same: a surface ships with tests or it is
-not on this page. Everything below is ordered by user pain, not novelty.
+Written after 0.4, refreshed at 0.13. Most items below have shipped; the
+remainders are marked as such. The rule stays the same: a surface ships
+with tests or it is not on this page.
 
 ## 1. Platform truth (Linux, Termux, Windows)
 
@@ -42,14 +43,20 @@ not on this page. Everything below is ordered by user pain, not novelty.
   `cargo flamegraph`, query plans, allocation counts, and how to report a
   speedup honestly.
 
-## 5. Deliberately not now
+## 5. Shipped since this was written (0.13)
 
-- **Sandbox** stays optional and off by default. A wrong sandbox is worse than
-  no sandbox; the approval policy is the current boundary and it is documented.
-- **Multi-platform gateway** (Telegram) needs an account and a poller; it is a
-  separate surface, not a tool.
-- **Web UI**: the HTML report and gateway already cover inspection.
-- **Voice / images / sync**: different products.
+- **Sandbox**: `security.terminal_backend = "docker"` runs terminal
+  commands in throwaway containers; `ssh` runs them remotely. Off by
+  default; the approval policy remains the boundary for `local`.
+- **Multi-platform gateway**: Telegram, Discord, Slack (Socket Mode),
+  WhatsApp and email channels plus a generic webhook (`d-agent channels`).
+- **Web UI**: minimal chat page at the gateway's `/ui`.
+- **Voice/images**: `vision`, `generate_image`, `edit_image`,
+  `transcribe_audio`, `speak_text` tools; voice notes in Telegram and
+  WhatsApp are transcribed, Telegram replies can be spoken.
+- **Sync**: profile bundles (`d-agent bundle export|import`); sessions
+  move via `sessions export` / trajectory batches. Live multi-machine
+  sync and Signal remain open.
 
 ## Acceptance
 
