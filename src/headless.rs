@@ -113,17 +113,26 @@ impl EventSink {
 /// The sink writes and flushes each line under one lock, so the event is on
 /// stdout before the process exits.
 pub fn install_cancel_handler(sink: EventSink) {
+    // Create the signal streams synchronously: registration happens now,
+    // before `run.start` is emitted, so a signal arriving immediately
+    // after it cannot hit the default disposition. The spawned task only
+    // waits for delivery (the driver buffers into the pipe meanwhile).
+    #[cfg(unix)]
+    let streams = {
+        use tokio::signal::unix::{signal, SignalKind};
+        match (
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::terminate()),
+        ) {
+            (Ok(interrupt), Ok(terminate)) => Some((interrupt, terminate)),
+            _ => None,
+        }
+    };
     tokio::spawn(async move {
         #[cfg(unix)]
         let (signal, code) = {
-            use tokio::signal::unix::{signal, SignalKind};
-            let handlers = (
-                signal(SignalKind::interrupt()),
-                signal(SignalKind::terminate()),
-            );
-            let (mut interrupt, mut terminate) = match handlers {
-                (Ok(interrupt), Ok(terminate)) => (interrupt, terminate),
-                _ => return,
+            let Some((mut interrupt, mut terminate)) = streams else {
+                return;
             };
             tokio::select! {
                 _ = interrupt.recv() => ("SIGINT", EXIT_CANCELLED),

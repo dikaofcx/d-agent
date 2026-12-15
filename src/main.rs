@@ -244,7 +244,7 @@ enum Commands {
     },
     /// Import SOUL/memory/skills from OpenClaw, Claude Code, Codex or Cursor.
     /// Dry-run (preview only) unless --apply is given.
-    ImportAgent(ImportArgs),
+    ImportAgent(Box<ImportArgs>),
     /// Older spelling of import-agent: `d-agent claw migrate <source>`.
     Claw {
         #[command(subcommand)]
@@ -327,7 +327,7 @@ enum DocsCmd {
 #[derive(Subcommand, Debug, Clone)]
 enum ClawCmd {
     /// Migrate from another agent harness (same flags as import-agent).
-    Migrate(ImportArgs),
+    Migrate(Box<ImportArgs>),
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -770,12 +770,29 @@ fn reset_sigpipe() {
 #[cfg(not(unix))]
 fn reset_sigpipe() {}
 
-#[tokio::main]
-async fn main() {
+fn main() {
     reset_sigpipe();
-    if let Err(err) = run().await {
-        eprintln!("d-agent: {err:#}");
-        std::process::exit(1);
+    // The top-level async state machine is large (every subcommand arm
+    // lives in it). Windows gives the main thread a 1 MiB stack, which
+    // overflowed at startup; run on a thread with a generous stack.
+    let worker = std::thread::Builder::new()
+        .name("d-agent-main".into())
+        .stack_size(128 * 1024 * 1024)
+        .spawn(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("building tokio runtime");
+            runtime.block_on(run())
+        })
+        .expect("spawning main thread");
+    match worker.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            eprintln!("d-agent: {err:#}");
+            std::process::exit(1);
+        }
+        Err(panic) => std::panic::resume_unwind(panic),
     }
 }
 
@@ -1013,9 +1030,9 @@ async fn run() -> Result<()> {
         Some(Commands::Setup(args)) => cmd_setup(&cfg, &paths, &cli, args).await,
         Some(Commands::Channels { cmd }) => cmd_channels(&cfg, &paths, cmd).await,
         Some(Commands::Personality { cmd }) => cmd_personality(&cfg, &paths, cmd),
-        Some(Commands::ImportAgent(args)) => cmd_import_agent(&paths, args),
+        Some(Commands::ImportAgent(args)) => cmd_import_agent(&paths, *args),
         Some(Commands::Claw { cmd }) => match cmd {
-            ClawCmd::Migrate(args) => cmd_import_agent(&paths, args),
+            ClawCmd::Migrate(args) => cmd_import_agent(&paths, *args),
         },
         Some(Commands::Update { apply, channel }) => {
             cmd_update(&paths, apply, channel.as_deref()).await
