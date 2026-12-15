@@ -177,6 +177,8 @@ enum Commands {
         /// provider/model reference. Omit to show the current model.
         reference: Option<String>,
     },
+    /// List profiles under the d-agent home with their state sizes.
+    Profiles,
     /// Show cumulative learning and usage statistics.
     Insights {
         /// Print the statistics as JSON.
@@ -332,6 +334,8 @@ enum ClawCmd {
 
 #[derive(Subcommand, Debug, Clone)]
 enum ChannelsCmd {
+    /// Report configured channels and which credential env vars are set.
+    Status,
     /// Telegram bot long-poll loop (token from --token-env / config env var).
     Telegram {
         /// Env var holding the bot token (default: channels.telegram_token_env).
@@ -582,6 +586,8 @@ enum SessionCmd {
         #[arg(long)]
         all: bool,
     },
+    /// Show token/message totals for one session.
+    Stats { id: String },
     /// Rename a session.
     Rename { id: String, title: Vec<String> },
     /// Delete a session and its messages.
@@ -983,6 +989,7 @@ async fn run() -> Result<()> {
             }
             Ok(())
         }
+        Some(Commands::Profiles) => cmd_profiles(&paths),
         Some(Commands::Insights { json, days }) => {
             let store = SessionStore::open(&paths.state_db())?;
             print_insights(&cfg, &store, json, days)
@@ -1919,6 +1926,81 @@ async fn cmd_setup(cfg: &Config, paths: &Paths, cli: &Cli, args: SetupArgs) -> R
 
 async fn cmd_channels(cfg: &Config, paths: &Paths, cmd: ChannelsCmd) -> Result<()> {
     match cmd {
+        ChannelsCmd::Status => {
+            let show = |label: &str, env_var: &str, extra: String| {
+                let set = std::env::var(env_var)
+                    .map(|v| !v.trim().is_empty())
+                    .unwrap_or(false);
+                println!(
+                    "  {:<10} token env {:<24} {} {}",
+                    label,
+                    env_var,
+                    if set { "set" } else { "MISSING" },
+                    extra
+                );
+            };
+            println!("Messaging channels (credentials are read from env at start):");
+            show(
+                "telegram",
+                &cfg.channels.telegram_token_env,
+                format!(
+                    "allowed_chats={}",
+                    if cfg.channels.telegram_allowed_chats.is_empty() {
+                        "anyone".into()
+                    } else {
+                        cfg.channels.telegram_allowed_chats.join(",")
+                    }
+                ),
+            );
+            show("discord", &cfg.channels.discord_token_env, String::new());
+            show(
+                "slack-app",
+                &cfg.channels.slack_app_token_env,
+                String::new(),
+            );
+            show(
+                "slack-bot",
+                &cfg.channels.slack_bot_token_env,
+                String::new(),
+            );
+            show(
+                "whatsapp",
+                &cfg.channels.whatsapp_token_env,
+                format!(
+                    "phone_id={}",
+                    if cfg.channels.whatsapp_phone_number_id.trim().is_empty() {
+                        "(unset)".to_string()
+                    } else {
+                        cfg.channels.whatsapp_phone_number_id.clone()
+                    }
+                ),
+            );
+            show(
+                "email",
+                &cfg.channels.email_user_env,
+                format!(
+                    "imap={} smtp={}",
+                    if cfg.channels.email_imap_host.trim().is_empty() {
+                        "(unset)".to_string()
+                    } else {
+                        format!(
+                            "{}:{}",
+                            cfg.channels.email_imap_host, cfg.channels.email_imap_port
+                        )
+                    },
+                    if cfg.channels.email_smtp_host.trim().is_empty() {
+                        "(unset)".to_string()
+                    } else {
+                        format!(
+                            "{}:{}",
+                            cfg.channels.email_smtp_host, cfg.channels.email_smtp_port
+                        )
+                    }
+                ),
+            );
+            println!("  webhook    POST /webhook on `d-agent channels webhook` (no credential env; optional bearer via --token-env)");
+            Ok(())
+        }
         ChannelsCmd::Telegram { token_env } => {
             let var = token_env
                 .or_else(|| Some(cfg.channels.telegram_token_env.clone()))
@@ -2613,6 +2695,50 @@ fn resolve_stdin_prompt(prompt: &str) -> Result<String> {
     Ok(buf)
 }
 
+fn cmd_profiles(paths: &Paths) -> Result<()> {
+    let mut roots: Vec<(String, PathBuf)> = vec![("default".into(), paths.home.clone())];
+    let profiles_dir = paths.home.join("profiles");
+    if let Ok(entries) = std::fs::read_dir(&profiles_dir) {
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        for name in names {
+            roots.push((name.clone(), profiles_dir.join(&name)));
+        }
+    }
+    println!("Profiles under {}:", paths.home.display());
+    for (name, root) in &roots {
+        let db = root.join("state.db");
+        let (size, sessions) = if db.exists() {
+            let size = std::fs::metadata(&db).map(|m| m.len()).unwrap_or(0);
+            let count = SessionStore::open(&db)
+                .and_then(|store| store.list_sessions(10_000, true))
+                .map(|s| s.len())
+                .unwrap_or(0);
+            (size, count)
+        } else {
+            (0, 0)
+        };
+        let active = if name == &paths.profile {
+            " (active)"
+        } else {
+            ""
+        };
+        println!(
+            "  {:<24} {}{} · state.db {:.1} MiB · {} session(s)",
+            name,
+            root.display(),
+            active,
+            size as f64 / 1_048_576.0,
+            sessions
+        );
+    }
+    Ok(())
+}
+
 fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
     let store = SessionStore::open(&paths.state_db())?;
     match cmd {
@@ -2743,6 +2869,16 @@ fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
                 "Exported {} session(s) as trajectory JSONL to {}",
                 sessions.len(),
                 out.display()
+            );
+            Ok(())
+        }
+        SessionCmd::Stats { id } => {
+            let totals = store.usage_totals(&id)?;
+            let messages = store.message_count(&id).unwrap_or(0);
+            println!("Session {id}: {messages} message(s)");
+            println!(
+                "  turns {} · tool calls {} · {} prompt + {} completion tokens",
+                totals.turns, totals.tool_calls, totals.prompt_tokens, totals.completion_tokens
             );
             Ok(())
         }
@@ -3668,7 +3804,7 @@ async fn cron_daemon(
     }
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
+            _ = d_agent::util::shutdown_signal() => {
                 eprintln!("shutdown requested; stopping cron daemon");
                 break;
             }

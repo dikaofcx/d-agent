@@ -75,6 +75,9 @@
   voice-in/voice-out replies via the TTS endpoint.
 - `config edit` ($VISUAL/$EDITOR with validation), `sessions rename`,
   and `-` stdin prompts for `run`/`chat -p` (piping).
+- Graceful SIGTERM shutdown for `gateway` and `cron daemon` (pidfile
+  cleanup under systemd), `channels status` credential report,
+  `d-agent profiles` listing, and `sessions stats` token totals.
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

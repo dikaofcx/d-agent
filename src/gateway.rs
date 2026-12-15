@@ -234,7 +234,7 @@ pub async fn serve(cfg: Config, paths: Paths, options: GatewayOptions) -> Result
     println!("D Agent gateway listening on http://{}", server.addr);
     let result = tokio::select! {
         joined = server.handle => joined.context("gateway task panicked")?,
-        _ = tokio::signal::ctrl_c() => {
+        _ = crate::util::shutdown_signal() => {
             eprintln!("shutdown requested; stopping gateway");
             Ok(())
         }
