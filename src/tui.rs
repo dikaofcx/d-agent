@@ -462,7 +462,13 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("/compact", "compress older context"),
     ("/journey", "show recent learning events"),
-    ("/insights", "show usage and learning stats"),
+    (
+        "/insights",
+        "show usage and learning stats: /insights [days]",
+    ),
+    ("/usage", "alias for /status"),
+    ("/retry", "re-run the last user prompt"),
+    ("/undo", "remove the last user exchange"),
     ("/commands", "list custom slash commands"),
     ("/tools", "list available tools"),
     ("/status", "show session status"),
@@ -1292,8 +1298,10 @@ impl App {
                     Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
                 }
             }
-            "insights" => match SessionStore::open(&self.paths.state_db())
-                .and_then(|store| store.insights())
+            "insights" => match SessionStore::open(&self.paths.state_db()).and_then(|store| {
+                let days = args.parse::<u32>().ok().filter(|d| *d > 0);
+                store.insights_since(days)
+            })
             {
                 Ok(i) => self.push(
                     EntryKind::Info,
@@ -1343,6 +1351,47 @@ impl App {
                     .collect::<Vec<_>>()
                     .join(", ");
                 self.push(EntryKind::Info, names);
+            }
+            "usage" => self.push(
+                EntryKind::Info,
+                format!(
+                    "{}/{} · session {} · cwd {} · {}",
+                    self.provider,
+                    self.model,
+                    self.session_id,
+                    self.cwd.display(),
+                    self.status
+                ),
+            ),
+            "undo" => {
+                let mut agent = self.agent.lock().await;
+                match agent.undo_last_turn() {
+                    Ok(0) => {
+                        drop(agent);
+                        self.push(EntryKind::Info, "Nothing to undo.");
+                    }
+                    Ok(n) => {
+                        drop(agent);
+                        self.push(
+                            EntryKind::Info,
+                            format!("Removed the last exchange ({n} message(s))."),
+                        );
+                    }
+                    Err(err) => {
+                        drop(agent);
+                        self.push(EntryKind::Error, format!("{err:#}"));
+                    }
+                }
+            }
+            "retry" => {
+                let last = {
+                    let agent = self.agent.lock().await;
+                    agent.last_input().map(str::to_string)
+                };
+                match last {
+                    Some(prompt) => self.start_turn(prompt, tx),
+                    None => self.push(EntryKind::Info, "Nothing to retry yet."),
+                }
             }
             "status" => self.push(
                 EntryKind::Info,

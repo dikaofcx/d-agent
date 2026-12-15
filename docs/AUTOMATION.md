@@ -25,10 +25,16 @@ d-agent cron run nightly   # fire once now, ignoring the schedule
 d-agent cron remove review
 ```
 
-`--every` and `--at` are mutually exclusive. `--at` takes 24-hour `HH:MM` in the
-machine's local timezone; a daily job fires once per day even if the scheduler
-was down when its window opened. `--cwd` pins the working directory, so a job
-keeps operating on the repository it was created for.
+`--every`, `--at` and `--cron` are mutually exclusive. `--at` takes 24-hour
+`HH:MM` in the machine's local timezone; a daily job fires once per day even
+if the scheduler was down when its window opened. `--cron` takes a standard
+five-field expression (`minute hour day-of-month month day-of-week`, with
+`*`, lists, ranges and steps; weekday mornings: `--cron "0 9 * * 1-5"`).
+Cron-expression jobs fire only inside their matching minute. `--cwd` pins
+the working directory, so a job keeps operating on the repository it was
+created for. `--deliver telegram:<chat_id>|webhook:<url>` posts each run's
+answer to that target. The agent can also manage jobs itself with the
+`cron` tool (`list`/`add`/`remove`/`enable`/`disable`/`run`).
 
 ### Running the schedule
 

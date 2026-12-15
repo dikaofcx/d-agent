@@ -690,6 +690,17 @@ pub struct ChannelsConfig {
     /// Slack user ids allowed to drive the bot. Empty = anyone in channels
     /// the bot was mentioned/invited in.
     pub slack_allowed_users: Vec<String>,
+    /// Env var holding the WhatsApp Cloud API access token.
+    pub whatsapp_token_env: String,
+    /// Env var holding the webhook verify token (Meta handshake).
+    pub whatsapp_verify_token_env: String,
+    /// Env var holding the Meta app secret for `X-Hub-Signature-256`
+    /// verification. Empty/unset disables signature checks (dev only).
+    pub whatsapp_app_secret_env: String,
+    /// WhatsApp phone number id (the `phone_number_id` from Meta app config).
+    pub whatsapp_phone_number_id: String,
+    /// WhatsApp sender numbers allowed to drive the bot. Empty = anyone.
+    pub whatsapp_allowed_users: Vec<String>,
 }
 
 impl Default for ChannelsConfig {
@@ -702,6 +713,11 @@ impl Default for ChannelsConfig {
             slack_app_token_env: "SLACK_APP_TOKEN".into(),
             slack_bot_token_env: "SLACK_BOT_TOKEN".into(),
             slack_allowed_users: Vec::new(),
+            whatsapp_token_env: "WHATSAPP_TOKEN".into(),
+            whatsapp_verify_token_env: "WHATSAPP_VERIFY_TOKEN".into(),
+            whatsapp_app_secret_env: "WHATSAPP_APP_SECRET".into(),
+            whatsapp_phone_number_id: String::new(),
+            whatsapp_allowed_users: Vec::new(),
         }
     }
 }

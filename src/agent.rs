@@ -249,6 +249,8 @@ pub struct Agent {
     /// Their content is injected into the transcript; they are seeded into the
     /// next turn's viewed set so usage is counted and patching is allowed.
     loaded_skills: HashSet<String>,
+    /// Most recent user input, for `/retry`.
+    last_input: Option<String>,
 }
 
 impl Agent {
@@ -389,6 +391,7 @@ impl Agent {
             options,
             learning_state,
             loaded_skills: HashSet::new(),
+            last_input: None,
         })
     }
 
@@ -406,6 +409,41 @@ impl Agent {
 
     pub fn cwd(&self) -> &std::path::Path {
         &self.cwd
+    }
+
+    pub fn last_input(&self) -> Option<&str> {
+        self.last_input.as_deref()
+    }
+
+    /// Re-runs the most recent user prompt as a fresh turn (`/retry`).
+    pub async fn retry_last(&mut self, callbacks: &dyn AgentCallbacks) -> Result<TurnResult> {
+        let input = self
+            .last_input
+            .clone()
+            .ok_or_else(|| anyhow!("nothing to retry yet — no user turn in this session"))?;
+        self.run_turn(&input, callbacks).await
+    }
+
+    /// Removes the most recent user exchange from the live history and
+    /// the store (`/undo`). Learning events from that turn are kept:
+    /// they describe what was learned, not what was said.
+    pub fn undo_last_turn(&mut self) -> Result<usize> {
+        let removed = self.sessions.delete_last_exchange(&self.session.id)?;
+        if removed > 0 {
+            let active = self.sessions.load_active_history(&self.session.id)?;
+            self.history.clear();
+            if let Some(summary) = active.summary {
+                self.history.push(summary_message(&summary));
+            }
+            self.history.extend(active.messages);
+            self.last_input = self
+                .history
+                .iter()
+                .rev()
+                .find(|m| m.role == Role::User)
+                .map(|m| m.content.clone());
+        }
+        Ok(removed)
     }
 
     pub fn config(&self) -> &Config {
@@ -514,6 +552,7 @@ impl Agent {
             .usage_totals(&self.session.id)
             .map(|totals| totals.prompt_tokens + totals.completion_tokens)
             .unwrap_or(0);
+        self.last_input = Some(input.to_string());
         let turn_id = new_id("turn");
         let user_message = Message::user(input);
         self.sessions
@@ -1163,6 +1202,34 @@ mod tests {
         assert!(!token_budget_exceeded(&usage, 0));
         assert!(!token_budget_exceeded(&usage, 12));
         assert!(token_budget_exceeded(&usage, 11));
+    }
+
+    #[tokio::test]
+    async fn undo_removes_last_exchange_and_retry_reruns() {
+        let (_tmp, cfg, paths, mock, work) = setup(vec![
+            text_response("one"),
+            text_response("two"),
+            text_response("three"),
+        ]);
+        let mut agent = agent_with(cfg, &paths, &mock, &work, false);
+        agent
+            .run_turn("first", &RecordingCallbacks::default())
+            .await
+            .unwrap();
+        agent
+            .run_turn("second", &RecordingCallbacks::default())
+            .await
+            .unwrap();
+        assert_eq!(agent.last_input(), Some("second"));
+        let removed = agent.undo_last_turn().unwrap();
+        assert!(removed >= 2, "removed {removed}");
+        assert_eq!(agent.last_input(), Some("first"));
+        let retried = agent
+            .retry_last(&RecordingCallbacks::default())
+            .await
+            .unwrap();
+        assert_eq!(retried.text, "three");
+        assert_eq!(agent.last_input(), Some("first"));
     }
 
     #[tokio::test]

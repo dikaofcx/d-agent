@@ -901,16 +901,30 @@ impl SessionStore {
     }
 
     pub fn insights(&self) -> Result<Insights> {
+        self.insights_since(None)
+    }
+
+    /// Aggregates, optionally restricted to the last `days` days
+    /// (`None`/`0` = all time). Cutoff compares RFC3339 strings
+    /// lexicographically, which matches their chronological order.
+    pub fn insights_since(&self, days: Option<u32>) -> Result<Insights> {
+        let cutoff = match days {
+            Some(days) if days > 0 => (Utc::now() - chrono::Duration::days(days as i64))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            _ => String::new(),
+        };
         let conn = self.conn.lock().unwrap();
-        let sessions = scalar(
-            &conn,
-            "SELECT COUNT(*) FROM sessions WHERE platform NOT IN ('review')",
+        let scalar_since = |sql: &str| -> Result<i64> {
+            Ok(conn.query_row(sql, params![cutoff], |row| row.get(0))?)
+        };
+        let sessions = scalar_since(
+            "SELECT COUNT(*) FROM sessions WHERE platform NOT IN ('review') AND created_at >= ?1",
         )? as u64;
-        let messages = scalar(&conn, "SELECT COUNT(*) FROM messages")? as u64;
+        let messages = scalar_since("SELECT COUNT(*) FROM messages WHERE created_at >= ?1")? as u64;
         let (turns, prompt, completion, tools): (i64, i64, i64, i64) = conn.query_row(
             "SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0),
-                    COALESCE(SUM(tool_calls),0) FROM turn_metrics",
-            [],
+                    COALESCE(SUM(tool_calls),0) FROM turn_metrics WHERE created_at >= ?1",
+            params![cutoff],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
         // Aggregate in SQLite instead of parsing every review detail in Rust.
@@ -918,8 +932,8 @@ impl SessionStore {
         let (review_prompt_tokens, review_completion_tokens): (i64, i64) = conn.query_row(
             "SELECT COALESCE(SUM(json_extract(detail,'$.prompt_tokens')),0),
                     COALESCE(SUM(json_extract(detail,'$.completion_tokens')),0)
-             FROM learning_events WHERE kind='review' AND detail IS NOT NULL",
-            [],
+             FROM learning_events WHERE kind='review' AND detail IS NOT NULL AND created_at >= ?1",
+            params![cutoff],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let review_prompt_tokens = review_prompt_tokens.max(0) as u64;
@@ -931,26 +945,53 @@ impl SessionStore {
             prompt_tokens: prompt as u64,
             completion_tokens: completion as u64,
             tool_calls: tools as u64,
-            reviews: scalar(
-                &conn,
-                "SELECT COUNT(*) FROM learning_events WHERE kind='review'",
+            reviews: scalar_since(
+                "SELECT COUNT(*) FROM learning_events WHERE kind='review' AND created_at >= ?1",
             )? as u64,
-            facts_saved: scalar(
-                &conn,
-                "SELECT COUNT(*) FROM learning_events WHERE kind LIKE 'memory_%'",
+            facts_saved: scalar_since(
+                "SELECT COUNT(*) FROM learning_events WHERE kind LIKE 'memory_%' AND created_at >= ?1",
             )? as u64,
-            skills_created: scalar(
-                &conn,
-                "SELECT COUNT(*) FROM learning_events WHERE kind='skill_create'",
+            skills_created: scalar_since(
+                "SELECT COUNT(*) FROM learning_events WHERE kind='skill_create' AND created_at >= ?1",
             )? as u64,
-            skills_patched: scalar(
-                &conn,
-                "SELECT COUNT(*) FROM learning_events WHERE kind IN ('skill_patch','skill_update')",
+            skills_patched: scalar_since(
+                "SELECT COUNT(*) FROM learning_events WHERE kind IN ('skill_patch','skill_update') AND created_at >= ?1",
             )? as u64,
-            skill_uses: scalar(&conn, "SELECT COALESCE(SUM(uses),0) FROM skill_usage")? as u64,
+            skill_uses: scalar_since(
+                "SELECT COALESCE(SUM(uses),0) FROM skill_usage WHERE last_used >= ?1",
+            )? as u64,
             review_prompt_tokens,
             review_completion_tokens,
         })
+    }
+
+    /// Deletes the most recent user exchange (the last user message and
+    /// everything after it) plus its turn metric. Returns messages removed.
+    pub fn delete_last_exchange(&self, session_id: &str) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let cut: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM messages WHERE session_id=?1 AND role='user' ORDER BY id DESC LIMIT 1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(cut) = cut else {
+            return Ok(0);
+        };
+        let _ = conn.execute(
+            "DELETE FROM messages_plain_search WHERE session_id=?1 AND message_id>=?2",
+            params![session_id, cut],
+        );
+        let removed = conn.execute(
+            "DELETE FROM messages WHERE session_id=?1 AND id>=?2",
+            params![session_id, cut],
+        )?;
+        let _ = conn.execute(
+            "DELETE FROM turn_metrics WHERE id = (SELECT id FROM turn_metrics WHERE session_id=?1 ORDER BY id DESC LIMIT 1)",
+            params![session_id],
+        );
+        Ok(removed)
     }
 
     pub fn bump_skill_view(&self, name: &str) -> Result<()> {
@@ -1084,10 +1125,6 @@ impl SessionStore {
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
-}
-
-fn scalar(conn: &Connection, sql: &str) -> rusqlite::Result<i64> {
-    conn.query_row(sql, [], |row| row.get(0))
 }
 
 fn build_fts_query(query: &str) -> String {

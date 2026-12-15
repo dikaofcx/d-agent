@@ -7,6 +7,7 @@
 //! duplicating implementations.
 
 pub mod browser;
+pub mod cron_tool;
 pub mod delegate;
 pub mod files;
 pub mod git;
@@ -234,6 +235,7 @@ impl ToolRegistry {
         // Media (vision / image / audio) against the active provider.
         registry.add(Arc::new(media::VisionTool));
         registry.add(Arc::new(media::GenerateImageTool));
+        registry.add(Arc::new(media::EditImageTool));
         registry.add(Arc::new(media::TranscribeAudioTool));
         registry.add(Arc::new(media::SpeakTextTool));
         // Learning.
@@ -248,6 +250,7 @@ impl ToolRegistry {
         registry.add(Arc::new(session_search::SessionSearchTool));
         registry.add(Arc::new(session_search::SessionReadTool));
         registry.add(Arc::new(todo::TodoTool));
+        registry.add(Arc::new(cron_tool::CronTool));
         registry.add(Arc::new(delegate::DelegateTool));
 
         registry.apply_config(cfg);

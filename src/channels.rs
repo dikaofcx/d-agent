@@ -969,6 +969,350 @@ async fn slack_connect(
     Err(anyhow!("websocket closed"))
 }
 
+// ---------------------------------------------------------------- whatsapp
+
+const WHATSAPP_GRAPH: &str = "https://graph.facebook.com/v21.0";
+
+struct WaMessage {
+    from: String,
+    kind: String,
+    body: String,
+    caption: String,
+    media_id: Option<String>,
+}
+
+/// Extracts user messages from a Meta webhook payload of the shape
+/// `entry[].changes[].value.messages[]`. Status callbacks are ignored.
+fn parse_whatsapp_messages(payload: &Value) -> Vec<WaMessage> {
+    let mut out = Vec::new();
+    let Some(entries) = payload.get("entry").and_then(Value::as_array) else {
+        return out;
+    };
+    for entry in entries {
+        let Some(changes) = entry.get("changes").and_then(Value::as_array) else {
+            continue;
+        };
+        for change in changes {
+            let Some(messages) = change.pointer("/value/messages").and_then(Value::as_array) else {
+                continue;
+            };
+            for message in messages {
+                let from = message
+                    .get("from")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if from.is_empty() {
+                    continue;
+                }
+                let kind = message
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("text")
+                    .to_string();
+                let body = message
+                    .pointer("/text/body")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let caption = message
+                    .pointer("/image/caption")
+                    .or_else(|| message.pointer("/document/caption"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let media_id = ["image", "audio", "document", "video"]
+                    .iter()
+                    .find_map(|field| {
+                        message
+                            .pointer(&format!("/{field}/id"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    });
+                if body.is_empty() && caption.is_empty() && media_id.is_none() {
+                    continue;
+                }
+                out.push(WaMessage {
+                    from,
+                    kind,
+                    body,
+                    caption,
+                    media_id,
+                });
+            }
+        }
+    }
+    out
+}
+
+async fn whatsapp_download_media(
+    client: &reqwest::Client,
+    token: &str,
+    media_id: &str,
+) -> Result<Vec<u8>> {
+    let meta: Value = client
+        .get(format!("{WHATSAPP_GRAPH}/{media_id}"))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .map_err(|e| anyhow!("media lookup: {e}"))?
+        .json()
+        .await
+        .map_err(|e| anyhow!("media lookup parse: {e}"))?;
+    let url = meta
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("media lookup returned no url: {meta}"))?;
+    let bytes = client
+        .get(url)
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .map_err(|e| anyhow!("media download: {e}"))?
+        .bytes()
+        .await
+        .map_err(|e| anyhow!("media download read: {e}"))?;
+    Ok(bytes.to_vec())
+}
+
+async fn whatsapp_send(
+    client: &reqwest::Client,
+    token: &str,
+    phone_number_id: &str,
+    to: &str,
+    text: &str,
+) {
+    for chunk in text_chunks(text, 4000) {
+        let resp = client
+            .post(format!("{WHATSAPP_GRAPH}/{phone_number_id}/messages"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({
+                "messaging_product": "whatsapp",
+                "to": to,
+                "type": "text",
+                "text": {"body": chunk}
+            }))
+            .send()
+            .await;
+        match resp {
+            Ok(resp) if resp.status().is_success() => {}
+            Ok(resp) => eprintln!("whatsapp: send HTTP {}", resp.status()),
+            Err(err) => eprintln!("whatsapp: send failed: {err}"),
+        }
+    }
+}
+
+pub struct WhatsappOptions {
+    pub host: String,
+    pub port: u16,
+    pub phone_number_id: String,
+    pub token: String,
+    pub verify_token: String,
+    pub app_secret: String,
+}
+
+#[derive(Clone)]
+struct WhatsappState {
+    runtime: ChannelRuntime,
+    phone_number_id: String,
+    token: String,
+    verify_token: String,
+    app_secret: String,
+    allowed: Vec<String>,
+}
+
+/// WhatsApp Cloud API webhook channel: Meta POSTs events to
+/// `/webhook/whatsapp`, the agent answers via the Graph API. GET on the
+/// same path completes Meta's verify handshake.
+pub async fn run_whatsapp(cfg: Config, paths: Paths, options: WhatsappOptions) -> Result<()> {
+    let allowed = cfg.channels.whatsapp_allowed_users.clone();
+    let state = WhatsappState {
+        runtime: ChannelRuntime::new(cfg, paths),
+        phone_number_id: options.phone_number_id.clone(),
+        token: options.token,
+        verify_token: options.verify_token,
+        app_secret: options.app_secret,
+        allowed,
+    };
+    let app = Router::new()
+        .route(
+            "/webhook/whatsapp",
+            get(whatsapp_verify).post(whatsapp_webhook),
+        )
+        .with_state(state);
+    let addr = format!("{}:{}", options.host, options.port);
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .with_context(|| format!("binding WhatsApp webhook on {addr}"))?;
+    eprintln!(
+        "d-agent WhatsApp channel listening on http://{addr}/webhook/whatsapp \
+         (point your Meta app webhook here; requires public HTTPS)"
+    );
+    axum::serve(listener, app)
+        .await
+        .map_err(|e| anyhow!("WhatsApp webhook stopped: {e}"))
+}
+
+async fn whatsapp_verify(
+    State(state): State<WhatsappState>,
+    query: axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl axum::response::IntoResponse {
+    let mode_ok = query
+        .get("hub.mode")
+        .map(|m| m == "subscribe")
+        .unwrap_or(false);
+    let token_ok = state.verify_token.is_empty()
+        || query
+            .get("hub.verify_token")
+            .map(|t| t == &state.verify_token)
+            .unwrap_or(false);
+    if mode_ok && token_ok {
+        let challenge = query.get("hub.challenge").cloned().unwrap_or_default();
+        (axum::http::StatusCode::OK, challenge)
+    } else {
+        (axum::http::StatusCode::FORBIDDEN, String::new())
+    }
+}
+
+async fn whatsapp_webhook(
+    State(state): State<WhatsappState>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if !state.app_secret.is_empty() {
+        let provided = headers
+            .get("x-hub-signature-256")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let expected = format!(
+            "sha256={}",
+            crate::util::hex_lower(&crate::util::hmac_sha256(
+                state.app_secret.as_bytes(),
+                &body
+            ))
+        );
+        if provided != expected {
+            return (axum::http::StatusCode::UNAUTHORIZED, "bad signature").into_response();
+        }
+    }
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(_) => return (axum::http::StatusCode::BAD_REQUEST, "invalid JSON").into_response(),
+    };
+    let client = match http_client() {
+        Ok(client) => client,
+        Err(err) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{err:#}"),
+            )
+                .into_response()
+        }
+    };
+    for message in parse_whatsapp_messages(&payload) {
+        if !state.allowed.is_empty() && !state.allowed.iter().any(|a| a == &message.from) {
+            eprintln!("whatsapp: ignoring sender {} (not allowed)", message.from);
+            continue;
+        }
+        let mut prompt = message.body.clone();
+        if let Some(media_id) = &message.media_id {
+            match whatsapp_download_media(&client, &state.token, media_id).await {
+                Ok(bytes) => {
+                    if message.kind == "audio" {
+                        let model = state.runtime.cfg.media.transcription_model.clone();
+                        let transcript = match crate::tools::media::endpoint_for_config(
+                            &state.runtime.cfg,
+                            Some(&model),
+                        ) {
+                            Ok(ep) => crate::tools::media::transcribe_upload(
+                                &ep,
+                                &model,
+                                "audio.ogg",
+                                "audio/ogg",
+                                &bytes,
+                                None,
+                            )
+                            .await
+                            .ok(),
+                            Err(_) => None,
+                        };
+                        prompt = match transcript {
+                            Some(text) => format!("[voice note transcript] {text}"),
+                            None => {
+                                "[voice note could not be transcribed — ask the user to type it]"
+                                    .into()
+                            }
+                        };
+                    } else {
+                        let ext = if message.kind == "image" {
+                            "jpg"
+                        } else {
+                            "bin"
+                        };
+                        match save_incoming(
+                            &state.runtime,
+                            &format!("wa-{}-{}.{}", message.from, media_id, ext),
+                            &bytes,
+                        ) {
+                            Ok(path) => {
+                                let note = if message.kind == "image" {
+                                    format!(
+                                        "[image saved at {} — use the vision tool on it if asked]\n\n{}",
+                                        path.display(),
+                                        message.caption
+                                    )
+                                } else {
+                                    format!(
+                                        "[file saved at {}]\n\n{}",
+                                        path.display(),
+                                        message.caption
+                                    )
+                                };
+                                prompt = note;
+                            }
+                            Err(_) => {
+                                prompt = format!(
+                                    "[media download succeeded but could not be saved]\n\n{}",
+                                    message.caption
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("whatsapp: media download failed: {err:#}");
+                    prompt = format!(
+                        "[media download failed]\n\n{}",
+                        if message.body.is_empty() {
+                            message.caption.clone()
+                        } else {
+                            message.body.clone()
+                        }
+                    );
+                }
+            }
+        }
+        if prompt.trim().is_empty() {
+            continue;
+        }
+        let key = format!("whatsapp:{}", message.from);
+        let reply = match state.runtime.handle(&key, "whatsapp", &prompt).await {
+            Ok(reply) => reply,
+            Err(err) => format!("error: {err:#}"),
+        };
+        whatsapp_send(
+            &client,
+            &state.token,
+            &state.phone_number_id,
+            &message.from,
+            &reply,
+        )
+        .await;
+    }
+    (axum::http::StatusCode::OK, "EVENT_RECEIVED").into_response()
+}
+
 // ------------------------------------------------------------------- webhook
 
 #[derive(Debug, Deserialize)]
@@ -1100,6 +1444,25 @@ mod tests {
             }}
         });
         assert!(parse_slack_message(&bot).is_none());
+    }
+
+    #[test]
+    fn whatsapp_payload_parses_text_and_image() {
+        let payload = json!({
+            "object": "whatsapp_business_account",
+            "entry": [{"changes": [{"value": {
+                "messages": [
+                    {"from": "15551234567", "type": "text", "text": {"body": "hello"}},
+                    {"from": "15551234567", "type": "image", "image": {"id": "m1", "caption": "look"}}
+                ],
+                "statuses": [{"id": "wamid.1", "status": "delivered"}]
+            }}]}]
+        });
+        let messages = parse_whatsapp_messages(&payload);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].body, "hello");
+        assert_eq!(messages[1].media_id.as_deref(), Some("m1"));
+        assert_eq!(messages[1].caption, "look");
     }
 
     #[test]

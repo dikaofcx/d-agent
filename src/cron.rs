@@ -76,6 +76,8 @@ pub enum CronSchedule {
     Every { secs: u64 },
     /// Fire once a day at a local `HH:MM`.
     Daily { at: String },
+    /// Five-field cron expression (`minute hour dom month dow`).
+    Cron { expr: String },
 }
 
 impl CronSchedule {
@@ -88,6 +90,7 @@ impl CronSchedule {
                 Ok(())
             }
             Self::Daily { at } => parse_daily(at).map(|_| ()),
+            Self::Cron { expr } => CronExpr::parse(expr).map(|_| ()),
         }
     }
 
@@ -103,7 +106,142 @@ impl CronSchedule {
                 }
             }
             Self::Daily { at } => format!("daily at {at}"),
+            Self::Cron { expr } => format!("cron {expr}"),
         }
+    }
+}
+
+/// Parsed five-field cron expression (`minute hour dom month dow`).
+#[derive(Debug, Clone)]
+pub struct CronExpr {
+    minutes: Vec<bool>,
+    hours: Vec<bool>,
+    dom: Vec<bool>,
+    months: Vec<bool>,
+    dow: Vec<bool>,
+    dom_star: bool,
+    dow_star: bool,
+}
+
+fn parse_cron_field(
+    field: &str,
+    min: u32,
+    max: u32,
+    normalize_sunday: bool,
+) -> Result<(Vec<bool>, bool)> {
+    let size = (max - min + 1) as usize;
+    let mut values = vec![false; size];
+    let star = field.trim() == "*";
+    for part in field.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            bail!("empty cron field component in '{field}'");
+        }
+        let (range, step) = match part.split_once('/') {
+            Some((range, step_raw)) => {
+                let step: u32 = step_raw
+                    .parse()
+                    .map_err(|_| anyhow!("invalid cron step '{step_raw}'"))?;
+                if step == 0 {
+                    bail!("cron step must be at least 1");
+                }
+                (range, step)
+            }
+            None => (part, 1),
+        };
+        let (lo, hi) = if range == "*" {
+            (min, max)
+        } else if let Some((a, b)) = range.split_once('-') {
+            let lo: u32 = a.parse().map_err(|_| anyhow!("invalid cron value '{a}'"))?;
+            let hi: u32 = b.parse().map_err(|_| anyhow!("invalid cron value '{b}'"))?;
+            (lo, hi)
+        } else {
+            let value: u32 = range
+                .parse()
+                .map_err(|_| anyhow!("invalid cron value '{range}'"))?;
+            (value, value)
+        };
+        if lo < min || hi > max || lo > hi {
+            bail!("cron value out of range {min}-{max}: '{part}'");
+        }
+        let mut value = lo;
+        while value <= hi {
+            let normalized = if normalize_sunday && value == 7 {
+                0
+            } else {
+                value
+            };
+            if normalized >= min && normalized < min + size as u32 {
+                values[(normalized - min) as usize] = true;
+            }
+            value += step;
+        }
+    }
+    Ok((values, star))
+}
+
+impl CronExpr {
+    pub fn parse(expr: &str) -> Result<Self> {
+        let fields: Vec<&str> = expr.split_whitespace().collect();
+        if fields.len() != 5 {
+            bail!(
+                "cron expression needs 5 fields (minute hour day-of-month month day-of-week): '{expr}'"
+            );
+        }
+        let (minutes, _) = parse_cron_field(fields[0], 0, 59, false)?;
+        let (hours, _) = parse_cron_field(fields[1], 0, 23, false)?;
+        let (dom, dom_star) = parse_cron_field(fields[2], 1, 31, false)?;
+        let (months, _) = parse_cron_field(fields[3], 1, 12, false)?;
+        let (dow_raw, dow_star) = parse_cron_field(fields[4], 0, 7, true)?;
+        let mut dow = vec![false; 7];
+        for (index, present) in dow_raw.iter().enumerate() {
+            if *present {
+                dow[index % 7] = true;
+            }
+        }
+        Ok(Self {
+            minutes,
+            hours,
+            dom,
+            months,
+            dow,
+            dom_star,
+            dow_star,
+        })
+    }
+
+    pub fn matches(&self, now: &DateTime<Local>) -> bool {
+        use chrono::{Datelike, Timelike};
+        if !self.minutes[now.minute() as usize]
+            || !self.hours[now.hour() as usize]
+            || !self.months[(now.month() - 1) as usize]
+        {
+            return false;
+        }
+        let dom_match = self.dom[(now.day() - 1) as usize];
+        let dow_match = self.dow[now.weekday().num_days_from_sunday() as usize];
+        if self.dom_star && self.dow_star {
+            true
+        } else if self.dom_star {
+            dow_match
+        } else if self.dow_star {
+            dom_match
+        } else {
+            dom_match || dow_match
+        }
+    }
+
+    /// First matching minute strictly after `now`, scanning up to a year.
+    pub fn next_after(&self, now: DateTime<Local>) -> Option<DateTime<Local>> {
+        use chrono::Timelike;
+        let mut cursor = now.with_second(0)?.with_nanosecond(0)? + ChronoDuration::minutes(1);
+        for _ in 0..527_040 {
+            if self.matches(&cursor) {
+                return Some(cursor);
+            }
+            cursor += ChronoDuration::minutes(1);
+        }
+        None
     }
 }
 
@@ -194,6 +332,21 @@ impl CronJob {
                     Some(last) => last < target,
                 }
             }
+            CronSchedule::Cron { expr } => {
+                let Ok(parsed) = CronExpr::parse(expr) else {
+                    return false;
+                };
+                if !parsed.matches(&now) {
+                    return false;
+                }
+                // Fire at most once per matching minute.
+                use chrono::Timelike;
+                let minute_start = now.with_second(0).and_then(|t| t.with_nanosecond(0));
+                match (last, minute_start) {
+                    (Some(last), Some(start)) => last < start,
+                    _ => true,
+                }
+            }
         }
     }
 
@@ -215,6 +368,10 @@ impl CronJob {
                 } else {
                     today + ChronoDuration::days(1)
                 })
+            }
+            CronSchedule::Cron { expr } => {
+                let parsed = CronExpr::parse(expr).ok()?;
+                parsed.next_after(now)
             }
         }
     }
@@ -426,5 +583,64 @@ mod tests {
             CronSchedule::Daily { at: "23:15".into() }.label(),
             "daily at 23:15"
         );
+    }
+    #[test]
+    fn cron_expression_matches_weekday_mornings() {
+        let parsed = CronExpr::parse("0 9 * * 1-5").unwrap();
+        // 2026-12-07 is a Monday; 2026-12-05 is a Saturday.
+        let monday = Local
+            .with_ymd_and_hms(2026, 12, 7, 9, 0, 0)
+            .single()
+            .unwrap();
+        let saturday = Local
+            .with_ymd_and_hms(2026, 12, 5, 9, 0, 0)
+            .single()
+            .unwrap();
+        assert!(parsed.matches(&monday));
+        assert!(!parsed.matches(&saturday));
+        let off_hour = Local
+            .with_ymd_and_hms(2026, 12, 7, 10, 0, 0)
+            .single()
+            .unwrap();
+        assert!(!parsed.matches(&off_hour));
+        let next = parsed.next_after(saturday).unwrap();
+        assert_eq!(next, monday);
+    }
+
+    #[test]
+    fn cron_expression_step_and_lists() {
+        let parsed = CronExpr::parse("*/15 9,17 * * *").unwrap();
+        let t = Local
+            .with_ymd_and_hms(2026, 12, 7, 17, 30, 0)
+            .single()
+            .unwrap();
+        assert!(parsed.matches(&t));
+        let t2 = Local
+            .with_ymd_and_hms(2026, 12, 7, 17, 31, 0)
+            .single()
+            .unwrap();
+        assert!(!parsed.matches(&t2));
+    }
+
+    #[test]
+    fn cron_expression_rejects_garbage() {
+        assert!(CronExpr::parse("0 9 * *").is_err());
+        assert!(CronExpr::parse("99 9 * * *").is_err());
+        assert!(CronExpr::parse("0 9 * * mon").is_err());
+        assert!(CronExpr::parse("*/0 9 * * *").is_err());
+    }
+
+    #[test]
+    fn cron_schedule_variant_is_due_once_per_minute() {
+        let mut job = job(CronSchedule::Cron {
+            expr: "0 9 * * *".into(),
+        });
+        let t = Local
+            .with_ymd_and_hms(2026, 12, 7, 9, 0, 30)
+            .single()
+            .unwrap();
+        assert!(job.is_due(t));
+        job.last_run = Some(t.to_rfc3339());
+        assert!(!job.is_due(t));
     }
 }

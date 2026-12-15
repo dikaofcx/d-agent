@@ -43,14 +43,14 @@ differs. It is not a claim of 100% feature parity.
 | Session fork | ✅ | `sessions fork <id> --at N` copies a prefix into a child session |
 | Library embedding | ✅ | `d_agent` lib with callbacks and provider injection |
 | MCP client | ✅ | stdio and Streamable HTTP (JSON or SSE bodies) servers as `mcp__*` tools; `tools/list` + `tools/call` |
-| Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ⚠️ | Telegram long-poll (text, voice-note transcription, photo/document intake), Discord gateway, Slack Socket Mode, and a generic HTTP webhook ship (`d-agent channels`); WhatsApp/Signal adapters do not |
+| Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ⚠️ | Telegram long-poll (text, voice-note transcription, photo/document intake), Discord gateway, Slack Socket Mode, WhatsApp Cloud API webhook (HMAC-verified, voice/image intake), and a generic HTTP webhook ship (`d-agent channels`); Signal does not |
 | Web UI | ⚠️ | minimal self-contained chat page served by the gateway at `/ui` (not a desktop app) |
 | Image generation / editing | ⚠️ | `generate_image` tool (OpenAI-compatible `/images/generations`); no editing/inpainting |
 | Browser automation | ⚠️ | `browser` tool: legacy dump-dom/screenshot modes plus persistent CDP sessions (navigate/text/screenshot/evaluate/click/type) against local Chromium or `media.browser_cdp_url`; no cloud-browser (Browser Use) backend |
 | Voice / STT / TTS | ⚠️ | `transcribe_audio` + `speak_text` tools via the provider's OpenAI-compatible audio endpoints; no live voice-call handling |
 | Native mobile/desktop app | ❌ | not implemented |
 | Multi-machine sync | ❌ | state is local to a D Agent home/profile |
-| Scheduled/cron automations | ✅ | `d-agent cron`: interval or daily prompts, `tick` and `daemon` (with `--pidfile` + Ctrl+C clean shutdown), per-job lock with stale-lock recovery |
+| Scheduled/cron automations | ✅ | `d-agent cron`: interval, daily, or 5-field cron-expression prompts, `tick` and `daemon` (with `--pidfile` + Ctrl+C clean shutdown), per-job lock with stale-lock recovery, result delivery, and an agent-facing `cron` tool |
 | Offline docs search | ✅ | `d-agent docs search <term>` over embedded Markdown |
 | Repo symbol map | ✅ | `symbols` tool + `d-agent symbols`: cached regex definition index (fn/class/struct/…) |
 | Session token/cost budgets | ✅ | `limits.max_tokens_per_session`, `max_cost_usd_per_session` + `price_usd_per_mtok` estimates |

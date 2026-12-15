@@ -305,45 +305,165 @@ impl GenerateImageTool {
             body["size"] = json!(size);
         }
         let value = post_json(&ep, "images/generations", body).await?;
-        let first = value
-            .pointer("/data/0")
-            .ok_or_else(|| anyhow!("image response had no data[0]: {value}"))?
-            .clone();
-        if let Some(b64) = first.get("b64_json").and_then(Value::as_str) {
-            let bytes = base64_decode(b64)?;
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).ok();
+        let written = save_first_image(&value, &target).await?;
+        Ok(format!(
+            "Saved generated image ({written} bytes) to {}",
+            target.display()
+        ))
+    }
+}
+
+/// Saves `data[0]` (base64 or URL) from an OpenAI images response.
+/// Returns the number of bytes written.
+pub(crate) async fn save_first_image(value: &Value, target: &Path) -> Result<usize> {
+    let first = value
+        .pointer("/data/0")
+        .ok_or_else(|| anyhow!("image response had no data[0]: {value}"))?
+        .clone();
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    if let Some(b64) = first.get("b64_json").and_then(Value::as_str) {
+        let bytes = base64_decode(b64)?;
+        std::fs::write(target, &bytes).with_context(|| format!("writing {}", target.display()))?;
+        return Ok(bytes.len());
+    }
+    if let Some(url) = first.get("url").and_then(Value::as_str) {
+        let bytes = client()?
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| anyhow!("downloading generated image: {e}"))?
+            .bytes()
+            .await
+            .map_err(|e| anyhow!("reading generated image: {e}"))?;
+        std::fs::write(target, &bytes).with_context(|| format!("writing {}", target.display()))?;
+        return Ok(bytes.len());
+    }
+    Err(anyhow!(
+        "image response contained neither b64_json nor url: {value}"
+    ))
+}
+
+pub struct EditImageTool;
+
+#[async_trait]
+impl Tool for EditImageTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema::new(
+            "edit_image",
+            "Edit an existing image with a text instruction via the active provider's              images/edits endpoint. The source image is uploaded; the result is saved locally.",
+            object_schema(
+                json!({
+                    "path": {"type": "string", "description": "Source image file to edit."},
+                    "prompt": {"type": "string", "description": "Edit instruction, e.g. 'make the sky sunset-orange'."},
+                    "out": {"type": "string", "description": "Destination file (default: <source-stem>-edited.png)."},
+                    "model": {"type": "string", "description": "Optional image model id (default: media.image_model)."}
+                }),
+                &["path", "prompt"],
+            ),
+        )
+    }
+
+    fn toolset(&self) -> &'static str {
+        "media"
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
+        match self.run(&args, ctx).await {
+            Ok(out) => ToolResult::ok(out),
+            Err(err) => ToolResult::error(format!("{err:#}")),
+        }
+    }
+}
+
+impl EditImageTool {
+    async fn run(&self, args: &Value, ctx: &ToolContext) -> Result<String> {
+        let raw_path = args
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("path is required"))?;
+        let prompt = args
+            .get("prompt")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| anyhow!("prompt is required"))?;
+        let source = resolve_path(&ctx.cwd, raw_path)?;
+        let target = match args.get("out").and_then(Value::as_str) {
+            Some(p) if !p.trim().is_empty() => resolve_path(&ctx.cwd, p)?,
+            _ => {
+                let stem = source
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("image");
+                source.with_file_name(format!("{stem}-edited.png"))
             }
-            std::fs::write(&target, &bytes)
-                .with_context(|| format!("writing {}", target.display()))?;
-            return Ok(format!(
-                "Saved generated image ({} bytes) to {}",
-                bytes.len(),
-                target.display()
+        };
+        if !ctx.approve(&format!(
+            "Edit image '{}' ({} -> {})?",
+            crate::util::truncate_chars(prompt, 120),
+            source.display(),
+            target.display()
+        )) {
+            return Err(anyhow!("image edit rejected by approval policy"));
+        }
+        let bytes = read_capped(&source, 25 * 1024 * 1024)?;
+        let model = args
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| ctx.cfg.media.image_model.clone());
+        let ep = endpoint(ctx, Some(&model))?;
+        let url = format!("{}/images/edits", ep.base_url.trim_end_matches('/'));
+        let boundary = format!("dagent{}", crate::util::new_id("b"));
+        let file_name = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image.png");
+        let mut body: Vec<u8> = Vec::new();
+        for (name, value) in [("model", model.as_str()), ("prompt", prompt), ("n", "1")] {
+            body.extend_from_slice(
+                format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+                    .as_bytes(),
+            );
+        }
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{file_name}\"\r\nContent-Type: {}\r\n\r\n",
+                mime_for(&source)
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let resp = client()?
+            .post(&url)
+            .headers(ep.headers.clone())
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| anyhow!("POST {url}: {e}"))?;
+        let status = resp.status();
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| anyhow!("reading {url} response: {e}"))?;
+        if !status.is_success() {
+            return Err(anyhow!(
+                "{url} returned HTTP {status}: {}",
+                crate::util::truncate_chars(&text, 800)
             ));
         }
-        if let Some(url) = first.get("url").and_then(Value::as_str) {
-            let bytes = client()?
-                .get(url)
-                .send()
-                .await
-                .map_err(|e| anyhow!("downloading generated image: {e}"))?
-                .bytes()
-                .await
-                .map_err(|e| anyhow!("reading generated image: {e}"))?;
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).ok();
-            }
-            std::fs::write(&target, &bytes)
-                .with_context(|| format!("writing {}", target.display()))?;
-            return Ok(format!(
-                "Saved generated image ({} bytes) to {} (from {url})",
-                bytes.len(),
-                target.display()
-            ));
-        }
-        Err(anyhow!(
-            "image response contained neither b64_json nor url: {value}"
+        let value: Value =
+            serde_json::from_str(&text).map_err(|e| anyhow!("{url} returned non-JSON ({e})"))?;
+        let written = save_first_image(&value, &target).await?;
+        Ok(format!(
+            "Saved edited image ({written} bytes) to {}",
+            target.display()
         ))
     }
 }

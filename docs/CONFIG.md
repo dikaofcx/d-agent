@@ -275,6 +275,11 @@ call the active provider's OpenAI-compatible endpoints.
 | `slack_app_token_env` | `"SLACK_APP_TOKEN"` | env var for the Socket Mode app token (`xapp-...`) |
 | `slack_bot_token_env` | `"SLACK_BOT_TOKEN"` | env var for the Slack bot token (`xoxb-...`) |
 | `slack_allowed_users` | `[]` | Slack user ids allowed to drive the bot |
+| `whatsapp_token_env` | `"WHATSAPP_TOKEN"` | env var for the WhatsApp Cloud API token |
+| `whatsapp_verify_token_env` | `"WHATSAPP_VERIFY_TOKEN"` | env var for the Meta webhook verify token |
+| `whatsapp_app_secret_env` | `"WHATSAPP_APP_SECRET"` | env var for HMAC signature checks (empty disables) |
+| `whatsapp_phone_number_id` | `""` | Meta phone number id for replies |
+| `whatsapp_allowed_users` | `[]` | WhatsApp sender numbers allowed to drive the bot |
 
 ### `agent.personality`
 

@@ -182,6 +182,9 @@ enum Commands {
         /// Print the statistics as JSON.
         #[arg(long)]
         json: bool,
+        /// Only count the last N days (0/all = no filter).
+        #[arg(long)]
+        days: Option<u32>,
     },
     /// Show the chronological learning journal.
     Journey {
@@ -312,6 +315,16 @@ enum ChannelsCmd {
     },
     /// Discord bot gateway loop (token from channels.discord_token_env).
     Discord,
+    /// WhatsApp Cloud API webhook (Meta sends events here; public HTTPS required).
+    Whatsapp {
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 8644)]
+        port: u16,
+        /// Phone number id override (default: channels.whatsapp_phone_number_id).
+        #[arg(long = "phone-id")]
+        phone_id: Option<String>,
+    },
     /// Slack Socket Mode loop (app token + bot token from channels.*_env).
     Slack,
     /// Generic webhook: POST /webhook {chat_id, text} -> {text}.
@@ -402,8 +415,11 @@ enum CronCmd {
         #[arg(long)]
         prompt: String,
         /// Run every N seconds (for example 3600 for hourly).
-        #[arg(long, conflicts_with = "at")]
+        #[arg(long, conflicts_with_all = ["at", "cron"])]
         every: Option<u64>,
+        /// Five-field cron expression, e.g. "0 9 * * 1-5" (weekday mornings).
+        #[arg(long, conflicts_with = "at")]
+        cron: Option<String>,
         /// Run once a day at HH:MM local time.
         #[arg(long)]
         at: Option<String>,
@@ -499,6 +515,15 @@ enum SessionCmd {
         /// Write to a file instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Export every session into one trajectory JSONL file (batch training data).
+    ExportAll {
+        /// Output file (required).
+        #[arg(long)]
+        out: PathBuf,
+        /// Include internal learning-review sessions.
+        #[arg(long)]
+        all: bool,
     },
     /// Delete a session and its messages.
     Delete {
@@ -853,9 +878,9 @@ async fn run() -> Result<()> {
             }
             Ok(())
         }
-        Some(Commands::Insights { json }) => {
+        Some(Commands::Insights { json, days }) => {
             let store = SessionStore::open(&paths.state_db())?;
-            print_insights(&cfg, &store, json)
+            print_insights(&cfg, &store, json, days)
         }
         Some(Commands::Journey { limit, json }) => {
             let store = SessionStore::open(&paths.state_db())?;
@@ -1407,7 +1432,22 @@ async fn handle_slash(
             let limit = rest.parse::<usize>().unwrap_or(25).clamp(1, 200);
             print_journey(cfg, &SessionStore::open(&paths.state_db())?, limit, false)?;
         }
-        "insights" => print_insights(cfg, &SessionStore::open(&paths.state_db())?, false)?,
+        "insights" => {
+            let days = rest.parse::<u32>().ok().filter(|d| *d > 0);
+            print_insights(cfg, &SessionStore::open(&paths.state_db())?, false, days)?
+        }
+        "usage" => print_status(agent, paths)?,
+        "retry" => {
+            let callbacks = ConsoleCallbacks::new(cfg);
+            if let Err(err) = agent.retry_last(&callbacks).await {
+                eprintln!("retry error: {err:#}");
+            }
+        }
+        "undo" => match agent.undo_last_turn() {
+            Ok(0) => println!("Nothing to undo."),
+            Ok(n) => println!("Removed the last exchange ({n} message(s))."),
+            Err(err) => eprintln!("undo error: {err:#}"),
+        },
         "tools" => cmd_tools(cfg),
         "config" => {
             println!("Config: {}", paths.config_file().display());
@@ -1496,7 +1536,10 @@ fn print_help(cfg: &Config) {
     println!("  /refine            force a learning review on this session");
     println!("  /compact           summarize older context now");
     println!("  /journey [n]       recent learning events");
-    println!("  /insights          cumulative learning statistics");
+    println!("  /insights [days]   cumulative learning statistics (optional last-N-days filter)");
+    println!("  /usage             alias for /status");
+    println!("  /retry             re-run the last user prompt");
+    println!("  /undo              remove the last user exchange");
     println!("  /tools             available tools");
     println!("  /clear             clear the screen");
     println!("  /exit              quit");
@@ -1778,6 +1821,60 @@ async fn cmd_channels(cfg: &Config, paths: &Paths, cmd: ChannelsCmd) -> Result<(
                     )
                 })?;
             d_agent::channels::run_discord(cfg.clone(), paths.clone(), token).await
+        }
+        ChannelsCmd::Whatsapp {
+            host,
+            port,
+            phone_id,
+        } => {
+            let var = cfg.channels.whatsapp_token_env.clone();
+            let token = std::env::var(&var)
+                .ok()
+                .filter(|t| !t.trim().is_empty())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "no WhatsApp access token in env var {var}. Create a Meta app with the \
+                         WhatsApp product, add your number, and export its token."
+                    )
+                })?;
+            let phone_number_id = phone_id
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or_else(|| cfg.channels.whatsapp_phone_number_id.clone());
+            if phone_number_id.trim().is_empty() {
+                bail!(
+                    "no WhatsApp phone number id: pass --phone-id <id> or set \
+                     channels.whatsapp_phone_number_id in dagent.json"
+                );
+            }
+            let verify_token =
+                std::env::var(&cfg.channels.whatsapp_verify_token_env).unwrap_or_default();
+            let app_secret =
+                std::env::var(&cfg.channels.whatsapp_app_secret_env).unwrap_or_default();
+            if verify_token.is_empty() {
+                eprintln!(
+                    "warning: no verify token in {} — Meta's webhook handshake will accept any token",
+                    cfg.channels.whatsapp_verify_token_env
+                );
+            }
+            if app_secret.is_empty() {
+                eprintln!(
+                    "warning: no app secret in {} — X-Hub-Signature-256 checks are disabled",
+                    cfg.channels.whatsapp_app_secret_env
+                );
+            }
+            d_agent::channels::run_whatsapp(
+                cfg.clone(),
+                paths.clone(),
+                d_agent::channels::WhatsappOptions {
+                    host,
+                    port,
+                    phone_number_id,
+                    token,
+                    verify_token,
+                    app_secret,
+                },
+            )
+            .await
         }
         ChannelsCmd::Slack => {
             let app_var = cfg.channels.slack_app_token_env.clone();
@@ -2337,6 +2434,28 @@ fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
                 }
                 None => print!("{content}"),
             }
+            Ok(())
+        }
+        SessionCmd::ExportAll { out, all } => {
+            let sessions = store.list_sessions(10_000, all)?;
+            let mut combined = String::new();
+            for session in &sessions {
+                let messages = store.session_messages_all(&session.id)?;
+                combined.push_str(&export::to_trajectory(session, &messages)?);
+            }
+            if let Some(parent) = out.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)
+                        .with_context(|| format!("creating {}", parent.display()))?;
+                }
+            }
+            std::fs::write(&out, &combined)
+                .with_context(|| format!("writing {}", out.display()))?;
+            println!(
+                "Exported {} session(s) as trajectory JSONL to {}",
+                sessions.len(),
+                out.display()
+            );
             Ok(())
         }
         SessionCmd::Delete { id, yes } => {
@@ -2906,14 +3025,16 @@ async fn cmd_cron(cfg: &Config, paths: &Paths, cmd: CronCmd) -> Result<()> {
             at,
             cwd,
             deliver,
+            cron,
         } => {
             if let Some(target) = &deliver {
                 validate_deliver_target(target)?;
             }
-            let schedule = match (every, at) {
-                (Some(secs), _) => CronSchedule::Every { secs },
-                (None, Some(at)) => CronSchedule::Daily { at },
-                (None, None) => CronSchedule::Daily {
+            let schedule = match (every, at, cron) {
+                (Some(secs), _, _) => CronSchedule::Every { secs },
+                (None, Some(at), _) => CronSchedule::Daily { at },
+                (None, None, Some(expr)) => CronSchedule::Cron { expr },
+                (None, None, None) => CronSchedule::Daily {
                     at: "09:00".to_string(),
                 },
             };
@@ -3260,8 +3381,8 @@ fn print_journey(cfg: &Config, store: &SessionStore, limit: usize, json: bool) -
     Ok(())
 }
 
-fn print_insights(cfg: &Config, store: &SessionStore, json: bool) -> Result<()> {
-    let insights = store.insights()?;
+fn print_insights(cfg: &Config, store: &SessionStore, json: bool, days: Option<u32>) -> Result<()> {
+    let insights = store.insights_since(days)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&insights)?);
         return Ok(());
