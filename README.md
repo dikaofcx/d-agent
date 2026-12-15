@@ -617,9 +617,9 @@ Commands:
   (none)     full-screen TUI (default on a terminal)
   chat       line-based REPL, or one-shot with -p
   run        send one prompt, print the answer, exit (--json result, --jsonl stream, --stream tokens)
-  sessions   list | show | search | export | delete | fork
-  memory     show | add | remove | consolidate | path
-  skills     list | view | path | archive | install (URL or local file/dir)
+  sessions   list | show | search | recall | rewind | export | export-all | delete | fork
+  memory     show | add | search | remove | consolidate | path
+  skills     list | view | search | path | archive | install (URL or local file/dir)
   config     show | get | set | path
   provider   list | add | remove | test
   gateway    OpenAI-compatible HTTP/SSE server (+ /ui browser chat)

@@ -1247,6 +1247,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gateway_transcript_and_delete_roundtrip() {
+        let (provider_url, _seen, provider_task) = mock_openai().await;
+        let home = TempDir::new().unwrap();
+        let paths = Paths::discover(Some(home.path().to_path_buf()), Some("gw".into())).unwrap();
+        let server = start(
+            gateway_config(provider_url),
+            paths,
+            GatewayOptions {
+                host: "127.0.0.1".into(),
+                port: 0,
+                token: None,
+                cors: false,
+                max_concurrent: 16,
+                live_stream: false,
+                rate_limit_per_minute: 0,
+                token_cap_tokens: 0,
+                pidfile: None,
+            },
+        )
+        .await
+        .unwrap();
+        let base = format!("http://{}", server.addr);
+        let client = reqwest::Client::new();
+        let created: Value = client
+            .post(format!("{base}/v1/chat/completions"))
+            .json(&json!({
+                "model": "mock-model",
+                "messages": [{"role": "user", "content": "ping"}]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let session_id = created["d_agent_session_id"].as_str().unwrap().to_string();
+        assert!(!session_id.is_empty());
+
+        let transcript: Value = client
+            .get(format!("{base}/v1/sessions/{session_id}/messages"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(transcript["session_id"], session_id);
+        let text = transcript["messages"].to_string();
+        assert!(text.contains("ping"), "{text}");
+        assert!(text.contains("pong"), "{text}");
+
+        let deleted = client
+            .delete(format!("{base}/v1/sessions/{session_id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        let gone = client
+            .get(format!("{base}/v1/sessions/{session_id}/messages"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+        provider_task.abort();
+    }
+
+    #[tokio::test]
     async fn gateway_token_cap_returns_429_after_budget_spent() {
         // The mock provider reports 14 tokens per completion (12 + 2).
         let (provider_url, _seen, provider_task) = mock_openai().await;

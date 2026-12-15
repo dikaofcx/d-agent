@@ -470,6 +470,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/title", "show or rename this session: /title <text>"),
     ("/retry", "re-run the last user prompt"),
     ("/undo", "remove the last user exchange"),
+    ("/rewind", "rewind session to first N messages: /rewind <n>"),
     ("/commands", "list custom slash commands"),
     ("/tools", "list available tools"),
     ("/status", "show session status"),
@@ -1403,6 +1404,31 @@ impl App {
                         drop(agent);
                         self.push(EntryKind::Error, format!("{err:#}"));
                     }
+                }
+            }
+            "rewind" => {
+                match args.parse::<usize>() {
+                    Ok(keep) => {
+                        let mut agent = self.agent.lock().await;
+                        match agent.rewind_to(keep) {
+                            Ok(0) => {
+                                drop(agent);
+                                self.push(EntryKind::Info, "Nothing to rewind.");
+                            }
+                            Ok(n) => {
+                                drop(agent);
+                                self.push(
+                                    EntryKind::Info,
+                                    format!("Rewound: removed {n} message(s), kept first {keep}."),
+                                );
+                            }
+                            Err(err) => {
+                                drop(agent);
+                                self.push(EntryKind::Error, format!("{err:#}"));
+                            }
+                        }
+                    }
+                    Err(_) => self.push(EntryKind::Info, "Usage: /rewind <messages-to-keep>"),
                 }
             }
             "retry" => {

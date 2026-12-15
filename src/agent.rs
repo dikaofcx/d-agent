@@ -476,6 +476,27 @@ impl Agent {
         let _ = self.set_title(&title);
     }
 
+    /// Rewinds the session to its first `keep` stored messages
+    /// (compaction summary excluded), reloading the live history.
+    pub fn rewind_to(&mut self, keep: usize) -> Result<usize> {
+        let removed = self.sessions.truncate_after(&self.session.id, keep)?;
+        if removed > 0 {
+            let active = self.sessions.load_active_history(&self.session.id)?;
+            self.history.clear();
+            if let Some(summary) = active.summary {
+                self.history.push(summary_message(&summary));
+            }
+            self.history.extend(active.messages);
+            self.last_input = self
+                .history
+                .iter()
+                .rev()
+                .find(|m| m.role == Role::User)
+                .map(|m| m.content.clone());
+        }
+        Ok(removed)
+    }
+
     pub fn undo_last_turn(&mut self) -> Result<usize> {
         let removed = self.sessions.delete_last_exchange(&self.session.id)?;
         if removed > 0 {

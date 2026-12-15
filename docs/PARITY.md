@@ -19,7 +19,8 @@ differs. It is not a claim of 100% feature parity.
 | Learning journal and aggregates | ✅ | `journey`, `insights`, per-session review caps/cooldowns |
 | Session persistence | ✅ | SQLite with messages, tool calls, metrics, todos |
 | Full-text session search | ✅ | FTS5, portable `LIKE` fallback |
-| Cross-session recall | ✅ | `session_search` tool + session tail reading |
+| Cross-session recall | ✅ | `session_search` tool + `d-agent sessions recall` (FTS hits summarized by the model) |
+| Session rewind/undo | ✅ | `sessions rewind --at N`, `/undo`, `/retry`, `/rewind` in REPL/TUI |
 | Context compression | ✅ | summary + protected recent tail, `/compact` |
 | Subagents | ✅ | inverted delegate runner, depth limit, no learning in children |
 | Prompt-injection scanning | ✅ | project/web content treated as untrusted |

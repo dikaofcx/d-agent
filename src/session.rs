@@ -524,6 +524,49 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Deletes every message after the first `keep` stored messages
+    /// (a rewind). Returns how many messages were removed.
+    pub fn truncate_after(&self, session_id: &str, keep: usize) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let cut_id: i64 = if keep == 0 {
+            0
+        } else {
+            let found: Option<i64> = conn
+                .query_row(
+                    "SELECT id FROM messages WHERE session_id=?1 ORDER BY id LIMIT 1 OFFSET ?2",
+                    params![session_id, keep as i64 - 1],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match found {
+                Some(id) => id,
+                None => return Ok(0), // keep >= message count: nothing to rewind
+            }
+        };
+        let first_deleted_at: Option<String> = conn
+            .query_row(
+                "SELECT created_at FROM messages WHERE session_id=?1 AND id>?2 ORDER BY id LIMIT 1",
+                params![session_id, cut_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let _ = conn.execute(
+            "DELETE FROM messages_plain_search WHERE session_id=?1 AND message_id>?2",
+            params![session_id, cut_id],
+        );
+        let removed = conn.execute(
+            "DELETE FROM messages WHERE session_id=?1 AND id>?2",
+            params![session_id, cut_id],
+        )?;
+        if let Some(at) = first_deleted_at {
+            let _ = conn.execute(
+                "DELETE FROM turn_metrics WHERE session_id=?1 AND created_at>=?2",
+                params![session_id, at],
+            );
+        }
+        Ok(removed)
+    }
+
     pub fn delete_session(&self, session_id: &str) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;

@@ -544,6 +544,21 @@ enum SessionCmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Summarize what past sessions said about a topic (FTS hits -> one LLM summary).
+    Recall {
+        query: Vec<String>,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Rewind a session to its first N stored messages (destructive; needs --yes).
+    Rewind {
+        id: String,
+        /// Keep only the first N messages.
+        #[arg(long)]
+        at: usize,
+        #[arg(long)]
+        yes: bool,
+    },
     /// Export every session into one trajectory JSONL file (batch training data).
     ExportAll {
         /// Output file (required).
@@ -617,6 +632,8 @@ enum MemoryCmd {
         user: bool,
         text: Vec<String>,
     },
+    /// Search memory entries by substring.
+    Search { query: Vec<String> },
     /// Print the memory file paths.
     Path,
 }
@@ -639,6 +656,8 @@ enum SkillsCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Search installed skills by name, description or category.
+    Search { query: Vec<String> },
     /// Install a skill from an https URL (SKILL.md) or a local file/directory.
     Install {
         /// https:// URL of a SKILL.md file, or a local skill file/directory.
@@ -852,7 +871,12 @@ async fn run() -> Result<()> {
             }
             Ok(())
         }
-        Some(Commands::Sessions { cmd }) => cmd_sessions(&paths, cmd),
+        Some(Commands::Sessions { cmd }) => match cmd {
+            SessionCmd::Recall { query, limit } => {
+                cmd_recall(&cfg, &paths, &query.join(" "), limit).await
+            }
+            other => cmd_sessions(&paths, other),
+        },
         Some(Commands::Memory { cmd }) => cmd_memory(&cfg, &paths, cmd),
         Some(Commands::Skills { cmd }) => cmd_skills(&cfg, &paths, cmd),
         Some(Commands::Config { cmd }) => cmd_config(&cfg, &paths, cmd),
@@ -1495,6 +1519,14 @@ async fn handle_slash(
                 }
             }
         }
+        "rewind" => match rest.parse::<usize>() {
+            Ok(keep) => match agent.rewind_to(keep) {
+                Ok(0) => println!("Nothing to rewind (kept first {keep} messages)."),
+                Ok(n) => println!("Rewound: removed {n} message(s), kept first {keep}."),
+                Err(err) => eprintln!("rewind error: {err:#}"),
+            },
+            Err(_) => println!("Usage: /rewind <messages-to-keep>"),
+        },
         "retry" => {
             let callbacks = ConsoleCallbacks::new(cfg);
             if let Err(err) = agent.retry_last(&callbacks).await {
@@ -1601,6 +1633,7 @@ fn print_help(cfg: &Config) {
     println!("  /title [text]      show or rename this session");
     println!("  /retry             re-run the last user prompt");
     println!("  /undo              remove the last user exchange");
+    println!("  /rewind <n>        rewind this session to its first n messages");
     println!("  /tools             available tools");
     println!("  /clear             clear the screen");
     println!("  /exit              quit");
@@ -2422,9 +2455,60 @@ fn cmd_bundle(cfg: &Config, paths: &Paths, cmd: BundleCmd) -> Result<()> {
     }
 }
 
+/// Cross-session recall: full-text hits across every session, summarized
+/// by the model into one answer (Hermes' `session_search` summary step,
+/// as a CLI so scripts can use it too).
+async fn cmd_recall(cfg: &Config, paths: &Paths, query: &str, limit: usize) -> Result<()> {
+    if query.trim().is_empty() {
+        bail!("usage: d-agent sessions recall <query>");
+    }
+    let store = SessionStore::open(&paths.state_db())?;
+    let hits = store.search(query, limit.clamp(1, 50))?;
+    if hits.is_empty() {
+        println!("No past sessions mention '{query}'.");
+        return Ok(());
+    }
+    let mut context = String::new();
+    for hit in &hits {
+        context.push_str(&format!(
+            "- [{title}] ({sid}, {when}) {snippet}\n",
+            title = hit.title,
+            sid = hit.session_id,
+            when = hit.updated_at,
+            snippet = hit.snippet.replace('\n', " ")
+        ));
+    }
+    let chain = d_agent::provider::build_chain(cfg, None)?;
+    let request = ChatRequest {
+        model: chain.primary_model(),
+        system: "You summarize what a user discussed in past sessions. Be concrete: name decisions, preferences, files and outcomes mentioned in the excerpts. If the excerpts do not actually answer the question, say what is missing. No preamble.".into(),
+        messages: vec![Message::user(format!(
+            "Question: {query}\n\nExcerpts from past sessions:\n{context}"
+        ))],
+        tools: Vec::new(),
+        max_tokens: cfg.agent.max_tokens.max(1024),
+        temperature: Some(0.2),
+    };
+    let response = chain.complete(request).await?;
+    println!("{}", response.response.content.trim());
+    println!("\nSources: {} hit(s)", hits.len());
+    for hit in &hits {
+        println!(
+            "  {}  {}  [{}]",
+            hit.session_id,
+            short_time(&hit.updated_at),
+            hit.title
+        );
+    }
+    Ok(())
+}
+
 fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
     let store = SessionStore::open(&paths.state_db())?;
     match cmd {
+        SessionCmd::Recall { .. } => {
+            unreachable!("recall is handled by cmd_recall in the async match arm")
+        }
         SessionCmd::List { limit, all, json } => print_sessions(&store, limit, all, json),
         SessionCmd::Search { query, limit } => {
             let hits = store.search(&query, limit)?;
@@ -2515,6 +2599,18 @@ fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
                     );
                 }
                 None => print!("{content}"),
+            }
+            Ok(())
+        }
+        SessionCmd::Rewind { id, at, yes } => {
+            if !yes {
+                bail!("refusing to rewind without --yes (messages after {at} will be deleted)");
+            }
+            let removed = store.truncate_after(&id, at)?;
+            if removed == 0 {
+                println!("Nothing to rewind in {id} (kept first {at} messages).");
+            } else {
+                println!("Rewound {id}: removed {removed} message(s), kept first {at}.");
             }
             Ok(())
         }
@@ -2779,6 +2875,23 @@ fn cmd_memory(cfg: &Config, paths: &Paths, cmd: MemoryCmd) -> Result<()> {
             }
             Ok(())
         }
+        MemoryCmd::Search { query } => {
+            let needle = query.join(" ").trim().to_ascii_lowercase();
+            if needle.is_empty() {
+                bail!("usage: d-agent memory search <term>");
+            }
+            let mut found = 0usize;
+            for (target, entry) in store.all_entries() {
+                if entry.to_ascii_lowercase().contains(&needle) {
+                    println!("[{}] {entry}", target.as_str());
+                    found += 1;
+                }
+            }
+            if found == 0 {
+                println!("No memory entries match '{needle}'.");
+            }
+            Ok(())
+        }
         MemoryCmd::Path => {
             println!("memory: {}", paths.memory_file().display());
             println!("user:   {}", paths.user_file().display());
@@ -2853,6 +2966,36 @@ fn cmd_skills(cfg: &Config, paths: &Paths, cmd: SkillsCmd) -> Result<()> {
             }
             let dest = store.archive(&name, &cwd)?;
             println!("Archived '{name}' to {}", dest.display());
+            Ok(())
+        }
+        SkillsCmd::Search { query } => {
+            let needle = query.join(" ").trim().to_ascii_lowercase();
+            if needle.is_empty() {
+                bail!("usage: d-agent skills search <term>");
+            }
+            let hits: Vec<_> = store
+                .list(&cwd)
+                .into_iter()
+                .filter(|s| {
+                    s.name.to_ascii_lowercase().contains(&needle)
+                        || s.description.to_ascii_lowercase().contains(&needle)
+                        || s.category.to_ascii_lowercase().contains(&needle)
+                })
+                .collect();
+            if hits.is_empty() {
+                println!("No skills match '{needle}'.");
+            } else {
+                for skill in &hits {
+                    println!(
+                        "{:<32} {:<22} {}",
+                        skill.name, skill.category, skill.description
+                    );
+                }
+                println!(
+                    "\n{} match(es). Load one with skill_view(name).",
+                    hits.len()
+                );
+            }
             Ok(())
         }
         SkillsCmd::Install { source, name } => install_skill(paths, &source, name),

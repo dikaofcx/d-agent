@@ -58,6 +58,10 @@
   transcripts (`GET /v1/sessions/{id}/messages`), `chat -p --stream`,
   `/title` session renaming, opt-in `agent.auto_title`, and
   `update --channel canary` (newest prerelease).
+- `sessions recall` (cross-session FTS + model summary), `sessions
+  rewind --at N` with `/rewind` in REPL/TUI, `skills search`,
+  `memory search`, gateway transcript endpoint tests, and
+  `GET /v1/sessions/{id}/messages`.
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,
