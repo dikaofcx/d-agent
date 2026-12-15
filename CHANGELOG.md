@@ -81,6 +81,8 @@
 - Gateway audio passthrough (`/v1/audio/transcriptions`,
   `/v1/audio/speech`) and a `doctor` terminal-backend check
   (docker/ssh binary presence).
+- Prometheus text format for the gateway `/metrics` endpoint
+  (`?format=prometheus` or `Accept: text/plain`).
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

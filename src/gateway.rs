@@ -524,7 +524,11 @@ async fn health(State(state): State<Arc<GatewayState>>) -> Json<Value> {
     }))
 }
 
-async fn metrics(State(state): State<Arc<GatewayState>>, headers: HeaderMap) -> Response {
+async fn metrics(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
     if let Err(resp) = check_auth(&state, &headers) {
         return resp;
     }
@@ -532,6 +536,42 @@ async fn metrics(State(state): State<Arc<GatewayState>>, headers: HeaderMap) -> 
     let inflight = state
         .max_concurrent
         .saturating_sub(state.inflight.available_permits());
+    let wants_prometheus = query
+        .get("format")
+        .map(|f| f == "prometheus")
+        .unwrap_or(false)
+        || headers
+            .get("accept")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.contains("text/plain"))
+            .unwrap_or(false);
+    if wants_prometheus {
+        let body = format!(
+            "# HELP d_agent_uptime_seconds Gateway uptime\n# TYPE d_agent_uptime_seconds gauge\nd_agent_uptime_seconds {}\n\
+# HELP d_agent_requests_total Chat completion requests received\n# TYPE d_agent_requests_total counter\nd_agent_requests_total {}\n\
+# HELP d_agent_completed_total Completed completions\n# TYPE d_agent_completed_total counter\nd_agent_completed_total {}\n\
+# HELP d_agent_errors_total Failed requests\n# TYPE d_agent_errors_total counter\nd_agent_errors_total {}\n\
+# HELP d_agent_rejected_total Rate/capacity/token-cap rejections\n# TYPE d_agent_rejected_total counter\nd_agent_rejected_total {}\n\
+# HELP d_agent_prompt_tokens_total Prompt tokens reported by providers\n# TYPE d_agent_prompt_tokens_total counter\nd_agent_prompt_tokens_total {}\n\
+# HELP d_agent_completion_tokens_total Completion tokens reported by providers\n# TYPE d_agent_completion_tokens_total counter\nd_agent_completion_tokens_total {}\n\
+# HELP d_agent_inflight In-flight completions\n# TYPE d_agent_inflight gauge\nd_agent_inflight {}\n\
+# HELP d_agent_max_concurrent Configured concurrency cap\n# TYPE d_agent_max_concurrent gauge\nd_agent_max_concurrent {}\n",
+            state.started.elapsed().as_secs(),
+            counters.requests.load(Ordering::Relaxed),
+            counters.completed.load(Ordering::Relaxed),
+            counters.errors.load(Ordering::Relaxed),
+            counters.rejected.load(Ordering::Relaxed),
+            counters.prompt_tokens.load(Ordering::Relaxed),
+            counters.completion_tokens.load(Ordering::Relaxed),
+            inflight,
+            state.max_concurrent,
+        );
+        let mut response = body.into_response();
+        response
+            .headers_mut()
+            .insert("content-type", "text/plain; version=0.0.4".parse().unwrap());
+        return response;
+    }
     Json(json!({
         "uptime_secs": state.started.elapsed().as_secs(),
         "max_concurrent": state.max_concurrent,
@@ -1516,6 +1556,41 @@ mod tests {
             .unwrap();
         assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(second.headers().get(header::RETRY_AFTER).is_some());
+        provider_task.abort();
+    }
+
+    #[tokio::test]
+    async fn gateway_metrics_prometheus_format() {
+        let (provider_url, _seen, provider_task) = mock_openai().await;
+        let home = TempDir::new().unwrap();
+        let paths = Paths::discover(Some(home.path().to_path_buf()), Some("gw".into())).unwrap();
+        let server = start(
+            gateway_config(provider_url),
+            paths,
+            GatewayOptions {
+                host: "127.0.0.1".into(),
+                port: 0,
+                token: None,
+                cors: false,
+                max_concurrent: 16,
+                live_stream: false,
+                rate_limit_per_minute: 0,
+                token_cap_tokens: 0,
+                pidfile: None,
+            },
+        )
+        .await
+        .unwrap();
+        let base = format!("http://{}", server.addr);
+        let resp = reqwest::Client::new()
+            .get(format!("{base}/metrics?format=prometheus"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("d_agent_requests_total"), "{body}");
+        assert!(body.contains("# TYPE d_agent_inflight gauge"), "{body}");
         provider_task.abort();
     }
 

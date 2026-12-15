@@ -712,13 +712,15 @@ report and provider-level streaming ([Automation and reports](#automation-and-re
 | Usage dashboard (`d-agent report`) | shipped |
 | Token-level streaming from providers | shipped for CLI/TUI; `gateway --live-stream` forwards deltas as SSE |
 | Session fork at a message cutoff | shipped — `sessions fork <id> --at N` |
-| MCP client (stdio servers as tools) | shipped — [docs/MCP.md](docs/MCP.md) |
+| MCP client (stdio + HTTP servers as tools, resources) | shipped — [docs/MCP.md](docs/MCP.md) |
 | `--json` for `sessions`, `skills`, `cron`, `journey`, `doctor` | shipped |
 | Memory consolidation planner (`memory consolidate`) | shipped — dry run by default |
 | Review on repeated tool errors | shipped — `learning.min_tool_errors` |
 | Gateway concurrency cap and `/metrics` | shipped — [docs/GATEWAY.md](docs/GATEWAY.md) |
-| Multi-platform chat gateways (Telegram/Discord/Slack) | planned |
-| Web UI, browser automation, voice, multi-machine sync | out of scope for now |
+| Multi-platform chat gateways (Telegram/Discord/Slack/WhatsApp/email + generic webhook) | shipped — `d-agent channels` |
+| Web UI (gateway `/ui`), browser automation (headless + CDP), voice/image media tools | shipped |
+| Terminal backends for Docker/SSH, profile bundles for moving machines | shipped |
+| Signal channel, live multi-machine sync, native mobile/desktop apps | not implemented |
 
 ## Development
 
