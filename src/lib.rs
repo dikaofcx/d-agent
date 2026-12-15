@@ -6,13 +6,16 @@
 //! back into memory and skills.
 
 pub mod agent;
+pub mod channels;
 pub mod commands;
 pub mod config;
 pub mod cron;
+pub mod docs_search;
 pub mod export;
 pub mod gateway;
 pub mod headless;
 pub mod hooks;
+pub mod import_agent;
 pub mod learning;
 pub mod mcp;
 pub mod memory;
@@ -23,6 +26,7 @@ pub mod provider;
 pub mod report;
 pub mod session;
 pub mod skills;
+pub mod symbols;
 pub mod tools;
 pub mod tui;
 pub mod util;

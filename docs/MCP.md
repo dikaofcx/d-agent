@@ -1,6 +1,6 @@
 # MCP servers
 
-D Agent speaks the Model Context Protocol over stdio. A configured server's
+D Agent speaks the Model Context Protocol over stdio or Streamable HTTP. A configured server's
 tools become ordinary agent tools, so the model can call GitHub, Postgres,
 Playwright, Linear or anything else that ships an MCP server — without a line of
 Rust.
@@ -38,8 +38,11 @@ Rust.
 | `servers[].name` | — | unique; used in the exposed tool name |
 | `servers[].command` | — | executable, no shell interpolation |
 | `servers[].args` | `[]` | arguments passed verbatim |
-| `servers[].env` | `{}` | extra environment for the child process |
+| `servers[].env` | `{}` | extra environment for the child process (stdio) |
 | `servers[].enabled` | `true` | skip a server without deleting it |
+| `servers[].transport` | `"stdio"` | `stdio` or `http` (Streamable HTTP; SSE response bodies are also parsed) |
+| `servers[].url` | — | endpoint for the `http` transport (required there; `command` may be empty) |
+| `servers[].headers` | `{}` | extra HTTP headers (`http` transport) |
 
 Set it from the shell without editing JSON by hand:
 
@@ -67,11 +70,16 @@ or runs sequentially.
 
 ## Lifecycle
 
-1. **Discovery** runs once per agent start: spawn the server, send `initialize`
+1. **Discovery** runs once per agent start: spawn the server (stdio) or open a
+   blocking HTTP client (`http`), send `initialize`
    (`protocolVersion: 2024-11-05`, `clientInfo: d-agent/<version>`), send
-   `notifications/initialized`, request `tools/list`, then kill the process.
-2. **Execution** starts a fresh process per call, repeats the handshake, sends
-   `tools/call`, and kills the process when the answer arrives.
+   `notifications/initialized`, request `tools/list`, then kill the process
+   (stdio) or drop the client (http; any `Mcp-Session-Id` is captured and
+   replayed within the operation).
+2. **Execution** starts fresh per call, repeats the handshake, sends
+   `tools/call`, and kills/discards the session when the answer arrives.
+   HTTP responses may be plain JSON or an SSE body with one JSON-RPC
+   message per `data:` line.
 
 Per-call spawn keeps isolation simple: a wedged or crashed server cannot poison
 the session, and a leaked process cannot outlive its request. The cost is server
@@ -110,15 +118,15 @@ discovery runs on that command too.
 | Symptom | Cause |
 | --- | --- |
 | `starting MCP server 'x' (... not found or not executable)` | `command` is not on `PATH`; use an absolute path |
-| `timed out after 15s waiting for the MCP server` | server printed a banner instead of JSON-RPC, or wants a different transport (HTTP/SSE) |
+| `timed out after 15s waiting for the MCP server` | server printed a banner instead of JSON-RPC |
 | `MCP tools/list failed: ...` | server rejected the handshake; check its `protocolVersion` |
 | Tools missing from `d-agent tools` | `mcp.enabled = false`, `agent.toolsets` excludes `mcp`, or the name is in `agent.disabled_tools` |
 | Every call takes seconds | expected: each call starts the server again |
 
 ## Not implemented
 
-- HTTP/SSE transports (stdio only).
 - Resources, prompts, sampling, roots and elicitation; only `tools/list` and
   `tools/call` are used.
-- OAuth or credential negotiation — put tokens in `env`.
-- Long-lived server processes with reconnection.
+- OAuth or credential negotiation — put tokens in `env`/`headers`.
+- Long-lived server processes with reconnection, and server-initiated SSE
+  streams on a separate GET endpoint (Streamable HTTP POST + SSE bodies only).

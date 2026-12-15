@@ -219,6 +219,10 @@ converted to the `servers` list on load:
 | Field | Default | Notes |
 | --- | --- | --- |
 | `approval_mode` | `"dangerous"` | `never`, `dangerous`, `all` |
+| `terminal_backend` | `"local"` | `local`, `docker` (throwaway container, workspace at `/workspace`), `ssh` (remote host) |
+| `terminal_docker_image` | `"alpine:3.20"` | image for the `docker` backend |
+| `terminal_ssh_target` | `null` | SSH destination for the `ssh` backend (required there) |
+| `approval_audit` | `true` | append every approval decision to `logs/approvals.jsonl` |
 | `terminal_timeout_secs` | `120` | shell command timeout |
 | `max_tool_output_chars` | `30000` | truncation for tool output |
 | `web_timeout_secs` | `30` | web fetch/search timeout |
@@ -229,6 +233,9 @@ converted to the `servers` list on load:
 | Field | Default | Notes |
 | --- | --- | --- |
 | `max_tokens_per_turn` | `0` | prompt + completion tokens a single turn may spend; `0` disables. Checked locally after every model response, before tool calls continue. |
+| `max_tokens_per_session` | `0` | prompt + completion tokens the whole session may spend (earlier turns included); `0` disables |
+| `max_cost_usd_per_session` | `0` | estimated session cost ceiling in USD; enforced only when `price_usd_per_mtok` is set |
+| `price_usd_per_mtok` | `0` | assumed blended price per 1M tokens for cost estimates (`D_AGENT_PRICE_PER_MTOK`) |
 
 A turn that crosses the limit stops with an error that names the limit; the session and all messages written so far are already saved, so raising the limit and resuming continues from that point.
 
@@ -241,6 +248,33 @@ A turn that crosses the limit stops with an error that names the limit; the sess
 | `show_tool_args` | `true` | show tool arguments |
 | `show_learning` | `true` | show learning notices |
 | `history_size` | `500` | interactive history entries |
+
+### `media`
+
+Media tools (`vision`, `generate_image`, `transcribe_audio`, `speak_text`)
+call the active provider's OpenAI-compatible endpoints.
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `vision_model` | `null` | `null` = the agent model |
+| `image_model` | `"gpt-image-1"` | per-call `model` arg overrides |
+| `transcription_model` | `"whisper-1"` | |
+| `tts_model` | `"tts-1"` | |
+| `tts_voice` | `"alloy"` | |
+| `max_image_mb` | `10` | cap for `vision` input files |
+
+### `channels`
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `telegram_token_env` | `"TELEGRAM_BOT_TOKEN"` | env var holding the bot token for `d-agent channels telegram` |
+| `telegram_allowed_chats` | `[]` | chat ids allowed to drive the bot; empty = anyone (set this) |
+
+### `agent.personality`
+
+Named personality file (`personalities/<name>.md` under the profile root),
+selected with `d-agent personality set <name>` or `/personality <name>`.
+Appended to the stable prompt tier for new sessions; `null` disables it.
 
 ## Environment variables
 
@@ -258,6 +292,9 @@ A turn that crosses the limit stops with an error that names the limit; the sess
 | `D_AGENT_CONTEXT_WINDOW` | active provider window |
 | `D_AGENT_MAX_TURNS` | `agent.max_turns` |
 | `D_AGENT_MAX_TOKENS_PER_TURN` | `limits.max_tokens_per_turn` |
+| `D_AGENT_MAX_TOKENS_PER_SESSION` | `limits.max_tokens_per_session` |
+| `D_AGENT_MAX_COST_PER_SESSION` | `limits.max_cost_usd_per_session` |
+| `D_AGENT_PRICE_PER_MTOK` | `limits.price_usd_per_mtok` |
 | `D_AGENT_LEARNING` | `1/true/yes/on` enables learning; anything else disables |
 | `D_AGENT_APPROVAL` | `never`, `all`, otherwise `dangerous` |
 | `NO_COLOR` | disable ANSI color |

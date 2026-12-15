@@ -1,4 +1,5 @@
 pub mod anthropic;
+pub mod gemini;
 pub mod openai;
 
 use crate::config::{AuthStyle, Config, ProviderConfig, ProviderKind};
@@ -320,6 +321,9 @@ pub fn build_one(name: &str, model: &str, cfg: &ProviderConfig) -> Result<Arc<dy
         ProviderKind::Anthropic => Ok(Arc::new(anthropic::AnthropicProvider::new(
             name, model, cfg, api_key,
         )?)),
+        ProviderKind::Gemini => Ok(Arc::new(gemini::GeminiProvider::new(
+            name, model, cfg, api_key,
+        )?)),
     }
 }
 
@@ -355,6 +359,9 @@ pub(crate) fn build_headers(
             }
             AuthStyle::ApiKey => {
                 map.insert(name("api-key")?, value_str(key)?);
+            }
+            AuthStyle::GoogApiKey => {
+                map.insert(name("x-goog-api-key")?, value_str(key)?);
             }
             AuthStyle::Auto | AuthStyle::None => {}
         }

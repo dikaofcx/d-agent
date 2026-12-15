@@ -18,9 +18,10 @@ impl Tool for TerminalTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema::new(
             "terminal",
-            "Run a shell command on the local machine and return stdout, stderr and the exit code. \
-             Commands run through bash -lc on Unix (PowerShell on Windows). Dangerous commands ask \
-             for approval according to the security policy. Prefer dedicated file tools for edits.",
+            "Run a shell command and return stdout, stderr and the exit code. The backend comes from \
+             security.terminal_backend: local (bash -lc / PowerShell), docker (throwaway container, \
+             workspace mounted at /workspace), or ssh (remote host). Dangerous commands ask for \
+             approval according to the security policy. Prefer dedicated file tools for edits.",
             object_schema(
                 json!({
                     "command": {"type": "string", "description": "Shell command to execute."},
@@ -89,15 +90,16 @@ impl TerminalTool {
             .unwrap_or(ctx.cfg.security.terminal_timeout_secs)
             .clamp(1, 600);
 
-        let shell = crate::util::shell_command_line();
+        let (program, argv, child_cwd) = backend_command(&ctx.cfg.security, &workdir, command)?;
         let mut child = {
-            let mut cmd = Command::new(&shell.program);
-            cmd.args(&shell.args).arg(command);
+            let mut cmd = Command::new(&program);
+            cmd.args(&argv);
             cmd
         };
-
+        if let Some(dir) = &child_cwd {
+            child.current_dir(dir);
+        }
         child
-            .current_dir(&workdir)
             .kill_on_drop(true)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -185,11 +187,16 @@ impl TerminalTool {
         }
         let code = status.code();
         let header = format!(
-            "[exit {} — {:.2}s — {}]\n",
+            "[exit {} — {:.2}s — {} · {}]\n",
             code.map(|c| c.to_string())
                 .unwrap_or_else(|| "signal".into()),
             elapsed,
-            workdir.display()
+            workdir.display(),
+            ctx.cfg
+                .security
+                .terminal_backend
+                .trim()
+                .to_ascii_lowercase()
         );
         let full = format!("{header}{body}");
         let cap = ctx
@@ -249,6 +256,77 @@ fn emit_chunk(ctx: &ToolContext, text: &str, streamed: &mut usize) {
     }
 }
 
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Builds `(program, args, cwd)` for the configured terminal backend.
+/// Pure so every backend's argv can be unit-tested without docker/ssh.
+fn backend_command(
+    security: &crate::config::SecurityConfig,
+    workdir: &std::path::Path,
+    command: &str,
+) -> Result<(String, Vec<String>, Option<std::path::PathBuf>)> {
+    match security
+        .terminal_backend
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "" | "local" => {
+            let shell = crate::util::shell_command_line();
+            let mut argv = shell.args;
+            argv.push(command.to_string());
+            Ok((shell.program, argv, Some(workdir.to_path_buf())))
+        }
+        "docker" => Ok((
+            "docker".into(),
+            vec![
+                "run".into(),
+                "--rm".into(),
+                "-i".into(),
+                "-v".into(),
+                format!("{}:/workspace", workdir.display()),
+                "-w".into(),
+                "/workspace".into(),
+                "-e".into(),
+                "HOME=/tmp".into(),
+                security.terminal_docker_image.clone(),
+                "sh".into(),
+                "-lc".into(),
+                command.to_string(),
+            ],
+            None,
+        )),
+        "ssh" => {
+            let target = security
+                .terminal_ssh_target
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| anyhow!("ssh backend requires security.terminal_ssh_target"))?;
+            let remote = format!(
+                "cd {} && {}",
+                shell_single_quote(&workdir.display().to_string()),
+                command
+            );
+            Ok((
+                "ssh".into(),
+                vec![
+                    "-o".into(),
+                    "BatchMode=yes".into(),
+                    target.to_string(),
+                    remote,
+                ],
+                None,
+            ))
+        }
+        other => Err(anyhow!(
+            "unknown terminal backend '{other}' (use local, docker or ssh)"
+        )),
+    }
+}
+
 pub(crate) fn dangerous_command(command: &str) -> Option<&'static str> {
     static RE: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     let patterns = RE.get_or_init(|| {
@@ -302,4 +380,37 @@ pub(crate) fn dangerous_command(command: &str) -> Option<&'static str> {
         .iter()
         .find(|(re, _)| re.is_match(command))
         .map(|(_, reason)| *reason)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::SecurityConfig;
+    use std::path::Path;
+
+    #[test]
+    fn docker_argv_mounts_workspace() {
+        let sec = SecurityConfig {
+            terminal_backend: "docker".into(),
+            ..Default::default()
+        };
+        let (prog, argv, cwd) = backend_command(&sec, Path::new("/tmp/ws"), "echo hi").unwrap();
+        assert_eq!(prog, "docker");
+        assert!(argv.contains(&"/tmp/ws:/workspace".to_string()));
+        assert_eq!(argv.last().unwrap(), "echo hi");
+        assert!(cwd.is_none());
+    }
+
+    #[test]
+    fn ssh_argv_quotes_workdir() {
+        let sec = SecurityConfig {
+            terminal_backend: "ssh".into(),
+            terminal_ssh_target: Some("me@example.com".into()),
+            ..Default::default()
+        };
+        let (prog, argv, _) = backend_command(&sec, Path::new("/tmp/a'b"), "ls").unwrap();
+        assert_eq!(prog, "ssh");
+        assert!(argv.iter().any(|a| a == "me@example.com"));
+        assert!(argv.last().unwrap().contains("'\\''"));
+    }
 }

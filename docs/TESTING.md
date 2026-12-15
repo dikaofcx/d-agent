@@ -17,6 +17,19 @@ cargo test --all
 cargo build --release --locked
 ```
 
+Low-memory builds (Termux/Android, 2-4 GiB hosts): the `lowmem` profile
+(`opt-level = "s"`, fat LTO, no debuginfo, no incremental artifacts) plus a
+job cap keeps peak RSS and `target/` size down:
+
+```bash
+JOBS=2 ./scripts/build-lowmem.sh   # binary: target/lowmem/d-agent
+```
+
+`Cargo.toml` also trims dev builds (`debug = false`, incremental off) and
+the release profile (`codegen-units = 16`, fat LTO) so plain
+`cargo build --release` stays cheaper than the old `codegen-units = 1` +
+thin-LTO setup on constrained machines.
+
 Focused areas:
 
 ```bash
@@ -40,6 +53,13 @@ cargo test --test cli    # compiled-binary behavior
 | Runtime key never serialized | config round-trip test |
 | OpenAI adapter request/response | provider tests and mock gateway |
 | Anthropic adapter translation | provider unit tests |
+| Gemini adapter translation | provider unit tests |
+| Terminal backends (docker/ssh argv) | `tools::terminal` unit tests |
+| Media base64/multipart helpers | `tools::media` unit tests |
+| MCP HTTP transport | raw-socket fake server in `mcp` tests |
+| Channels state/chunking | `channels` unit tests |
+| Personality/setup/import/skills install | CLI integration tests |
+| Trajectory export | `export` unit tests |
 | Agent loop and tool calls | `agent` tests with scripted provider |
 | Frozen prompt across memory writes | `agent` tests |
 | Parallel read-only tools | tool registry unit tests |

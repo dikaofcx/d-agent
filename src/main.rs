@@ -1,7 +1,9 @@
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Local;
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use d_agent::agent::{Agent, AgentOptions, ConsoleCallbacks, NoopCallbacks, TurnResult};
+use d_agent::agent::{
+    Agent, AgentCallbacks, AgentOptions, ConsoleCallbacks, NoopCallbacks, TurnResult,
+};
 use d_agent::commands;
 use d_agent::config::{AuthStyle, Config};
 use d_agent::cron::{CronJob, CronSchedule, CronStore, JobLock};
@@ -135,6 +137,12 @@ enum Commands {
         /// Chat completions allowed per minute per client address (0 disables).
         #[arg(long = "rate-limit", default_value_t = 0)]
         rate_limit: usize,
+        /// Cumulative token budget per bearer token; requests past it get 429 (0 disables).
+        #[arg(long = "token-cap", default_value_t = 0)]
+        token_cap: u64,
+        /// Write this process's pid to a file while serving (removed on exit).
+        #[arg(long)]
+        pidfile: Option<PathBuf>,
     },
     /// Schedule prompts to run on a timer, or run what is due.
     Cron {
@@ -208,6 +216,132 @@ enum Commands {
     },
     /// Print version information.
     Version,
+    /// Guided setup: set provider/model/endpoint (flags or interactive prompts).
+    Setup(SetupArgs),
+    /// Messaging channels: Telegram long-poll or a generic HTTP webhook.
+    Channels {
+        #[command(subcommand)]
+        cmd: ChannelsCmd,
+    },
+    /// List, show or select a personality (`personalities/<name>.md`).
+    Personality {
+        #[command(subcommand)]
+        cmd: PersonalityCmd,
+    },
+    /// Import SOUL/memory/skills from OpenClaw, Claude Code, Codex or Cursor.
+    /// Dry-run (preview only) unless --apply is given.
+    ImportAgent(ImportArgs),
+    /// Check for the latest GitHub release; --apply runs the installer.
+    Update {
+        /// Download and run install.sh for the latest release.
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Search the bundled documentation (embedded; works offline).
+    Docs {
+        #[command(subcommand)]
+        cmd: DocsCmd,
+    },
+    /// List definitions (fn/class/struct/…) in a source tree, from the cached symbol index.
+    Symbols {
+        /// Optional name substring filter.
+        query: Option<String>,
+        /// Directory to index (default: current directory).
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Rebuild the index instead of using the cache.
+        #[arg(long)]
+        refresh: bool,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        /// Print hits as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum DocsCmd {
+    /// Search bundled docs for a term or phrase.
+    Search {
+        query: Vec<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Print hits as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the bundled doc pages.
+    List,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum ChannelsCmd {
+    /// Telegram bot long-poll loop (token from --token-env / config env var).
+    Telegram {
+        /// Env var holding the bot token (default: channels.telegram_token_env).
+        #[arg(long = "token-env")]
+        token_env: Option<String>,
+    },
+    /// Generic webhook: POST /webhook {chat_id, text} -> {text}.
+    Webhook {
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 8643)]
+        port: u16,
+        /// Env var holding the required x-d-agent-token value (empty disables).
+        #[arg(long = "token-env", default_value = "D_AGENT_WEBHOOK_TOKEN")]
+        token_env: String,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum PersonalityCmd {
+    /// List personalities and the active one.
+    List,
+    /// Print a personality file.
+    Show { name: String },
+    /// Create/replace a personality and select it.
+    Set {
+        name: String,
+        /// Personality text (or copy from --file).
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+    },
+    /// Clear the selected personality.
+    Unset,
+}
+
+#[derive(Args, Debug, Clone)]
+struct SetupArgs {
+    /// Provider/model/endpoint/key-env are the global flags
+    /// (--provider, --model, --endpoint, --provider-kind, --key-env).
+    /// After saving, send one tiny completion to verify the provider.
+    #[arg(long)]
+    test: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+struct ImportArgs {
+    /// Source harness: openclaw, claude-code, codex or cursor.
+    source: String,
+    /// Source root override (default: the harness' standard home directory).
+    #[arg(long, value_name = "DIR")]
+    source_dir: Option<PathBuf>,
+    /// Write files (default is a dry-run preview).
+    #[arg(long)]
+    apply: bool,
+    /// Preview only (the default; kept for explicit scripts).
+    #[arg(long, conflicts_with = "apply")]
+    dry_run: bool,
+    /// Also copy allowlisted API keys from the source .env.
+    #[arg(long = "migrate-secrets")]
+    migrate_secrets: bool,
+    /// Directory that receives .d-agent.md (default: current directory).
+    #[arg(long = "workspace-target", value_name = "DIR")]
+    workspace_target: Option<PathBuf>,
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -257,6 +391,9 @@ enum CronCmd {
     Daemon {
         #[arg(long, default_value_t = 60)]
         interval: u64,
+        /// Write this process's pid to a file while running (removed on exit).
+        #[arg(long)]
+        pidfile: Option<PathBuf>,
     },
 }
 
@@ -289,6 +426,9 @@ struct RunArgs {
     /// 1 failed, 2 bad usage, 3 finished with approvals denied.
     #[arg(long, conflicts_with = "json")]
     jsonl: bool,
+    /// Stream answer tokens to stdout as they arrive (no tool chatter).
+    #[arg(long, conflicts_with_all = ["json", "jsonl"])]
+    stream: bool,
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -319,7 +459,7 @@ enum SessionCmd {
     /// Export a session to Markdown or JSON.
     Export {
         id: String,
-        /// Output format: md, json or html.
+        /// Output format: md, json, html or trajectory (JSONL for training).
         #[arg(long, default_value = "md")]
         format: String,
         /// Write to a file instead of stdout.
@@ -411,6 +551,14 @@ enum SkillsCmd {
         name: String,
         #[arg(long)]
         yes: bool,
+    },
+    /// Install a skill from an https URL (SKILL.md) or a local file/directory.
+    Install {
+        /// https:// URL of a SKILL.md file, or a local skill file/directory.
+        source: String,
+        /// Destination skill name (default: derived from the source).
+        #[arg(long)]
+        name: Option<String>,
     },
 }
 
@@ -573,7 +721,7 @@ async fn run() -> Result<()> {
                 SessionChoice::New
             };
             if let Some(prompt) = args.prompt {
-                one_shot(&cfg, &paths, &cli, &prompt, choice, false, false)
+                one_shot(&cfg, &paths, &cli, &prompt, choice, false, false, false)
                     .await
                     .map(|_| ())
             } else {
@@ -593,6 +741,7 @@ async fn run() -> Result<()> {
                 choice,
                 args.json,
                 args.jsonl,
+                args.stream,
             )
             .await?;
             if code != 0 {
@@ -614,6 +763,8 @@ async fn run() -> Result<()> {
             max_concurrent,
             live_stream,
             rate_limit,
+            token_cap,
+            pidfile,
         }) => {
             let token = token
                 .or_else(|| std::env::var(token_env).ok())
@@ -629,6 +780,8 @@ async fn run() -> Result<()> {
                     max_concurrent,
                     live_stream,
                     rate_limit_per_minute: rate_limit,
+                    token_cap_tokens: token_cap,
+                    pidfile,
                 },
             )
             .await
@@ -692,6 +845,7 @@ async fn run() -> Result<()> {
                 SessionChoice::New,
                 false,
                 false,
+                false,
             )
             .await
             .map(|_| ())
@@ -710,6 +864,19 @@ async fn run() -> Result<()> {
             println!("D Agent {VERSION}");
             Ok(())
         }
+        Some(Commands::Setup(args)) => cmd_setup(&cfg, &paths, &cli, args).await,
+        Some(Commands::Channels { cmd }) => cmd_channels(&cfg, &paths, cmd).await,
+        Some(Commands::Personality { cmd }) => cmd_personality(&cfg, &paths, cmd),
+        Some(Commands::ImportAgent(args)) => cmd_import_agent(&paths, args),
+        Some(Commands::Update { apply }) => cmd_update(&paths, apply).await,
+        Some(Commands::Docs { cmd }) => cmd_docs(cmd),
+        Some(Commands::Symbols {
+            query,
+            root,
+            refresh,
+            limit,
+            json,
+        }) => cmd_symbols(&paths, query.as_deref(), root, refresh, limit, json),
     }
 }
 
@@ -753,6 +920,7 @@ fn create_agent_with_approver(
         cwd: None,
         title: None,
         quiet: cli.quiet,
+        platform: "cli".into(),
     };
     match choice {
         SessionChoice::New => Agent::new(cfg.clone(), paths.clone(), options),
@@ -762,6 +930,42 @@ fn create_agent_with_approver(
     }
 }
 
+/// `run --stream`: answer text only, token by token. Tool activity and
+/// learning notices stay off stdout so the stream pipes cleanly.
+struct StreamCallbacks {
+    streamed: std::sync::atomic::AtomicBool,
+}
+
+impl StreamCallbacks {
+    fn new() -> Self {
+        Self {
+            streamed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl AgentCallbacks for StreamCallbacks {
+    fn on_assistant_delta(&self, text: &str) {
+        use std::io::Write;
+        self.streamed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        print!("{text}");
+        let _ = std::io::stdout().flush();
+    }
+
+    fn on_assistant_text(&self, text: &str) {
+        if self
+            .streamed
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            println!();
+        } else if !text.trim().is_empty() {
+            println!("{text}");
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn one_shot(
     cfg: &Config,
     paths: &Paths,
@@ -770,6 +974,7 @@ async fn one_shot(
     choice: SessionChoice,
     json: bool,
     jsonl: bool,
+    stream: bool,
 ) -> Result<i32> {
     if jsonl {
         return Ok(one_shot_events(cfg, paths, cli, prompt, choice).await);
@@ -787,6 +992,8 @@ async fn one_shot(
     let result = if json {
         // JSON mode owns stdout: no deltas, no final text, no notices.
         agent.run_turn(&prompt, &NoopCallbacks).await?
+    } else if stream {
+        agent.run_turn(&prompt, &StreamCallbacks::new()).await?
     } else {
         let callbacks = if cli.quiet {
             ConsoleCallbacks::quiet()
@@ -1111,6 +1318,42 @@ async fn handle_slash(
                 print_banner(cfg, agent, paths);
             }
         }
+        "personality" => {
+            if rest.is_empty() {
+                match &cfg.agent.personality {
+                    Some(active) => println!("Active personality: {active}"),
+                    None => println!("No personality selected (SOUL.md / default identity)."),
+                }
+                let names = personality_names(paths);
+                if names.is_empty() {
+                    println!("No personalities yet. Create one: d-agent personality set <name> --text \"...\"");
+                } else {
+                    println!("Available: {}", names.join(", "));
+                }
+                println!("Usage: /personality <name|none>");
+            } else if rest == "none" {
+                cfg.agent.personality = None;
+                cfg.save(paths)?;
+                *agent = create_agent(cfg, paths, cli, true, SessionChoice::New)?;
+                println!("Personality cleared. New session started.");
+                print_banner(cfg, agent, paths);
+            } else {
+                match paths.personality_file(&rest) {
+                    Ok(file) if file.exists() => {
+                        cfg.agent.personality = Some(rest.clone());
+                        cfg.save(paths)?;
+                        *agent = create_agent(cfg, paths, cli, true, SessionChoice::New)?;
+                        println!("Personality '{rest}' selected. New session started.");
+                        print_banner(cfg, agent, paths);
+                    }
+                    Ok(_) => println!(
+                        "Personality '{rest}' not found in {}. Create it with `d-agent personality set {rest} --text \"...\"`.",
+                        paths.personalities_dir().display()
+                    ),
+                    Err(err) => println!("invalid personality name: {err}"),
+                }
+            }
+        }
         "memory" => handle_memory_slash(&rest, paths, cfg)?,
         "skills" => print_skills_list(cfg, paths, agent.cwd(), false)?,
         "skill" => {
@@ -1207,6 +1450,7 @@ fn print_help(cfg: &Config) {
     println!("  /sessions          list recent sessions");
     println!("  /status            session, model and token usage");
     println!("  /model [ref]       show or change provider/model (starts a new session)");
+    println!("  /personality [x]   show, select or clear a personality (none clears)");
     println!("  /memory            show both memory stores");
     println!("  /memory add <text>        add a fact to MEMORY.md");
     println!("  /memory add user <text>   add a fact to USER.md");
@@ -1372,6 +1616,513 @@ fn cmd_completion(shell: &str) -> Result<()> {
     Ok(())
 }
 
+async fn cmd_setup(cfg: &Config, paths: &Paths, cli: &Cli, args: SetupArgs) -> Result<()> {
+    // --provider/--model/--endpoint/--key-env are global flags, already
+    // resolved into `cfg` by apply_cli_provider_overrides. Setup persists
+    // that effective selection (plus --provider-kind overrides validation).
+    let mut updated = cfg.clone();
+    let supplied = cli.provider.is_some() || cli.model.is_some() || cli.base_url.is_some();
+
+    if !supplied {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() {
+            bail!(
+                "nothing to set up: pass --provider/--model/--endpoint (global flags),                  or run `d-agent setup` in a terminal for prompts"
+            );
+        }
+        let prompt = |label: &str, default: &str| -> String {
+            print!("{label} [{default}]: ");
+            let _ = std::io::stdout().flush();
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            let line = line.trim().to_string();
+            if line.is_empty() {
+                default.to_string()
+            } else {
+                line
+            }
+        };
+        let provider = prompt("Provider name", "openrouter");
+        let endpoint = prompt("Base URL (blank = preset default)", "");
+        let model = prompt("Model", &updated.agent.model.clone());
+        let kind = prompt("Wire format (openai/anthropic/gemini)", "openai");
+        let default_env = format!("{}_API_KEY", provider.to_ascii_uppercase());
+        let key_env = prompt("API key env var (never the key itself)", &default_env);
+        updated.agent.provider = provider.clone();
+        updated.agent.model = model.clone();
+        let entry =
+            updated
+                .providers
+                .entry(provider)
+                .or_insert_with(|| d_agent::config::ProviderConfig {
+                    kind: kind.parse().unwrap_or_default(),
+                    ..Default::default()
+                });
+        if !endpoint.is_empty() {
+            entry.base_url = endpoint;
+        }
+        entry.model = Some(model);
+        entry.api_key_env = Some(key_env);
+        entry.api_key = None;
+    }
+
+    if let Some(entry) = updated.providers.get_mut(&updated.agent.provider) {
+        entry.model = Some(updated.agent.model.clone());
+    }
+    updated.validate()?;
+    updated.save(paths)?;
+    println!(
+        "Setup saved: {}/{} -> {}",
+        updated.agent.provider,
+        updated.agent.model,
+        paths.config_file().display()
+    );
+    if let Some(entry) = updated.providers.get(&updated.agent.provider) {
+        println!("Endpoint: {}", entry.base_url);
+        if let Some(var) = &entry.api_key_env {
+            let state = if std::env::var(var)
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false)
+            {
+                "set"
+            } else {
+                "MISSING (export it, or put it in ~/.d-agent/.env)"
+            };
+            println!("API key env {var}: {state}");
+        } else if entry.needs_api_key() {
+            println!("API key: none configured (auth is not 'none' and no key env set)");
+        }
+    }
+    if args.test {
+        println!("Testing the provider (one tiny completion)...");
+        cmd_provider(
+            &updated,
+            paths,
+            ProviderCmd::Test {
+                name: Some(updated.agent.provider.clone()),
+                model: Some(updated.agent.model.clone()),
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn cmd_channels(cfg: &Config, paths: &Paths, cmd: ChannelsCmd) -> Result<()> {
+    match cmd {
+        ChannelsCmd::Telegram { token_env } => {
+            let var = token_env
+                .or_else(|| Some(cfg.channels.telegram_token_env.clone()))
+                .unwrap_or_else(|| "TELEGRAM_BOT_TOKEN".into());
+            let token = std::env::var(&var)
+                .ok()
+                .filter(|t| !t.trim().is_empty())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "no Telegram bot token in env var {var}. Create a bot with @BotFather, \
+                         export {var}, then re-run. Optionally set channels.telegram_allowed_chats \
+                         in dagent.json to lock the bot to your chat id."
+                    )
+                })?;
+            if cfg.channels.telegram_allowed_chats.is_empty() {
+                eprintln!(
+                    "warning: any Telegram user who finds the bot can drive this agent. \
+                     Set channels.telegram_allowed_chats to your chat id."
+                );
+            }
+            d_agent::channels::run_telegram(cfg.clone(), paths.clone(), token).await
+        }
+        ChannelsCmd::Webhook {
+            host,
+            port,
+            token_env,
+        } => {
+            let token = std::env::var(&token_env).unwrap_or_default();
+            d_agent::channels::run_webhook(
+                cfg.clone(),
+                paths.clone(),
+                d_agent::channels::WebhookOptions { host, port, token },
+            )
+            .await
+        }
+    }
+}
+
+fn personality_names(paths: &Paths) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(paths.personalities_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("md") {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    names.push(stem.to_string());
+                }
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
+fn cmd_personality(cfg: &Config, paths: &Paths, cmd: PersonalityCmd) -> Result<()> {
+    match cmd {
+        PersonalityCmd::List => {
+            let names = personality_names(paths);
+            if names.is_empty() {
+                println!(
+                    "No personalities in {}.",
+                    paths.personalities_dir().display()
+                );
+                println!("Create one with: d-agent personality set <name> --text \"...\"");
+            }
+            for name in &names {
+                let marker = if cfg.agent.personality.as_deref() == Some(name.as_str()) {
+                    " (active)"
+                } else {
+                    ""
+                };
+                println!("{name}{marker}");
+            }
+            match &cfg.agent.personality {
+                Some(active) => println!("active: {active}"),
+                None => println!("active: (none — SOUL.md/default identity)"),
+            }
+            Ok(())
+        }
+        PersonalityCmd::Show { name } => {
+            let file = paths.personality_file(&name)?;
+            let content = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading {}", file.display()))?;
+            print!("{content}");
+            if !content.ends_with('\n') {
+                println!();
+            }
+            Ok(())
+        }
+        PersonalityCmd::Set { name, text, file } => {
+            let content = match (text, file) {
+                (Some(text), _) => text,
+                (None, Some(file)) => std::fs::read_to_string(&file)
+                    .with_context(|| format!("reading {}", file.display()))?,
+                (None, None) => bail!("pass --text \"...\" or --file <path>"),
+            };
+            let dest = paths.personality_file(&name)?;
+            d_agent::util::atomic_write(&dest, content.trim())?;
+            let mut updated = cfg.clone();
+            updated.agent.personality = Some(name.clone());
+            updated.save(paths)?;
+            println!(
+                "Personality '{name}' written to {} and selected.",
+                dest.display()
+            );
+            println!("It applies to new sessions (running sessions keep their frozen prompt).");
+            Ok(())
+        }
+        PersonalityCmd::Unset => {
+            let mut updated = cfg.clone();
+            updated.agent.personality = None;
+            updated.save(paths)?;
+            println!("Personality cleared; new sessions use SOUL.md / the default identity.");
+            Ok(())
+        }
+    }
+}
+
+fn cmd_import_agent(paths: &Paths, args: ImportArgs) -> Result<()> {
+    let source = d_agent::import_agent::ImportSource::parse(&args.source)?;
+    let root = args
+        .source_dir
+        .clone()
+        .unwrap_or_else(|| source.default_dir());
+    if !root.exists() {
+        bail!(
+            "source directory {} does not exist (pass --source-dir to override)",
+            root.display()
+        );
+    }
+    let plan = d_agent::import_agent::plan(source, &root);
+    print!("{}", d_agent::import_agent::render_plan(&plan));
+    if args.apply {
+        let notes = d_agent::import_agent::apply(
+            &plan,
+            paths,
+            args.migrate_secrets,
+            args.workspace_target.as_deref(),
+        )?;
+        for note in &notes {
+            println!("applied: {note}");
+        }
+        if notes.is_empty() {
+            println!("nothing to apply (no matching files found)");
+        }
+    } else {
+        println!("dry run — re-run with --apply to write these files.");
+    }
+    Ok(())
+}
+
+async fn cmd_update(paths: &Paths, apply: bool) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent(format!("d-agent/{VERSION}"))
+        .build()?;
+    let url = "https://api.github.com/repos/dikaofcx/d-agent/releases/latest";
+    let resp = client
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .with_context(|| format!("checking {url}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        bail!(
+            "GitHub returned HTTP {status}: {}",
+            truncate_chars(&text, 400)
+        );
+    }
+    let value: serde_json::Value = serde_json::from_str(&text).context("parsing release JSON")?;
+    let tag = value
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let latest = tag.trim_start_matches('v');
+    println!("current: {VERSION}");
+    println!("latest:  {tag}");
+    let newer = |a: &str, b: &str| -> bool {
+        let parse = |s: &str| -> Vec<u64> {
+            s.split(['.', '-'])
+                .map(|part| part.parse().unwrap_or(0))
+                .collect::<Vec<_>>()
+        };
+        parse(a) > parse(b)
+    };
+    if tag.is_empty() || !newer(latest, VERSION) {
+        println!("No newer release than {VERSION} is published.");
+        return Ok(());
+    }
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    if let Some(assets) = value.get("assets").and_then(serde_json::Value::as_array) {
+        for asset in assets {
+            let name = asset
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if name.contains(os) && name.contains(arch) {
+                if let Some(download) = asset
+                    .get("browser_download_url")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    println!("asset for this platform: {download}");
+                }
+            }
+        }
+    }
+    if !apply {
+        println!("Run `d-agent update --apply`, or reinstall with: curl -fsSL https://raw.githubusercontent.com/dikaofcx/d-agent/main/install.sh | bash");
+        return Ok(());
+    }
+    let script_url = "https://raw.githubusercontent.com/dikaofcx/d-agent/main/install.sh";
+    let script = client
+        .get(script_url)
+        .send()
+        .await
+        .with_context(|| format!("downloading {script_url}"))?
+        .text()
+        .await
+        .context("reading install.sh")?;
+    let script_path = paths.cache_dir().join("install-update.sh");
+    d_agent::util::atomic_write(&script_path, &script)?;
+    println!("Running installer for {tag}...");
+    let status = std::process::Command::new("bash")
+        .arg(&script_path)
+        .env("D_AGENT_VERSION", &tag)
+        .status()
+        .with_context(|| format!("running {}", script_path.display()))?;
+    if !status.success() {
+        bail!("installer exited with {status}");
+    }
+    println!("Updated to {tag}.");
+    Ok(())
+}
+
+fn copy_skill_tree(src: &std::path::Path, dst: &std::path::Path) -> Result<usize> {
+    let mut copied = 0usize;
+    let mut stack = vec![(src.to_path_buf(), dst.to_path_buf())];
+    while let Some((from, to)) = stack.pop() {
+        std::fs::create_dir_all(&to)?;
+        for entry in std::fs::read_dir(&from)?.flatten() {
+            let path = entry.path();
+            let dest = to.join(entry.file_name());
+            if path.is_dir() {
+                stack.push((path, dest));
+            } else if path.is_file() && copied < 100 {
+                std::fs::copy(&path, &dest)?;
+                copied += 1;
+            }
+        }
+    }
+    Ok(copied)
+}
+
+fn install_skill(paths: &Paths, source: &str, name: Option<String>) -> Result<()> {
+    let derive_name = |raw: &str| -> String {
+        let clean: String = raw
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let cleaned = clean.trim_matches('-').to_string();
+        if cleaned.is_empty() {
+            "imported-skill".into()
+        } else {
+            cleaned
+        }
+    };
+    let is_url = source.starts_with("http://") || source.starts_with("https://");
+    let skill_name = name.clone().unwrap_or_else(|| {
+        if is_url {
+            let segments: Vec<&str> = source.trim_end_matches('/').split('/').collect();
+            let candidate = if segments.len() >= 2 && segments[segments.len() - 1] == "SKILL.md" {
+                segments[segments.len() - 2]
+            } else {
+                segments.last().copied().unwrap_or("skill")
+            };
+            derive_name(candidate)
+        } else {
+            let path = std::path::Path::new(source);
+            let stem = path.file_name().and_then(|n| n.to_str()).unwrap_or("skill");
+            derive_name(stem.strip_suffix(".md").unwrap_or(stem))
+        }
+    });
+    if skill_name.is_empty()
+        || !skill_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!("invalid skill name '{skill_name}' (letters, digits, '-' and '_')");
+    }
+    let dest = paths.skills_dir().join(&skill_name);
+    if is_url {
+        // Blocking client on a scoped thread: this handler runs inside the
+        // tokio runtime, where blocking reqwest cannot be driven directly.
+        let url = source.to_string();
+        let fetched = std::thread::scope(|scope| {
+            scope
+                .spawn(|| -> Result<String> {
+                    let client = reqwest::blocking::Client::builder()
+                        .timeout(std::time::Duration::from_secs(30))
+                        .user_agent(format!("d-agent/{VERSION}"))
+                        .build()?;
+                    let resp = client.get(&url).send()?;
+                    let status = resp.status();
+                    let text = resp.text()?;
+                    if !status.is_success() {
+                        bail!("{url} returned HTTP {status}");
+                    }
+                    Ok(text)
+                })
+                .join()
+                .map_err(|_| anyhow!("skill download thread panicked"))?
+        })?;
+        std::fs::create_dir_all(&dest)?;
+        d_agent::util::atomic_write(&dest.join("SKILL.md"), &fetched)?;
+        println!(
+            "Installed skill '{skill_name}' from {source} -> {}",
+            dest.display()
+        );
+    } else {
+        let path = std::path::Path::new(source);
+        if path.is_dir() {
+            let copied = copy_skill_tree(path, &dest)?;
+            println!(
+                "Installed skill '{skill_name}' from {} ({copied} files) -> {}",
+                path.display(),
+                dest.display()
+            );
+        } else if path.is_file() {
+            std::fs::create_dir_all(&dest)?;
+            std::fs::copy(path, dest.join("SKILL.md"))?;
+            println!(
+                "Installed skill '{skill_name}' from {} -> {}",
+                path.display(),
+                dest.display()
+            );
+        } else {
+            bail!("skill source not found: {source}");
+        }
+    }
+    println!("Verify with `d-agent skills list`, load with skill_view(name='{skill_name}').");
+    Ok(())
+}
+
+fn cmd_docs(cmd: DocsCmd) -> Result<()> {
+    match cmd {
+        DocsCmd::List => {
+            for name in d_agent::docs_search::list() {
+                println!("{name}");
+            }
+            Ok(())
+        }
+        DocsCmd::Search { query, limit, json } => {
+            let joined = query.join(" ");
+            if joined.trim().is_empty() {
+                bail!("usage: d-agent docs search <term>");
+            }
+            let hits = d_agent::docs_search::search(&joined, limit);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&hits)?);
+                return Ok(());
+            }
+            if hits.is_empty() {
+                println!("No matches for '{joined}' in the bundled docs.");
+                return Ok(());
+            }
+            for hit in &hits {
+                match &hit.heading {
+                    Some(heading) => {
+                        println!("{}:{}  [{heading}]", hit.file, hit.line);
+                    }
+                    None => println!("{}:{}", hit.file, hit.line),
+                }
+                println!("    {}", hit.text);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn cmd_symbols(
+    paths: &Paths,
+    query: Option<&str>,
+    root: Option<PathBuf>,
+    refresh: bool,
+    limit: usize,
+    json: bool,
+) -> Result<()> {
+    let root =
+        root.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    if !root.is_dir() {
+        bail!("{} is not a directory", root.display());
+    }
+    let symbols = d_agent::symbols::scan_cached(paths, &root, refresh)?;
+    let query = query.unwrap_or("");
+    if json {
+        let hits = d_agent::symbols::filter(&symbols, query, limit);
+        println!("{}", serde_json::to_string_pretty(&hits)?);
+    } else {
+        print!("{}", d_agent::symbols::render(&symbols, query, limit));
+    }
+    Ok(())
+}
+
 fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
     let store = SessionStore::open(&paths.state_db())?;
     match cmd {
@@ -1440,12 +2191,14 @@ fn cmd_sessions(paths: &Paths, cmd: SessionCmd) -> Result<()> {
             let normalized = match format.as_str() {
                 "json" => "json",
                 "html" => "html",
+                "trajectory" | "jsonl" => "trajectory",
                 "md" | "markdown" => "markdown",
-                other => bail!("unknown format '{other}' — use md, json or html"),
+                other => bail!("unknown format '{other}' — use md, json, html or trajectory"),
             };
             let content = match normalized {
                 "json" => export::to_json(&session, &messages)?,
                 "html" => export::to_html(&session, &messages),
+                "trajectory" => export::to_trajectory(&session, &messages)?,
                 _ => export::to_markdown(&session, &messages),
             };
             match out {
@@ -1781,6 +2534,7 @@ fn cmd_skills(cfg: &Config, paths: &Paths, cmd: SkillsCmd) -> Result<()> {
             println!("Archived '{name}' to {}", dest.display());
             Ok(())
         }
+        SkillsCmd::Install { source, name } => install_skill(paths, &source, name),
     }
 }
 
@@ -2082,7 +2836,9 @@ async fn cmd_cron(cfg: &Config, paths: &Paths, cmd: CronCmd) -> Result<()> {
             run_cron_job(cfg, paths, &store, &job).await
         }
         CronCmd::Tick => run_due_cron_jobs(cfg, paths, &store).await,
-        CronCmd::Daemon { interval } => cron_daemon(cfg, paths, store, interval).await,
+        CronCmd::Daemon { interval, pidfile } => {
+            cron_daemon(cfg, paths, store, interval, pidfile).await
+        }
     }
 }
 
@@ -2130,6 +2886,7 @@ async fn run_cron_job(cfg: &Config, paths: &Paths, store: &CronStore, job: &Cron
         cwd: Some(PathBuf::from(&job.cwd)),
         title: Some(format!("cron: {}", job.name)),
         quiet: true,
+        platform: "cli".into(),
     };
     let mut agent = Agent::new(cfg.clone(), paths.clone(), options)?;
     let result = agent.run_turn(&job.prompt, &NoopCallbacks).await;
@@ -2176,7 +2933,17 @@ async fn run_cron_job(cfg: &Config, paths: &Paths, store: &CronStore, job: &Cron
     result.map(|_| ())
 }
 
-async fn cron_daemon(cfg: &Config, paths: &Paths, store: CronStore, interval: u64) -> Result<()> {
+async fn cron_daemon(
+    cfg: &Config,
+    paths: &Paths,
+    store: CronStore,
+    interval: u64,
+    pidfile: Option<PathBuf>,
+) -> Result<()> {
+    if let Some(path) = &pidfile {
+        d_agent::util::write_pid_file(path)
+            .with_context(|| format!("writing pidfile {}", path.display()))?;
+    }
     let interval = interval.clamp(5, 86_400);
     let jobs = store.load()?.jobs.len();
     println!(
@@ -2185,12 +2952,26 @@ async fn cron_daemon(cfg: &Config, paths: &Paths, store: CronStore, interval: u6
     if jobs == 0 {
         println!("No jobs yet: `d-agent cron add <name> --prompt \"...\" --every 3600`.");
     }
-    loop {
-        if let Err(err) = run_due_cron_jobs(cfg, paths, &store).await {
-            eprintln!("cron tick failed: {err:#}");
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+    if let Err(err) = run_due_cron_jobs(cfg, paths, &store).await {
+        eprintln!("cron tick failed: {err:#}");
     }
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                eprintln!("shutdown requested; stopping cron daemon");
+                break;
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_secs(interval)) => {
+                if let Err(err) = run_due_cron_jobs(cfg, paths, &store).await {
+                    eprintln!("cron tick failed: {err:#}");
+                }
+            }
+        }
+    }
+    if let Some(path) = &pidfile {
+        d_agent::util::remove_pid_file(path);
+    }
+    Ok(())
 }
 
 fn cmd_report(cfg: &Config, paths: &Paths, out: PathBuf, json: bool) -> Result<()> {
@@ -2247,11 +3028,19 @@ fn print_journey(cfg: &Config, store: &SessionStore, limit: usize, json: bool) -
         } else {
             red(color, &event.kind)
         };
+        let turn_note = event
+            .detail
+            .as_deref()
+            .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+            .and_then(|v| v.get("trigger_turn")?.as_u64())
+            .map(|turn| format!(" (turn {turn})"))
+            .unwrap_or_default();
         println!(
-            "{}  {:<18} {}",
+            "{}  {:<18} {}{}",
             dim(color, &short_time(&event.created_at)),
             tag,
-            event.summary
+            event.summary,
+            turn_note
         );
     }
     Ok(())

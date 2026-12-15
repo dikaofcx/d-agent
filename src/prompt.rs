@@ -82,6 +82,30 @@ pub fn build_system_prompt(cfg: &Config, paths: &Paths, input: &PromptInput) -> 
     {
         stable.push(message.to_string());
     }
+    if let Some(personality) = cfg
+        .agent
+        .personality
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        if let Ok(file) = paths.personality_file(personality) {
+            match std::fs::read_to_string(&file) {
+                Ok(content) if !content.trim().is_empty() => {
+                    stable.push(format!(
+                        "# Personality ({personality})\n\n{}",
+                        truncate_head_tail(content.trim(), 10_000)
+                    ));
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    stable.push(format!(
+                        "# Personality\n\nThe configured personality '{personality}' could not be loaded. Continue normally."
+                    ));
+                }
+            }
+        }
+    }
 
     let mut context: Vec<String> = Vec::new();
     if let Some((name, content)) = load_project_context(&input.cwd) {

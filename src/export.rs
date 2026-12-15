@@ -148,6 +148,54 @@ pub fn to_html(session: &Session, messages: &[Message]) -> String {
     out
 }
 
+/// Render a session as a training-trajectory JSONL document (one JSON
+/// object per line): a `meta` header line, then one line per message with
+/// role, content, tool calls and tool results. Mirrors the batch
+/// trajectory export Hermes uses for tool-calling training data.
+pub fn to_trajectory(session: &Session, messages: &[Message]) -> Result<String> {
+    let mut out = String::new();
+    let meta = json!({
+        "type": "meta",
+        "schema": "d-agent.trajectory.v1",
+        "session_id": session.id,
+        "title": session.title,
+        "provider": session.provider,
+        "model": session.model,
+        "platform": session.platform,
+        "cwd": session.cwd,
+        "created_at": session.created_at,
+        "updated_at": session.updated_at,
+    });
+    out.push_str(&serde_json::to_string(&meta)?);
+    out.push('\n');
+    for (index, message) in messages.iter().enumerate() {
+        let mut calls = Vec::new();
+        if let Some(list) = &message.tool_calls {
+            for call in list {
+                calls.push(json!({
+                    "id": call.id,
+                    "name": call.name,
+                    "arguments": serde_json::from_str::<serde_json::Value>(&call.arguments)
+                        .unwrap_or_else(|_| json!(call.arguments)),
+                }));
+            }
+        }
+        let line = json!({
+            "type": "message",
+            "index": index,
+            "role": message.role.as_str(),
+            "content": message.content,
+            "tool_calls": calls,
+            "tool_call_id": message.tool_call_id,
+            "name": message.name,
+            "reasoning": message.reasoning,
+        });
+        out.push_str(&serde_json::to_string(&line)?);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
 /// Render a session as a machine-readable JSON document.
 pub fn to_json(session: &Session, messages: &[Message]) -> Result<String> {
     let value = json!({
@@ -233,6 +281,31 @@ mod tests {
         assert!(html.contains("fixed &amp; tested"));
         assert!(!html.contains("<script>"));
         assert!(html.contains("class=\"msg assistant\""));
+    }
+
+    #[test]
+    fn trajectory_is_jsonl_with_meta_and_tool_calls() {
+        let messages = vec![
+            Message::user("run ls"),
+            Message::assistant_tools(
+                "",
+                vec![ToolCall {
+                    id: "c1".into(),
+                    name: "terminal".into(),
+                    arguments: r#"{"command":"ls"}"#.into(),
+                }],
+            ),
+        ];
+        let raw = to_trajectory(&session(), &messages).unwrap();
+        let lines: Vec<serde_json::Value> = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["type"], "meta");
+        assert_eq!(lines[0]["schema"], "d-agent.trajectory.v1");
+        assert_eq!(lines[2]["tool_calls"][0]["name"], "terminal");
+        assert_eq!(lines[2]["tool_calls"][0]["arguments"]["command"], "ls");
     }
 
     #[test]

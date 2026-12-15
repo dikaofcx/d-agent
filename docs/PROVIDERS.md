@@ -1,14 +1,15 @@
 # Providers
 
-D Agent has one provider abstraction with two wire adapters:
+D Agent has one provider abstraction with three wire adapters:
 
 | `kind` | Wire protocol | Default auth | Endpoint construction |
 | --- | --- | --- | --- |
 | `openai` | `POST /chat/completions` (OpenAI chat completions) | `Authorization: Bearer` | `<base_url>/chat/completions` |
 | `anthropic` | `POST /v1/messages` (Anthropic Messages) | `x-api-key` | root → `<base>/v1/messages`; base ending in `/v1` → `<base>/messages` |
+| `gemini` | `POST /v1beta/models/{model}:generateContent` (+ `:streamGenerateContent?alt=sse`) | `x-goog-api-key` | `<base>/v1beta/models/{model}:generateContent` (trailing `/v1` or `/v1beta` on the base URL is stripped) |
 
 Aliases accepted by the CLI and config: `openai-compatible`, `openai-compat`, `oa`,
-`anthropic-compatible`, `anthropic-compat`, `claude`.
+`anthropic-compatible`, `anthropic-compat`, `claude`, `google`, `google-ai-studio`, `vertex`.
 
 Any endpoint that implements one of those protocols can be used. D Agent does not require an
 OpenAI account, an OpenAI base URL or OpenAI-specific environment variables.
@@ -38,10 +39,10 @@ Fields:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `openai` or `anthropic` |
+| `kind` | `openai`, `anthropic` or `gemini` |
 | `base_url` | API prefix; must not be empty |
 | `model` | Default model when `--provider` is selected without `--model` |
-| `auth` | `auto`, `bearer`, `x-api-key`, `api-key`, `none` |
+| `auth` | `auto`, `bearer`, `x-api-key`, `api-key`, `goog-api-key`, `none` |
 | `api_key` | Literal key, mainly for local-only setups. Prefer `api_key_env` |
 | `api_key_env` | Environment variable that holds the key |
 | `context_window` | Provider context size; effective window is capped by `agent.context_window` |

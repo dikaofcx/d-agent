@@ -160,6 +160,14 @@ when every slot is busy gets an OpenAI-shaped `429` instead of queueing without 
 d-agent gateway --port 8642 --max-concurrent 4
 ```
 
+`--token-cap N` (default `0`, disabled) gives each bearer token a cumulative
+token budget: usage is counted from provider-reported prompt+completion
+tokens, and requests past the cap return `429`. Clients without a token
+share one `anonymous` bucket.
+
+`--pidfile <path>` writes the server pid while it runs (removed on clean
+shutdown via Ctrl+C) for systemd/launchd supervision.
+
 `--rate-limit N` (default `0`, disabled) allows `N` chat completions per minute per client
 address. The excess gets a `429` with `Retry-After` in seconds, so a looping client cannot spend
 the owner's budget in a tight retry loop. The window resets every 60 seconds and is tracked per

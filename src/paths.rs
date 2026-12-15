@@ -56,6 +56,8 @@ impl Paths {
             &self.logs_dir(),
             &self.pending_dir(),
             &self.cache_dir(),
+            &self.personalities_dir(),
+            &self.commands_dir(),
         ] {
             fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
@@ -141,6 +143,34 @@ impl Paths {
     /// User-defined slash commands (`<name>.md` prompt templates).
     pub fn commands_dir(&self) -> PathBuf {
         self.root.join("commands")
+    }
+
+    /// Named personalities (`<name>.md` files, selected via
+    /// `agent.personality` or `/personality`).
+    pub fn personalities_dir(&self) -> PathBuf {
+        self.root.join("personalities")
+    }
+
+    pub fn personality_file(&self, name: &str) -> Result<PathBuf> {
+        let name = name.trim();
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            anyhow::bail!("personality names may only contain letters, digits, '-' and '_'");
+        }
+        Ok(self.personalities_dir().join(format!("{name}.md")))
+    }
+
+    /// Append-only approval audit trail (`security.approval_audit`).
+    pub fn approval_log(&self) -> PathBuf {
+        self.logs_dir().join("approvals.jsonl")
+    }
+
+    /// Channel state (Telegram update offsets, chat -> session map).
+    pub fn channels_file(&self) -> PathBuf {
+        self.root.join("channels.json")
     }
 
     /// Renders the profile root with `~` for human-facing output.

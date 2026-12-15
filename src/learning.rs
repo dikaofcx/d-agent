@@ -346,6 +346,9 @@ pub struct ReviewJob {
     pub transcript: String,
     pub reason: String,
     pub approver: Option<Arc<dyn Approver>>,
+    /// User-turn number in the parent session that triggered this review,
+    /// recorded in the journal so `journey` can show what changed and why.
+    pub trigger_turn: Option<usize>,
 }
 
 pub async fn run_review(job: ReviewJob) -> Result<ReviewOutcome> {
@@ -536,6 +539,7 @@ pub async fn run_review(job: ReviewJob) -> Result<ReviewOutcome> {
     };
     let detail = serde_json::json!({
         "trigger": job.reason,
+        "trigger_turn": job.trigger_turn,
         "review_session": review_session.id,
         "changes": outcome.changes,
         "summary": outcome.summary,

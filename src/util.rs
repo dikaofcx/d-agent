@@ -17,6 +17,23 @@ pub fn new_id(prefix: &str) -> String {
     format!("{prefix}_{}", &raw[..16])
 }
 
+/// Writes the current pid to `path` (parent created). Used by long-running
+/// surfaces (`gateway serve`, `cron daemon`) with `--pidfile` so supervisors
+/// (systemd/launchd) can track and stop the process.
+pub fn write_pid_file(path: &std::path::Path) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(path, format!("{}\n", std::process::id()))?;
+    Ok(())
+}
+
+pub fn remove_pid_file(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+}
+
 pub fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }

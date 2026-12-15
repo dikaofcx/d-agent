@@ -204,7 +204,11 @@ impl SkillStat {
             },
             None => 0.0,
         };
-        (reliability * 0.85 + reuse + freshness).clamp(0.0, 1.0)
+        // Explicit confidence decay: every recorded failure multiplies the
+        // score down, so a skill that keeps failing sinks below fresh peers
+        // instead of coasting on its Bayesian reliability alone.
+        let failure_decay = (-(self.failures as f64) / 3.0).exp();
+        ((reliability * 0.85 + reuse + freshness) * failure_decay).clamp(0.0, 1.0)
     }
 }
 
@@ -1225,7 +1229,11 @@ mod tests {
         assert_eq!(stat.uses, 2);
         assert_eq!(stat.successes, 1);
         assert_eq!(stat.failures, 1);
-        assert!(stat.score() >= 0.5);
+        assert!(stat.score() >= 0.35, "decayed score: {}", stat.score());
+        assert!(
+            stat.score() < 0.5,
+            "one failure must decay below the fresh baseline"
+        );
     }
 
     #[test]

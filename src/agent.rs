@@ -198,6 +198,8 @@ pub struct AgentOptions {
     pub cwd: Option<PathBuf>,
     pub title: Option<String>,
     pub quiet: bool,
+    /// Session platform label stored with the session (cli, telegram, webhook…).
+    pub platform: String,
 }
 
 impl Default for AgentOptions {
@@ -211,6 +213,7 @@ impl Default for AgentOptions {
             cwd: None,
             title: None,
             quiet: false,
+            platform: "cli".into(),
         }
     }
 }
@@ -326,7 +329,11 @@ impl Agent {
                 &providers.primary_model(),
                 &providers.primary_provider(),
                 &cwd,
-                "cli",
+                if options.platform.trim().is_empty() {
+                    "cli"
+                } else {
+                    options.platform.trim()
+                },
                 parent_id.as_deref(),
             )?,
         };
@@ -502,6 +509,11 @@ impl Agent {
             self.sessions.set_title(&self.session.id, &title)?;
             self.session.title = title;
         }
+        let session_baseline_tokens = self
+            .sessions
+            .usage_totals(&self.session.id)
+            .map(|totals| totals.prompt_tokens + totals.completion_tokens)
+            .unwrap_or(0);
         let turn_id = new_id("turn");
         let user_message = Message::user(input);
         self.sessions
@@ -552,6 +564,29 @@ impl Agent {
                      limits.max_tokens_per_turn = {budget}. The session is saved; raise the \
                      limit to continue."
                 ));
+            }
+            let session_tokens = session_baseline_tokens
+                .saturating_add(usage.prompt_tokens)
+                .saturating_add(usage.completion_tokens);
+            if session_budget_exceeded(session_tokens, self.cfg.limits.max_tokens_per_session) {
+                return Err(anyhow!(
+                    "session token budget exceeded: {session_tokens} tokens used in this session, \
+                     limits.max_tokens_per_session = {}. The session is saved; raise the \
+                     limit or start a new session.",
+                    self.cfg.limits.max_tokens_per_session
+                ));
+            }
+            let price = self.cfg.limits.price_usd_per_mtok;
+            let cost_cap = self.cfg.limits.max_cost_usd_per_session;
+            if cost_cap > 0.0 && price > 0.0 {
+                let estimated = estimate_cost_usd(session_tokens, price);
+                if estimated > cost_cap {
+                    return Err(anyhow!(
+                        "session cost budget exceeded: estimated ${estimated:.4} used in this \
+                         session (price ${price}/Mtok), limits.max_cost_usd_per_session = \
+                         ${cost_cap:.4}. The session is saved; raise the limit or start a new session."
+                    ));
+                }
             }
             if let Some(reasoning) = &assistant.reasoning {
                 callbacks.on_reasoning(reasoning);
@@ -641,7 +676,7 @@ impl Agent {
                 if self.cfg.learning.verbose {
                     callbacks.on_status(&format!("Learning review triggered ({reason})…"));
                 }
-                match self.run_review_with_reason(&reason).await {
+                match self.run_review_with_reason(&reason, Some(user_turns)).await {
                     Ok(outcome) => {
                         self.mark_review_done(user_turns);
                         callbacks.on_learning(&outcome.notice());
@@ -692,7 +727,11 @@ impl Agent {
         })
     }
 
-    async fn run_review_with_reason(&self, reason: &str) -> Result<ReviewOutcome> {
+    async fn run_review_with_reason(
+        &self,
+        reason: &str,
+        trigger_turn: Option<usize>,
+    ) -> Result<ReviewOutcome> {
         let transcript = review_transcript(&self.history, self.cfg.learning.transcript_chars);
         run_review(ReviewJob {
             cfg: self.cfg.clone(),
@@ -706,6 +745,7 @@ impl Agent {
             transcript,
             reason: reason.to_string(),
             approver: self.options.approver.clone(),
+            trigger_turn,
         })
         .await
     }
@@ -726,11 +766,13 @@ impl Agent {
             bail!("memory and skills are both disabled; nothing to review into");
         }
         callbacks.on_status("Running a learning review on the current session…");
-        let outcome = self.run_review_with_reason("manual /refine").await?;
         let user_turns = self
             .sessions
             .count_user_turns(&self.session.id)
             .unwrap_or(0);
+        let outcome = self
+            .run_review_with_reason("manual /refine", Some(user_turns))
+            .await?;
         self.mark_review_done(user_turns);
         callbacks.on_learning(&outcome.notice());
         Ok(outcome)
@@ -851,6 +893,7 @@ impl DelegateRunner for SubagentRunner {
             cwd: Some(_parent.cwd.clone()),
             title: Some(format!("Subagent: {}", truncate_chars(goal, 60))),
             quiet: true,
+            platform: "cli".into(),
         };
         let mut agent = Agent::new_inner(
             self.cfg.clone(),
@@ -873,6 +916,15 @@ impl DelegateRunner for SubagentRunner {
 /// `total_tokens` at zero.
 pub(crate) fn token_budget_exceeded(usage: &Usage, limit: u64) -> bool {
     limit > 0 && usage.prompt_tokens.saturating_add(usage.completion_tokens) > limit
+}
+
+pub(crate) fn session_budget_exceeded(session_tokens: u64, limit: u64) -> bool {
+    limit > 0 && session_tokens > limit
+}
+
+/// Blended cost estimate: tokens are priced per million (USD/Mtok).
+pub(crate) fn estimate_cost_usd(tokens: u64, price_usd_per_mtok: f64) -> f64 {
+    tokens as f64 / 1_000_000.0 * price_usd_per_mtok
 }
 
 fn summary_message(summary: &str) -> Message {
@@ -1032,6 +1084,7 @@ mod tests {
             cwd: Some(work.to_path_buf()),
             title: None,
             quiet: true,
+            platform: "cli".into(),
         };
         Agent::new_inner(cfg, paths.clone(), options, None, Some(chain), None).unwrap()
     }
@@ -1049,6 +1102,43 @@ mod tests {
         let text = format!("{err:#}");
         assert!(text.contains("token budget exceeded"), "{text}");
         assert!(text.contains("max_tokens_per_turn = 10"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn session_token_and_cost_budgets_stop_the_loop() {
+        // Each mock response reports 15 tokens (10 prompt + 5 completion).
+        let (_tmp, cfg, paths, mock, work) = setup(vec![text_response("one")]);
+        let mut cfg = (*cfg).clone();
+        cfg.limits.max_tokens_per_session = 10;
+        let mut agent = agent_with(Arc::new(cfg), &paths, &mock, &work, false);
+        let err = agent
+            .run_turn("hi", &RecordingCallbacks::default())
+            .await
+            .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("session token budget exceeded"), "{text}");
+        assert!(text.contains("max_tokens_per_session = 10"), "{text}");
+
+        let (_tmp, cfg, paths, mock, work) = setup(vec![text_response("one")]);
+        let mut cfg = (*cfg).clone();
+        cfg.limits.price_usd_per_mtok = 1_000.0;
+        cfg.limits.max_cost_usd_per_session = 0.000_01; // 15 tokens @ $1000/Mtok = $0.000015
+        let mut agent = agent_with(Arc::new(cfg), &paths, &mock, &work, false);
+        let err = agent
+            .run_turn("hi", &RecordingCallbacks::default())
+            .await
+            .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("session cost budget exceeded"), "{text}");
+    }
+
+    #[test]
+    fn session_budget_and_cost_helpers() {
+        assert!(!session_budget_exceeded(100, 0));
+        assert!(!session_budget_exceeded(100, 100));
+        assert!(session_budget_exceeded(101, 100));
+        assert!((estimate_cost_usd(2_000_000, 1.5) - 3.0).abs() < 1e-9);
+        assert_eq!(estimate_cost_usd(500_000, 0.0), 0.0);
     }
 
     #[test]

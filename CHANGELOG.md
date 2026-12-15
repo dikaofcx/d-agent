@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.13.0 — unreleased
+
+### Added
+
+- Hermes-parity surfaces, all in Rust: native Gemini provider
+  (`kind: "gemini"`, buffered + SSE streaming, presets for `gemini`);
+  terminal backends `docker`/`ssh` beside `local`
+  (`security.terminal_backend`); media tools `vision`, `generate_image`,
+  `transcribe_audio`, `speak_text` against the active OpenAI-compatible
+  endpoint (`media.*` config); a `browser` tool driving a local headless
+  Chromium (DOM text / screenshot); MCP Streamable HTTP transport
+  (`transport: "http"`, JSON or SSE response bodies, session-id replay).
+- Messaging channels: `d-agent channels telegram` (Bot API long-poll,
+  per-chat durable sessions, `/new` `/status` `/help` `/stop`, optional
+  `channels.telegram_allowed_chats`) and `d-agent channels webhook`
+  (generic `POST /webhook`, optional `x-d-agent-token`). The HTTP gateway
+  also serves a minimal browser chat UI at `/ui`.
+- Personalities: `personalities/<name>.md` per profile, selected with
+  `d-agent personality set|list|show|unset` or `/personality` in the REPL
+  and TUI; appended to the stable prompt tier for new sessions.
+- `d-agent setup` (flags or terminal prompts, `--test` verifies the
+  provider), `d-agent import-agent openclaw|claude-code|codex|cursor`
+  (dry-run plan by default, `--apply` copies SOUL/memory/skills,
+  `--migrate-secrets` copies allowlisted `.env` keys only), and
+  `d-agent update` (checks the latest GitHub release; `--apply` runs the
+  installer).
+- `d-agent run --stream` (answer tokens to stdout as they arrive),
+  `skills install <url|file|dir>`, `sessions export --format trajectory`
+  (JSONL training trajectories), and an approval audit log
+  (`logs/approvals.jsonl`, `security.approval_audit`).
+- Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
+  a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
+  session token/cost budgets (`limits.max_tokens_per_session`,
+  `max_cost_usd_per_session` with `price_usd_per_mtok` estimates),
+  gateway per-token cumulative caps (`gateway --token-cap`), `--pidfile`
+  with clean Ctrl+C shutdown for `gateway` and `cron daemon`, skill
+  confidence decay (recorded failures multiply ranking score down), and
+  review journal events recording the triggering user turn.
+- Universal installer: `install.sh` detects the install directory
+  (override, `$XDG_BIN_HOME`, `~/.local/bin`, first writable `$PATH`
+  entry, `$CARGO_HOME/bin`) instead of hardcoding one, appends the PATH
+  export to the detected shell rc file when needed, links into the first
+  writable `$PATH` entry, and can install a prebuilt binary via
+  `D_AGENT_BINARY`.
+- Low-memory builds: `lowmem` Cargo profile + `scripts/build-lowmem.sh`
+  (job-capped, no debuginfo/incremental), trimmed dev/release profiles,
+  tokio feature trim, and a `Dockerfile` for container installs.
+
 ## 0.12.0 — unreleased
 
 ### Added

@@ -456,6 +456,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/skill", "load a skill: /skill <name>"),
     ("/learn", "author a skill: /learn <topic>"),
     ("/refine", "run a learning review now"),
+    (
+        "/personality",
+        "show or select personality: /personality <name|none>",
+    ),
     ("/compact", "compress older context"),
     ("/journey", "show recent learning events"),
     ("/insights", "show usage and learning stats"),
@@ -636,6 +640,7 @@ pub async fn run(cfg: Config, paths: Paths, options: TuiOptions) -> Result<()> {
         cwd: None,
         title: Some("TUI session".into()),
         quiet: true,
+        platform: "cli".into(),
     };
     let choice = if let Some(id) = &options.resume {
         StartChoice::Id(id.clone())
@@ -1150,6 +1155,50 @@ impl App {
                             EntryKind::Info,
                             format!("Model set to {}/{}. New session started.", self.provider, self.model),
                         ),
+                        Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+                    }
+                }
+            }
+            "personality" => {
+                if args.is_empty() {
+                    let active = self
+                        .cfg
+                        .agent
+                        .personality
+                        .clone()
+                        .unwrap_or_else(|| "(none)".into());
+                    self.push(
+                        EntryKind::Info,
+                        format!("Personality: {active}. Usage: /personality <name|none>"),
+                    );
+                } else if args == "none" {
+                    self.cfg.agent.personality = None;
+                    match self.cfg.save(&self.paths) {
+                        Ok(()) => match make_agent(&self.cfg, &self.paths, &self.agent_options, StartChoice::New) {
+                            Ok(agent) => {
+                                self.set_agent(agent);
+                                self.push(EntryKind::Info, "Personality cleared. New session started.");
+                            }
+                            Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+                        },
+                        Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+                    }
+                } else {
+                    match self.paths.personality_file(args) {
+                        Ok(file) if file.exists() => {
+                            self.cfg.agent.personality = Some(args.to_string());
+                            match self.cfg.save(&self.paths) {
+                                Ok(()) => match make_agent(&self.cfg, &self.paths, &self.agent_options, StartChoice::New) {
+                                    Ok(agent) => {
+                                        self.set_agent(agent);
+                                        self.push(EntryKind::Info, format!("Personality '{args}' selected. New session started."));
+                                    }
+                                    Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+                                },
+                                Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
+                            }
+                        }
+                        Ok(_) => self.push(EntryKind::Error, format!("personality '{args}' not found in {}", self.paths.personalities_dir().display())),
                         Err(err) => self.push(EntryKind::Error, format!("{err:#}")),
                     }
                 }

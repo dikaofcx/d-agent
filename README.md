@@ -102,10 +102,12 @@ JSON (`dagent.json`) — not a Python file, not a pile of vendor-specific enviro
 | Learning | Correction/complex/skill-use/interval triggers, restricted reviewer, journal and insights |
 | Sessions | SQLite persistence, FTS5 search (with LIKE fallback), resume, delete, cross-session recall |
 | Tools | Shell, background processes, file read/write/patch, glob/grep, web fetch/search, todos, delegation, memory, skills, sessions |
-| Providers | OpenAI-compatible + Anthropic Messages, generic auth styles, headers, env or literal keys |
-| Interfaces | TUI, CLI/REPL, OpenAI-compatible HTTP/SSE gateway, embeddable library |
+| Providers | OpenAI-compatible + Anthropic Messages + native Gemini, generic auth styles, headers, env or literal keys |
+| Media | `vision`, `generate_image`, `transcribe_audio`, `speak_text` tools against the active provider endpoint |
+| Channels | Telegram long-poll and a generic HTTP webhook driving the same agent loop (`d-agent channels`) |
+| Interfaces | TUI, CLI/REPL, OpenAI-compatible HTTP/SSE gateway (+ browser UI at `/ui`), Telegram/webhook channels, embeddable library |
 | Safety | Dangerous-command approval, reviewer whitelist, secret redaction, `.env` without overwrites |
-| MCP | stdio Model Context Protocol servers exposed as `mcp__<server>__<tool>` tools |
+| MCP | stdio and Streamable HTTP Model Context Protocol servers exposed as `mcp__<server>__<tool>` tools |
 | Automation | `d-agent cron`: interval or daily prompts, `tick` for system cron, `daemon` for a resident scheduler |
 | Streaming | Token-level deltas from OpenAI-compatible and Anthropic adapters, with automatic buffered fallback |
 | Reporting | `d-agent report`: one self-contained HTML dashboard of usage, skills, sessions and learning |
@@ -349,6 +351,11 @@ Inside the TUI, `/commands` lists every discovered command and `/<name>` runs it
 
 ```bash
 d-agent sessions export <session-id> --format md
+d-agent sessions export <session-id> --format trajectory   # JSONL training trajectory
+d-agent run "summarize the diff" --stream                   # tokens to stdout as they arrive
+d-agent setup --provider openrouter --model meta/muse-ember-1.1:free --key-env OPENROUTER_API_KEY --test
+d-agent channels webhook --port 8643    # POST /webhook {chat_id,text} -> {text}
+TELEGRAM_BOT_TOKEN=... d-agent channels telegram
 d-agent sessions export <session-id> --format json --out session.json
 d-agent sessions export <session-id> --format html --out session.html
 d-agent sessions fork <session-id> --at 12 --title "try another model"
@@ -609,13 +616,20 @@ d-agent [OPTIONS] [COMMAND]
 Commands:
   (none)     full-screen TUI (default on a terminal)
   chat       line-based REPL, or one-shot with -p
-  run        send one prompt, print the answer, exit (--json result, --jsonl stream)
+  run        send one prompt, print the answer, exit (--json result, --jsonl stream, --stream tokens)
   sessions   list | show | search | export | delete | fork
   memory     show | add | remove | consolidate | path
-  skills     list | view | path | archive
+  skills     list | view | path | archive | install (URL or local file/dir)
   config     show | get | set | path
   provider   list | add | remove | test
-  gateway    OpenAI-compatible HTTP/SSE server
+  gateway    OpenAI-compatible HTTP/SSE server (+ /ui browser chat)
+  channels   telegram long-poll bot | webhook HTTP endpoint
+  docs       search | list (bundled documentation, embedded, offline)
+  symbols    cached definition index for a source tree (fn/class/struct/…)
+  personality list | show | set | unset (per-profile PERSONALITY.md files)
+  setup      persist provider/model/endpoint (flags or terminal prompts)
+  import-agent openclaw|claude-code|codex|cursor (dry-run default, --apply writes)
+  update     check the latest GitHub release (--apply runs the installer)
   tui        full-screen terminal interface
   model      show or set provider/model
   cron       list | add | remove | enable | disable | run | tick | daemon
@@ -672,6 +686,7 @@ d-agent doctor --network   # also sends one tiny paid completion
 | `/sessions` | list recent sessions |
 | `/status` | session, model, token and learning stats |
 | `/model [ref]` | show or change provider/model |
+| `/personality [name|none]` | show, select or clear a personality |
 | `/memory [show\|add\|remove]` | inspect or edit either memory store |
 | `/skills`, `/skill <name>`, `/<skill-name>` | list skills or load one into the live context |
 | `/learn <topic>` | author/update a skill |

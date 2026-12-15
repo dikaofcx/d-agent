@@ -180,3 +180,65 @@ fn matches_include(include: &GlobMatcher, rel: &Path, full: &Path) -> bool {
     let name = full.file_name().unwrap_or_default();
     include.is_match(rel) || include.is_match(rel_str.as_str()) || include.is_match(name)
 }
+
+pub struct SymbolsTool;
+
+#[async_trait]
+impl Tool for SymbolsTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema::new(
+            "symbols",
+            "List definitions (functions, classes, structs, traits) in a source tree, from a \
+             cached regex symbol index. Faster than search_files when you need to know what is \
+             defined where. Optionally filter by name substring.",
+            object_schema(
+                json!({
+                    "query": {"type": "string", "description": "Optional name substring filter (case-insensitive)."},
+                    "path": {"type": "string", "description": "Directory to index (default: working directory)."},
+                    "limit": {"type": "integer", "description": "Maximum symbols to return (default 100, max 500).", "minimum": 1},
+                    "refresh": {"type": "boolean", "description": "Rebuild the index instead of using the cache."}
+                }),
+                &[],
+            ),
+        )
+    }
+
+    fn toolset(&self) -> &'static str {
+        "files"
+    }
+
+    fn read_only(&self) -> bool {
+        true
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
+        match self.run(&args, ctx) {
+            Ok(out) => ToolResult::ok(out),
+            Err(err) => ToolResult::error(format!("{err:#}")),
+        }
+    }
+}
+
+impl SymbolsTool {
+    fn run(&self, args: &Value, ctx: &ToolContext) -> Result<String> {
+        let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+        let root = match args.get("path").and_then(Value::as_str) {
+            Some(raw) if !raw.trim().is_empty() => resolve_path(&ctx.cwd, raw)?,
+            _ => ctx.cwd.clone(),
+        };
+        if !root.is_dir() {
+            return Err(anyhow!("{} is not a directory", root.display()));
+        }
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(100)
+            .clamp(1, 500) as usize;
+        let refresh = args
+            .get("refresh")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let symbols = crate::symbols::scan_cached(&ctx.paths, &root, refresh)?;
+        Ok(crate::symbols::render(&symbols, query, limit))
+    }
+}

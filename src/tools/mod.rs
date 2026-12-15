@@ -6,10 +6,12 @@
 //! learning reviewer safely restricted to memory/skills/read tools without
 //! duplicating implementations.
 
+pub mod browser;
 pub mod delegate;
 pub mod files;
 pub mod git;
 pub mod inspect;
+pub mod media;
 pub mod memory_tool;
 pub mod process;
 pub mod search;
@@ -123,15 +125,43 @@ impl ToolContext {
     }
 
     pub fn approve(&self, prompt: &str) -> bool {
-        if self.cfg.security.approval_mode == ApprovalMode::Never {
-            return true;
+        let decision = if self.cfg.security.approval_mode == ApprovalMode::Never {
+            true
+        } else if self.autonomous {
+            false
+        } else {
+            match &self.approver {
+                Some(approver) => approver.approve(self.call_id.as_deref().unwrap_or(""), prompt),
+                None => self.interactive,
+            }
+        };
+        if self.cfg.security.approval_audit {
+            self.record_approval(prompt, decision);
         }
-        if self.autonomous {
-            return false;
+        decision
+    }
+
+    /// Append one JSONL audit line. Best-effort: logging must never break a
+    /// tool call, and the prompt is truncated before it reaches disk.
+    fn record_approval(&self, prompt: &str, decision: bool) {
+        use std::io::Write;
+        let line = serde_json::json!({
+            "ts": crate::util::now_rfc3339(),
+            "session_id": self.session_id,
+            "decision": if decision { "approved" } else { "denied" },
+            "call_id": self.call_id,
+            "prompt": truncate_chars(prompt, 400),
+        });
+        let path = self.paths.approval_log();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
         }
-        match &self.approver {
-            Some(approver) => approver.approve(self.call_id.as_deref().unwrap_or(""), prompt),
-            None => self.interactive,
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = writeln!(file, "{line}");
         }
     }
 
@@ -192,6 +222,7 @@ impl ToolRegistry {
         registry.add(Arc::new(files::PatchTool));
         registry.add(Arc::new(inspect::ListDirTool));
         registry.add(Arc::new(search::SearchFilesTool));
+        registry.add(Arc::new(search::SymbolsTool));
         registry.add(Arc::new(inspect::SystemInfoTool));
         registry.add(Arc::new(git::GitStatusTool));
         registry.add(Arc::new(git::GitDiffTool));
@@ -199,6 +230,12 @@ impl ToolRegistry {
         registry.add(Arc::new(web::WebFetchTool));
         registry.add(Arc::new(web::WebSearchTool));
         registry.add(Arc::new(web::DownloadFileTool));
+        registry.add(Arc::new(browser::BrowserTool));
+        // Media (vision / image / audio) against the active provider.
+        registry.add(Arc::new(media::VisionTool));
+        registry.add(Arc::new(media::GenerateImageTool));
+        registry.add(Arc::new(media::TranscribeAudioTool));
+        registry.add(Arc::new(media::SpeakTextTool));
         // Learning.
         if cfg.memory.memory_enabled || cfg.memory.user_profile_enabled {
             registry.add(Arc::new(memory_tool::MemoryTool));

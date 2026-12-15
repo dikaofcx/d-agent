@@ -372,7 +372,104 @@ fn timeout_for(seconds: u64) -> Duration {
     Duration::from_secs(seconds.max(1))
 }
 
+fn is_http(spec: &McpServerConfig) -> bool {
+    matches!(
+        spec.transport.trim().to_ascii_lowercase().as_str(),
+        "http" | "sse" | "streamable-http"
+    )
+}
+
+fn parse_tools(spec: &McpServerConfig, result: &Value) -> Vec<McpToolInfo> {
+    let mut tools = Vec::new();
+    for tool in result
+        .get("tools")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let name = tool
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let description = tool
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let schema = tool
+            .get("inputSchema")
+            .filter(|schema| schema.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+        let read_only = tool
+            .pointer("/annotations/readOnlyHint")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        tools.push(McpToolInfo {
+            server: spec.name.clone(),
+            name,
+            description,
+            schema,
+            read_only,
+        });
+    }
+    tools
+}
+
+fn format_call_result(result: &Value) -> Result<String> {
+    let is_error = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut text = String::new();
+    for part in result
+        .get("content")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        match part.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(chunk) = part.get("text").and_then(Value::as_str) {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(chunk);
+                }
+            }
+            Some(other) => {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&format!(
+                    "[{other}] {}",
+                    part.get("uri").and_then(Value::as_str).unwrap_or("")
+                ));
+            }
+            None => {}
+        }
+    }
+    if text.trim().is_empty() {
+        text = result.to_string();
+    }
+    if is_error {
+        bail!("{text}");
+    }
+    Ok(text)
+}
+
 fn list_tools(spec: &McpServerConfig, timeout_secs: u64) -> Result<Vec<McpToolInfo>> {
+    if is_http(spec) {
+        let mut http = HttpSession::new(spec, timeout_secs)?;
+        http.handshake()?;
+        let result = http.request("tools/list", json!({}))?;
+        return Ok(parse_tools(spec, &result));
+    }
     let timeout = timeout_for(timeout_secs);
     let mut session = spawn(spec)?;
     let outcome = (|| -> Result<Vec<McpToolInfo>> {
@@ -423,6 +520,12 @@ fn list_tools(spec: &McpServerConfig, timeout_secs: u64) -> Result<Vec<McpToolIn
 }
 
 fn call_tool(spec: &McpServerConfig, tool: &str, args: Value, timeout_secs: u64) -> Result<String> {
+    if is_http(spec) {
+        let mut http = HttpSession::new(spec, timeout_secs)?;
+        http.handshake()?;
+        let result = http.request("tools/call", json!({ "name": tool, "arguments": args }))?;
+        return format_call_result(&result);
+    }
     let timeout = timeout_for(timeout_secs);
     let mut session = spawn(spec)?;
     let outcome = (|| -> Result<String> {
@@ -477,6 +580,149 @@ fn call_tool(spec: &McpServerConfig, tool: &str, args: Value, timeout_secs: u64)
     outcome
 }
 
+/// Streamable-HTTP / SSE MCP transport. Each operation opens a blocking
+/// client, performs `initialize` (capturing any `Mcp-Session-Id`), sends
+/// `notifications/initialized`, then the real request. Responses may be
+/// plain JSON or an SSE body (`data:` lines); both are handled.
+struct HttpSession {
+    spec: McpServerConfig,
+    client: reqwest::blocking::Client,
+    session_id: Option<String>,
+    next_id: u64,
+}
+
+impl HttpSession {
+    fn new(spec: &McpServerConfig, timeout_secs: u64) -> Result<Self> {
+        if spec.url.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            bail!("MCP server '{}' http transport requires a url", spec.name);
+        }
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::ACCEPT,
+            reqwest::header::HeaderValue::from_static("application/json, text/event-stream"),
+        );
+        for (key, value) in &spec.headers {
+            if let (Ok(name), Ok(val)) = (
+                reqwest::header::HeaderName::from_bytes(key.trim().as_bytes()),
+                reqwest::header::HeaderValue::from_str(value),
+            ) {
+                headers.insert(name, val);
+            }
+        }
+        let client = reqwest::blocking::Client::builder()
+            .timeout(timeout_for(timeout_secs))
+            .connect_timeout(Duration::from_secs(10))
+            .default_headers(headers)
+            .user_agent(format!("d-agent/{}", crate::VERSION))
+            .build()
+            .with_context(|| format!("building HTTP client for MCP server '{}'", spec.name))?;
+        Ok(Self {
+            spec: spec.clone(),
+            client,
+            session_id: None,
+            next_id: 1,
+        })
+    }
+
+    fn url(&self) -> &str {
+        self.spec.url.as_deref().unwrap_or("")
+    }
+
+    fn post(&mut self, payload: Value) -> Result<(u16, String)> {
+        let mut request = self.client.post(self.url()).json(&payload);
+        if let Some(session_id) = &self.session_id {
+            if let Ok(value) = reqwest::header::HeaderValue::from_str(session_id) {
+                request = request.header("mcp-session-id", value);
+            }
+        }
+        let resp = request
+            .send()
+            .with_context(|| format!("POST {} (MCP server '{}')", self.url(), self.spec.name))?;
+        let status = resp.status().as_u16();
+        if let Some(value) = resp.headers().get("mcp-session-id") {
+            if let Ok(text) = value.to_str() {
+                self.session_id = Some(text.to_string());
+            }
+        }
+        let text = resp
+            .text()
+            .with_context(|| format!("reading MCP response from '{}'", self.spec.name))?;
+        Ok((status, text))
+    }
+
+    fn handshake(&mut self) -> Result<()> {
+        self.request(
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": { "name": "d-agent", "version": crate::VERSION }
+            }),
+        )?;
+        let id = self.next_id;
+        self.next_id += 1;
+        let _ = self.post(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "notifications/initialized"
+        }));
+        Ok(())
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        });
+        let (status, text) = self.post(payload)?;
+        if !(200..300).contains(&status) {
+            bail!(
+                "MCP {method} on '{}' returned HTTP {status}: {}",
+                self.spec.name,
+                crate::util::truncate_chars(&text, 400)
+            );
+        }
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            return Self::unwrap_rpc(&value, method);
+        }
+        for line in text.lines() {
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+            if data.is_empty() || data == "[DONE]" {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(data) else {
+                continue;
+            };
+            if value.get("id").and_then(Value::as_u64) == Some(id) {
+                return Self::unwrap_rpc(&value, method);
+            }
+        }
+        bail!(
+            "MCP {method} on '{}' returned a response without a matching id: {}",
+            self.spec.name,
+            crate::util::truncate_chars(&text, 400)
+        )
+    }
+
+    fn unwrap_rpc(value: &Value, method: &str) -> Result<Value> {
+        if let Some(error) = value.get("error") {
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error");
+            bail!("MCP {method} failed: {message}");
+        }
+        Ok(value.get("result").cloned().unwrap_or(Value::Null))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,6 +769,9 @@ done
             args: vec![],
             env: Default::default(),
             enabled: true,
+            transport: "stdio".into(),
+            url: None,
+            headers: Default::default(),
         }
     }
 
@@ -565,12 +814,104 @@ done
                 args: vec![],
                 env: Default::default(),
                 enabled: true,
+                transport: "stdio".into(),
+                url: None,
+                headers: Default::default(),
             }],
         };
         let manager = McpManager::discover(&config);
         assert!(manager.tools().is_empty());
         assert_eq!(manager.errors().len(), 1);
         assert!(manager.errors()[0].contains("missing"));
+    }
+
+    /// Tiny HTTP JSON-RPC server on a raw TCP socket: enough of HTTP/1.1
+    /// to prove the Streamable-HTTP transport end to end.
+    fn serve_fake_http(listener: std::net::TcpListener) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut header = String::new();
+                let mut content_length = 0usize;
+                loop {
+                    header.clear();
+                    match reader.read_line(&mut header) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let lower = header.to_ascii_lowercase();
+                            if let Some(value) = lower.strip_prefix("content-length:") {
+                                content_length = value.trim().parse().unwrap_or(0);
+                            }
+                            if header.trim().is_empty() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                if reader.read_exact(&mut body).is_err() {
+                    break;
+                }
+                let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let method = value.get("method").and_then(Value::as_str).unwrap_or("");
+                if method == "notifications/initialized" {
+                    let _ = stream.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n");
+                    let _ = stream.flush();
+                    continue;
+                }
+                let result = match method {
+                    "initialize" => {
+                        json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "fakehttp", "version": "1"}})
+                    }
+                    "tools/list" => {
+                        json!({"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}}]})
+                    }
+                    "tools/call" => json!({"content": [{"type": "text", "text": "pong-http"}]}),
+                    _ => json!({}),
+                };
+                let payload = json!({"jsonrpc": "2.0", "id": value.get("id").cloned().unwrap_or(Value::Null), "result": result}).to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: test-1\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                if stream.write_all(response.as_bytes()).is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+            }
+        }
+    }
+
+    #[test]
+    fn http_transport_discovers_tools_and_calls_them() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(|| serve_fake_http(listener));
+        let config = McpConfig {
+            enabled: true,
+            startup_timeout_secs: 10,
+            call_timeout_secs: 10,
+            max_tools_per_server: 16,
+            servers: vec![McpServerConfig {
+                name: "fakehttp".into(),
+                command: String::new(),
+                args: vec![],
+                env: Default::default(),
+                enabled: true,
+                transport: "http".into(),
+                url: Some(format!("http://{addr}/mcp")),
+                headers: Default::default(),
+            }],
+        };
+        let manager = McpManager::discover(&config);
+        assert!(manager.errors().is_empty(), "{:?}", manager.errors());
+        assert_eq!(manager.tools().len(), 1);
+        assert_eq!(manager.tools()[0].name, "echo");
+        let output = manager.call("fakehttp", "echo", json!({})).unwrap();
+        assert_eq!(output, "pong-http");
     }
 
     #[test]
@@ -583,6 +924,9 @@ done
                 args: vec![],
                 env: Default::default(),
                 enabled: true,
+                transport: "stdio".into(),
+                url: None,
+                headers: Default::default(),
             }],
             ..Default::default()
         };

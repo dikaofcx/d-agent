@@ -560,3 +560,180 @@ fn config_show_redacts_literal_keys_and_auth_headers() {
         .stdout(predicate::str::contains("header-secret-value").not())
         .stdout(predicate::str::contains("<redacted>"));
 }
+
+#[test]
+fn personality_set_list_show_and_unset_roundtrip() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args(["personality", "set", "brief", "--text", "Be brief."])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("and selected."));
+    cli(&home)
+        .args(["personality", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("brief (active)"));
+    cli(&home)
+        .args(["personality", "show", "brief"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Be brief."));
+    cli(&home)
+        .args(["config", "get", "agent.personality"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("brief"));
+    cli(&home).args(["personality", "unset"]).assert().success();
+    cli(&home)
+        .args(["personality", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("active: (none"));
+}
+
+#[test]
+fn setup_flags_write_provider_and_model() {
+    let home = TempDir::new().unwrap();
+    let mut cmd = cli(&home);
+    cmd.env("MY_TEST_KEY", "present");
+    cmd.args([
+        "setup",
+        "--provider",
+        "openrouter",
+        "--model",
+        "meta/muse-ember-1.1:free",
+        "--key-env",
+        "MY_TEST_KEY",
+    ])
+    .assert()
+    .success()
+    .stdout(predicate::str::contains("Setup saved"))
+    .stdout(predicate::str::contains("API key env MY_TEST_KEY: set"));
+    cli(&home)
+        .args(["model"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "openrouter/meta/muse-ember-1.1:free",
+        ));
+}
+
+#[test]
+fn import_agent_dry_run_writes_nothing_then_apply_copies() {
+    let home = TempDir::new().unwrap();
+    let source = home.path().join("openclaw-src");
+    std::fs::create_dir_all(source.join("skills/demo")).unwrap();
+    std::fs::write(source.join("SOUL.md"), "Imported soul.").unwrap();
+    std::fs::write(source.join("skills/demo/SKILL.md"), "# Demo skill\n").unwrap();
+    cli(&home)
+        .args([
+            "import-agent",
+            "openclaw",
+            "--source-dir",
+            source.to_str().unwrap(),
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("dry run"));
+    assert!(!home.path().join("SOUL.md").exists());
+    cli(&home)
+        .args([
+            "import-agent",
+            "openclaw",
+            "--source-dir",
+            source.to_str().unwrap(),
+            "--apply",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("applied: soul"));
+    let soul = std::fs::read_to_string(home.path().join("SOUL.md")).unwrap();
+    assert!(soul.contains("Imported soul."));
+    assert!(home
+        .path()
+        .join("skills/imports/openclaw/demo/SKILL.md")
+        .exists());
+}
+
+#[test]
+fn skills_install_from_local_file_and_directory() {
+    let home = TempDir::new().unwrap();
+    let work = home.path().join("src");
+    std::fs::create_dir_all(work.join("cool-skill")).unwrap();
+    std::fs::write(work.join("cool-skill/SKILL.md"), "# Cool\n\nBe cool.\n").unwrap();
+    cli(&home)
+        .args([
+            "skills",
+            "install",
+            work.join("cool-skill").to_str().unwrap(),
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Installed skill 'cool-skill'"));
+    cli(&home)
+        .args(["skills", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("cool-skill"));
+    std::fs::write(work.join("loose.md"), "# Loose\n\nLoose body.\n").unwrap();
+    cli(&home)
+        .args(["skills", "install", work.join("loose.md").to_str().unwrap()])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Installed skill 'loose'"));
+}
+
+#[test]
+fn docs_search_and_list_work_offline() {
+    let home = TempDir::new().unwrap();
+    cli(&home)
+        .args(["docs", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("docs/CONFIG.md"));
+    cli(&home)
+        .args(["docs", "search", "approval", "audit"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("approvals.jsonl"));
+    cli(&home)
+        .args(["docs", "search", "--json", "telegram"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"file\""));
+}
+
+#[test]
+fn symbols_cli_lists_definitions_with_json_and_filter() {
+    let home = TempDir::new().unwrap();
+    let work = home.path().join("proj");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(
+        work.join("lib.rs"),
+        "pub fn build_index() {}\npub struct Widget;\nfn helper() {}\n",
+    )
+    .unwrap();
+    cli(&home)
+        .args(["symbols", "--root", work.to_str().unwrap()])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("build_index"))
+        .stdout(predicate::str::contains("Widget"));
+    cli(&home)
+        .args([
+            "symbols",
+            "build",
+            "--root",
+            work.to_str().unwrap(),
+            "--json",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"name\": \"build_index\""));
+    cli(&home)
+        .args(["symbols", "nomatchxyz", "--root", work.to_str().unwrap()])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No symbols matching"));
+}

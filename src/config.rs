@@ -10,6 +10,7 @@ pub enum ProviderKind {
     #[default]
     Openai,
     Anthropic,
+    Gemini,
 }
 
 impl ProviderKind {
@@ -17,6 +18,7 @@ impl ProviderKind {
         match self {
             Self::Openai => "openai",
             Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
         }
     }
 }
@@ -30,7 +32,8 @@ impl std::str::FromStr for ProviderKind {
             "anthropic" | "anthropic-compatible" | "anthropic-compat" | "claude" => {
                 Ok(Self::Anthropic)
             }
-            other => bail!("unknown provider kind '{other}' (use openai or anthropic)"),
+            "gemini" | "google" | "google-ai-studio" | "vertex" => Ok(Self::Gemini),
+            other => bail!("unknown provider kind '{other}' (use openai, anthropic or gemini)"),
         }
     }
 }
@@ -52,6 +55,7 @@ pub enum AuthStyle {
     Bearer,
     XApiKey,
     ApiKey,
+    GoogApiKey,
     None,
 }
 
@@ -61,6 +65,7 @@ impl AuthStyle {
             Self::Auto => match kind {
                 ProviderKind::Openai => Self::Bearer,
                 ProviderKind::Anthropic => Self::XApiKey,
+                ProviderKind::Gemini => Self::GoogApiKey,
             },
             other => other,
         }
@@ -76,6 +81,7 @@ impl std::str::FromStr for AuthStyle {
             "bearer" | "authorization" => Ok(Self::Bearer),
             "x-api-key" | "xapikey" => Ok(Self::XApiKey),
             "api-key" | "apikey" => Ok(Self::ApiKey),
+            "goog-api-key" | "x-goog-api-key" | "goog" => Ok(Self::GoogApiKey),
             "none" | "no-auth" | "off" => Ok(Self::None),
             other => bail!("unknown auth style '{other}' (auto, bearer, x-api-key, api-key, none)"),
         }
@@ -89,6 +95,7 @@ impl std::fmt::Display for AuthStyle {
             Self::Bearer => "bearer",
             Self::XApiKey => "x-api-key",
             Self::ApiKey => "api-key",
+            Self::GoogApiKey => "goog-api-key",
             Self::None => "none",
         };
         f.write_str(name)
@@ -163,6 +170,7 @@ impl ProviderConfig {
             match self.kind {
                 ProviderKind::Openai => "OPENAI_API_KEY".to_string(),
                 ProviderKind::Anthropic => "ANTHROPIC_API_KEY".to_string(),
+                ProviderKind::Gemini => "GEMINI_API_KEY".to_string(),
             },
         ];
         for var in candidates {
@@ -218,6 +226,9 @@ pub struct AgentConfig {
     pub platform: String,
     /// Optional operator system-message, appended to the stable prompt tier.
     pub system_message: Option<String>,
+    /// Personality name (`personalities/<name>.md` under the profile root).
+    /// Appended to the stable prompt tier; `null` uses SOUL.md / defaults only.
+    pub personality: Option<String>,
     /// Empty = every toolset enabled. Otherwise only these toolsets load.
     pub toolsets: Vec<String>,
     pub disabled_tools: Vec<String>,
@@ -238,6 +249,7 @@ impl Default for AgentConfig {
             protect_last_n: 12,
             platform: "cli".into(),
             system_message: None,
+            personality: None,
             toolsets: Vec::new(),
             disabled_tools: Vec::new(),
         }
@@ -359,6 +371,22 @@ pub struct SecurityConfig {
     pub max_tool_output_chars: usize,
     pub web_timeout_secs: u64,
     pub redact_secrets_in_logs: bool,
+    /// Terminal execution backend for the `terminal` tool and shell hooks:
+    /// `local` (default), `docker` (each command in a throwaway container
+    /// with the workspace mounted at /workspace), or `ssh` (remote host).
+    pub terminal_backend: String,
+    /// Docker image for the `docker` backend.
+    pub terminal_docker_image: String,
+    /// SSH destination (`user@host[:port]` via system ssh config) for the
+    /// `ssh` backend. Required when the backend is `ssh`.
+    pub terminal_ssh_target: Option<String>,
+    /// Append every approval decision to `logs/approvals.jsonl`.
+    #[serde(default = "default_true")]
+    pub approval_audit: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for SecurityConfig {
@@ -369,6 +397,10 @@ impl Default for SecurityConfig {
             max_tool_output_chars: 30_000,
             web_timeout_secs: 30,
             redact_secrets_in_logs: true,
+            terminal_backend: "local".into(),
+            terminal_docker_image: "alpine:3.20".into(),
+            terminal_ssh_target: None,
+            approval_audit: true,
         }
     }
 }
@@ -417,7 +449,7 @@ impl HooksConfig {
 pub struct McpServerConfig {
     /// Name used in tool names (`mcp__<name>__<tool>`) and in `d-agent mcp`.
     pub name: String,
-    /// Executable to start; args and env are passed through unchanged.
+    /// Executable to start (stdio transport); args/env pass through unchanged.
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -425,6 +457,18 @@ pub struct McpServerConfig {
     pub env: BTreeMap<String, String>,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// Transport: `stdio` (default) or `http` (Streamable HTTP / SSE-style
+    /// POST endpoint; `url` required, `command` may be empty).
+    #[serde(default = "default_mcp_transport")]
+    pub transport: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+fn default_mcp_transport() -> String {
+    "stdio".into()
 }
 
 impl Default for McpServerConfig {
@@ -435,6 +479,9 @@ impl Default for McpServerConfig {
             args: Vec::new(),
             env: BTreeMap::new(),
             enabled: true,
+            transport: "stdio".into(),
+            url: None,
+            headers: BTreeMap::new(),
         }
     }
 }
@@ -547,6 +594,9 @@ impl<'de> Deserialize<'de> for McpConfig {
                 args: server.args,
                 env: server.env,
                 enabled: server.enabled,
+                transport: "stdio".into(),
+                url: None,
+                headers: BTreeMap::new(),
             })
             .collect();
         Ok(McpConfig {
@@ -578,6 +628,56 @@ impl Default for UiConfig {
     }
 }
 
+/// Media tools (`vision`, `generate_image`, `transcribe_audio`,
+/// `speak_text`). All go to the active provider's OpenAI-compatible base
+/// URL; model ids default to the OpenAI names and can be overridden per
+/// call or here for gateways (OpenRouter, Nous Portal tool gateway, ...).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MediaConfig {
+    /// Vision/chat model for `vision`. `null` = the agent model.
+    pub vision_model: Option<String>,
+    pub image_model: String,
+    pub transcription_model: String,
+    pub tts_model: String,
+    pub tts_voice: String,
+    /// Hard cap for `vision` input files, in MiB.
+    pub max_image_mb: u64,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            vision_model: None,
+            image_model: "gpt-image-1".into(),
+            transcription_model: "whisper-1".into(),
+            tts_model: "tts-1".into(),
+            tts_voice: "alloy".into(),
+            max_image_mb: 10,
+        }
+    }
+}
+
+/// Messaging channels (`d-agent channels telegram|webhook`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChannelsConfig {
+    /// Env var holding the Telegram bot token.
+    pub telegram_token_env: String,
+    /// Chat ids allowed to drive the agent. Empty = anyone who can message
+    /// the bot (only safe for a private bot; set allowlists in production).
+    pub telegram_allowed_chats: Vec<String>,
+}
+
+impl Default for ChannelsConfig {
+    fn default() -> Self {
+        Self {
+            telegram_token_env: "TELEGRAM_BOT_TOKEN".into(),
+            telegram_allowed_chats: Vec::new(),
+        }
+    }
+}
+
 /// Local safety valves for spend. `0` disables a limit; checks run in the agent
 /// loop, so they apply to every provider including local ones.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -585,6 +685,14 @@ impl Default for UiConfig {
 pub struct LimitsConfig {
     /// Maximum prompt + completion tokens a single turn may consume.
     pub max_tokens_per_turn: u64,
+    /// Maximum prompt + completion tokens the whole session may consume
+    /// (previous turns included). `0` disables.
+    pub max_tokens_per_session: u64,
+    /// Estimated session cost ceiling in USD. Enforced only when
+    /// `price_usd_per_mtok` is set (cost is otherwise unknowable locally).
+    pub max_cost_usd_per_session: f64,
+    /// Assumed blended price in USD per 1M tokens for cost estimates.
+    pub price_usd_per_mtok: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -600,6 +708,8 @@ pub struct Config {
     pub hooks: HooksConfig,
     pub mcp: McpConfig,
     pub ui: UiConfig,
+    pub media: MediaConfig,
+    pub channels: ChannelsConfig,
 }
 
 impl Config {
@@ -679,6 +789,17 @@ impl Config {
             },
         );
         providers.insert(
+            "gemini".into(),
+            ProviderConfig {
+                kind: ProviderKind::Gemini,
+                base_url: "https://generativelanguage.googleapis.com".into(),
+                model: Some("gemini-2.5-flash".into()),
+                api_key_env: Some("GEMINI_API_KEY".into()),
+                context_window: 1_000_000,
+                ..Default::default()
+            },
+        );
+        providers.insert(
             "lmstudio".into(),
             ProviderConfig {
                 kind: ProviderKind::Openai,
@@ -700,6 +821,8 @@ impl Config {
             hooks: HooksConfig::default(),
             mcp: McpConfig::default(),
             ui: UiConfig::default(),
+            media: MediaConfig::default(),
+            channels: ChannelsConfig::default(),
         }
     }
 
@@ -761,6 +884,21 @@ impl Config {
         if let Ok(v) = std::env::var("D_AGENT_MAX_TOKENS_PER_TURN") {
             if let Ok(n) = v.parse() {
                 self.limits.max_tokens_per_turn = n;
+            }
+        }
+        if let Ok(v) = std::env::var("D_AGENT_MAX_TOKENS_PER_SESSION") {
+            if let Ok(n) = v.parse() {
+                self.limits.max_tokens_per_session = n;
+            }
+        }
+        if let Ok(v) = std::env::var("D_AGENT_MAX_COST_PER_SESSION") {
+            if let Ok(n) = v.parse() {
+                self.limits.max_cost_usd_per_session = n;
+            }
+        }
+        if let Ok(v) = std::env::var("D_AGENT_PRICE_PER_MTOK") {
+            if let Ok(n) = v.parse() {
+                self.limits.price_usd_per_mtok = n;
             }
         }
 
@@ -844,6 +982,35 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
+        match self
+            .security
+            .terminal_backend
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "local" | "" => {}
+            "docker" => {
+                if self.security.terminal_docker_image.trim().is_empty() {
+                    bail!(
+                        "security.terminal_docker_image must not be empty for the docker backend"
+                    );
+                }
+            }
+            "ssh" => {
+                if self
+                    .security
+                    .terminal_ssh_target
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+                {
+                    bail!("security.terminal_ssh_target is required for the ssh backend");
+                }
+            }
+            other => bail!("unknown terminal backend '{other}' (use local, docker or ssh)"),
+        }
         if !self.hooks.valid() {
             bail!("hooks.timeout_secs must be 1-120 and each hook command at most 4096 chars");
         }
@@ -858,8 +1025,30 @@ impl Config {
             if !server_names.insert(server.name.trim().to_string()) {
                 bail!("duplicate mcp server name '{}'", server.name);
             }
-            if server.command.trim().is_empty() {
-                bail!("mcp server '{}' has an empty command", server.name);
+            match server.transport.trim().to_ascii_lowercase().as_str() {
+                "stdio" | "" => {
+                    if server.command.trim().is_empty() {
+                        bail!("mcp server '{}' has an empty command", server.name);
+                    }
+                }
+                "http" | "sse" | "streamable-http" => {
+                    if server
+                        .url
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                    {
+                        bail!(
+                            "mcp server '{}': http transport requires a url",
+                            server.name
+                        );
+                    }
+                }
+                other => bail!(
+                    "mcp server '{}': unknown transport '{other}' (use stdio or http)",
+                    server.name
+                ),
             }
         }
         if self.agent.provider.trim().is_empty() {
@@ -886,6 +1075,14 @@ impl Config {
         }
         if self.agent.max_turns == 0 {
             bail!("agent.max_turns must be greater than 0");
+        }
+        if self.limits.max_cost_usd_per_session < 0.0
+            || !self.limits.max_cost_usd_per_session.is_finite()
+        {
+            bail!("limits.max_cost_usd_per_session must be a finite, non-negative number");
+        }
+        if self.limits.price_usd_per_mtok < 0.0 || !self.limits.price_usd_per_mtok.is_finite() {
+            bail!("limits.price_usd_per_mtok must be a finite, non-negative number");
         }
         if self.agent.compress_at <= 0.0 || self.agent.compress_at >= 1.0 {
             bail!("agent.compress_at must be between 0 and 1");

@@ -75,9 +75,9 @@ math, or cost aggregation.
   platform allows it, behind `security.sandbox`. This is the largest safety gap.
 - **Gateway limits**: shipped in 0.4 as a global `--max-concurrent` cap with a
   `429`, plus `/metrics` counters (requests, completed, errors, rejected,
-  tokens, inflight) — not OpenTelemetry. Per-token caps remain open.
-- **Crash safety**: `cron daemon` and `gateway` currently die with the terminal;
-  add a `--pidfile` and an install example for systemd/launchd.
+  tokens, inflight) plus per-token cumulative caps (`--token-cap`, 0.13) — not OpenTelemetry.
+- **Crash safety**: shipped 0.13 — `cron daemon` and `gateway` take `--pidfile`,
+  shut down cleanly on Ctrl+C (pidfile removed), systemd/launchd examples in docs/AUTOMATION.md.
 - **Publish artifacts**: signed release binaries, a Homebrew tap, a container
   image. None of this changes the code but it decides whether people can install
   this in one command.

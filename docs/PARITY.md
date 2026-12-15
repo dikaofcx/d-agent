@@ -2,7 +2,7 @@
 
 D Agent is inspired by the learning-loop architecture of
 [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent), but it is an independent
-Rust implementation. This page describes **what D Agent 0.12 actually implements** and where it
+Rust implementation. This page describes **what D Agent 0.13 actually implements** and where it
 differs. It is not a claim of 100% feature parity.
 
 ## Core learning loop
@@ -42,15 +42,18 @@ differs. It is not a claim of 100% feature parity.
 | Session export | ✅ | `sessions export --format md\|json\|html`, versioned JSON document, HTML transcript |
 | Session fork | ✅ | `sessions fork <id> --at N` copies a prefix into a child session |
 | Library embedding | ✅ | `d_agent` lib with callbacks and provider injection |
-| MCP client | ✅ | stdio servers as `mcp__*` tools; `tools/list` + `tools/call` only, no HTTP transport |
-| Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ❌ | not implemented |
-| Web UI | ❌ | not implemented |
-| Image generation / editing | ❌ | not implemented |
-| Browser automation | ❌ | no Playwright/CDP tool; only HTTP fetch/search/download |
-| Voice / STT / TTS | ❌ | not implemented |
+| MCP client | ✅ | stdio and Streamable HTTP (JSON or SSE bodies) servers as `mcp__*` tools; `tools/list` + `tools/call` |
+| Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ⚠️ | Telegram long-poll + generic HTTP webhook (`d-agent channels`) ship; Discord/Slack/WhatsApp/Signal adapters do not |
+| Web UI | ⚠️ | minimal self-contained chat page served by the gateway at `/ui` (not a desktop app) |
+| Image generation / editing | ⚠️ | `generate_image` tool (OpenAI-compatible `/images/generations`); no editing/inpainting |
+| Browser automation | ⚠️ | `browser` tool drives a local headless Chromium (`--dump-dom` text, `--screenshot` PNG); no CDP/cloud-browser backend |
+| Voice / STT / TTS | ⚠️ | `transcribe_audio` + `speak_text` tools via the provider's OpenAI-compatible audio endpoints; no live voice-call handling |
 | Native mobile/desktop app | ❌ | not implemented |
 | Multi-machine sync | ❌ | state is local to a D Agent home/profile |
-| Scheduled/cron automations | ✅ | `d-agent cron`: interval or daily prompts, `tick` and `daemon`, per-job lock with stale-lock recovery |
+| Scheduled/cron automations | ✅ | `d-agent cron`: interval or daily prompts, `tick` and `daemon` (with `--pidfile` + Ctrl+C clean shutdown), per-job lock with stale-lock recovery |
+| Offline docs search | ✅ | `d-agent docs search <term>` over embedded Markdown |
+| Repo symbol map | ✅ | `symbols` tool + `d-agent symbols`: cached regex definition index (fn/class/struct/…) |
+| Session token/cost budgets | ✅ | `limits.max_tokens_per_session`, `max_cost_usd_per_session` + `price_usd_per_mtok` estimates |
 | Usage report | ✅ | `d-agent report` writes one self-contained HTML dashboard |
 
 ## Providers and transport
@@ -64,10 +67,10 @@ differs. It is not a claim of 100% feature parity.
 | Retry + fallback chain | ✅ | retryable statuses, primary then configured fallbacks |
 | Per-provider context windows | ✅ | capped by `agent.context_window` |
 | Literal or env credentials | ✅ | runtime key never serialized |
-| Native Gemini/Bedrock/Vertex/Mistral SDKs | ❌ | use an OpenAI/Anthropic-compatible gateway in front of them |
+| Native Gemini/Bedrock/Vertex/Mistral SDKs | ⚠️ | native Gemini adapter ships (`kind: "gemini"`, buffered + SSE streaming, tools); Bedrock/Vertex/Mistral still need a compatible gateway in front |
 | Token-level streaming from provider | ✅ | OpenAI + Anthropic adapters stream text and tool-call fragments into the CLI; gateway SSE remains transport-level |
 | Provider-specific tool schemas | ⚠️ | neutral schema translated to OpenAI/Anthropic only |
-| Multimodal image input | ❌ | text content only; image parts are ignored by the gateway |
+| Multimodal image input | ⚠️ | agent-side `vision` tool sends image parts to the provider; messages stored as text, and the HTTP gateway still extracts text parts only |
 
 ## Configuration and operations
 
@@ -82,8 +85,8 @@ differs. It is not a claim of 100% feature parity.
 | Structured project context | ✅ | `.d-agent.md`, `AGENTS.md`, `CLAUDE.md`, Cursor rules |
 | Bundled skills | ✅ | six skills seeded on first use |
 | CI + offline test suite | ✅ | fmt, clippy, tests, release build |
-| Docker image / sandbox | ❌ | approval model only; no container isolation |
-| OpenTelemetry / metrics endpoint | ❌ | local insights only |
+| Docker image / sandbox | ⚠️ | `security.terminal_backend = "docker"` runs each terminal command in a throwaway container with the workspace mounted at `/workspace`; `ssh` backend runs commands on a remote host. No Modal/Daytona/Vercel-style managed sandboxes, no persistent container lifecycle |
+| OpenTelemetry / metrics endpoint | ⚠️ | local `/metrics` counters on the gateway; no OTLP export |
 | Rate limiting / multi-tenant quotas | ❌ | gateway is single-operator by design |
 
 ## What “parity” means here
@@ -99,11 +102,10 @@ The project would rather document a gap than ship a surface that looks complete 
 
 ## Roadmap candidates
 
-- Token streaming from provider adapters into the gateway and TUI.
-- Provider-native multimodal content (images) and an image tool.
-- MCP HTTP/SSE transports and OAuth; stdio MCP servers are supported.
-- A browser automation tool with a sandbox boundary.
+- Gateway-side token streaming from provider adapters into SSE bodies (transport-level streaming ships; `--live-stream` bridges deltas).
+- Discord/Slack/WhatsApp/Signal channel adapters (Telegram + generic webhook ship).
+- A CDP/cloud browser backend behind the `browser` tool's sandbox (local Chromium ships).
+- Managed terminal backends (Modal/Daytona/Vercel Sandbox) and MCP OAuth.
 - Optional scheduled reviews/automations.
-- Multi-platform gateway adapters, separate from the OpenAI-compatible API.
 
 Contributions that keep the learning loop honest and the tests offline are welcome.

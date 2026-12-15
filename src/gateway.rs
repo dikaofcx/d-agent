@@ -32,6 +32,7 @@ use std::{
     collections::HashMap,
     convert::Infallible,
     net::SocketAddr,
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
@@ -53,6 +54,11 @@ pub struct GatewayOptions {
     pub live_stream: bool,
     /// Chat completions allowed per minute per client address; 0 disables.
     pub rate_limit_per_minute: usize,
+    /// Cumulative token budget per bearer token (labelled "anonymous" when
+    /// no token is presented). Requests past the cap get a 429. 0 disables.
+    pub token_cap_tokens: u64,
+    /// File to write this process's pid into while serving (removed on exit).
+    pub pidfile: Option<PathBuf>,
 }
 
 impl Default for GatewayOptions {
@@ -65,6 +71,8 @@ impl Default for GatewayOptions {
             max_concurrent: 16,
             live_stream: false,
             rate_limit_per_minute: 0,
+            token_cap_tokens: 0,
+            pidfile: None,
         }
     }
 }
@@ -161,6 +169,8 @@ struct GatewayState {
     live_stream: bool,
     rate: Arc<RateLimiter>,
     started: Instant,
+    token_cap_tokens: u64,
+    token_usage: Arc<AsyncMutex<HashMap<String, u64>>>,
 }
 
 pub async fn start(cfg: Config, paths: Paths, options: GatewayOptions) -> Result<GatewayServer> {
@@ -176,9 +186,13 @@ pub async fn start(cfg: Config, paths: Paths, options: GatewayOptions) -> Result
         live_stream: options.live_stream,
         rate: Arc::new(RateLimiter::new(options.rate_limit_per_minute)),
         started: Instant::now(),
+        token_cap_tokens: options.token_cap_tokens,
+        token_usage: Arc::new(AsyncMutex::new(HashMap::new())),
     });
 
     let mut app = Router::new()
+        .route("/", get(ui_page))
+        .route("/ui", get(ui_page))
         .route("/health", get(health))
         .route("/metrics", get(metrics))
         .route("/v1/models", get(models))
@@ -206,9 +220,24 @@ pub async fn start(cfg: Config, paths: Paths, options: GatewayOptions) -> Result
 }
 
 pub async fn serve(cfg: Config, paths: Paths, options: GatewayOptions) -> Result<()> {
+    let pidfile = options.pidfile.clone();
     let server = start(cfg, paths, options).await?;
+    if let Some(path) = &pidfile {
+        crate::util::write_pid_file(path)
+            .with_context(|| format!("writing pidfile {}", path.display()))?;
+    }
     println!("D Agent gateway listening on http://{}", server.addr);
-    server.handle.await.context("gateway task panicked")?
+    let result = tokio::select! {
+        joined = server.handle => joined.context("gateway task panicked")?,
+        _ = tokio::signal::ctrl_c() => {
+            eprintln!("shutdown requested; stopping gateway");
+            Ok(())
+        }
+    };
+    if let Some(path) = &pidfile {
+        crate::util::remove_pid_file(path);
+    }
+    result
 }
 
 #[derive(Debug, Deserialize)]
@@ -322,6 +351,27 @@ fn check_auth(state: &GatewayState, headers: &HeaderMap) -> Result<(), Response>
     }
 }
 
+/// Budget identity for a request: the presented bearer token, or a shared
+/// "anonymous" bucket when the gateway runs without auth.
+fn token_label(headers: &HeaderMap) -> String {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or("anonymous")
+        .to_string()
+}
+
+async fn record_token_usage(state: &Arc<GatewayState>, label: &str, tokens: u64) {
+    if state.token_cap_tokens == 0 || tokens == 0 {
+        return;
+    }
+    let mut usage = state.token_usage.lock().await;
+    *usage.entry(label.to_string()).or_insert(0) += tokens;
+}
+
 fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
     (
         status,
@@ -334,6 +384,70 @@ fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
     )
         .into_response()
 }
+
+/// Minimal browser UI served by the gateway itself: one self-contained
+/// page, no assets, talks to the same `/v1/chat/completions` API.
+async fn ui_page() -> axum::response::Html<&'static str> {
+    axum::response::Html(UI_HTML)
+}
+
+const UI_HTML: &str = r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>D Agent</title>
+<style>
+:root{color-scheme:light dark}body{margin:0;font:16px/1.5 ui-sans-serif,system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:20px}
+#log{display:flex;flex-direction:column;gap:10px;margin:16px 0}
+.msg{padding:10px 12px;border-radius:10px;border:1px solid #8884;white-space:pre-wrap;word-break:break-word}
+.user{background:#2563a822}.assistant{background:#1f7a4d22}
+textarea{width:100%;box-sizing:border-box;padding:10px;border-radius:8px}
+.row{display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap}
+button{padding:8px 16px;border-radius:8px;cursor:pointer}
+input{padding:7px;border-radius:6px}
+</style>
+</head>
+<body>
+<main>
+<h1>D Agent</h1>
+<p>Browser UI for the local gateway. State (memory, skills, sessions) is shared with the CLI/TUI.</p>
+<div class="row"><label>Token <input id="token" type="password" placeholder="gateway token (if any)"></label>
+<label>Model <input id="model" placeholder="auto"></label></div>
+<div id="log"></div>
+<textarea id="prompt" rows="4" placeholder="Ask something..."></textarea>
+<div class="row"><button id="send">Send</button><button id="clear" type="button">Clear</button><span id="status"></span></div>
+</main>
+<script>
+const log=document.getElementById('log'),prompt=document.getElementById('prompt'),
+token=document.getElementById('token'),model=document.getElementById('model'),status=document.getElementById('status');
+token.value=localStorage.getItem('d-agent-token')||'';
+token.addEventListener('change',()=>localStorage.setItem('d-agent-token',token.value));
+const history=[];
+function add(role,text){const d=document.createElement('div');d.className='msg '+role;d.textContent=text;log.appendChild(d);window.scrollTo(0,document.body.scrollHeight);}
+async function models(){try{const r=await fetch('/v1/models',{headers:token.value?{Authorization:'Bearer '+token.value}:{}});const j=await r.json();const id=j.data&&j.data[0]&&j.data[0].id;if(id&&!model.value)model.value=id;}catch(e){}}
+document.getElementById('clear').onclick=()=>{log.innerHTML='';history.length=0;};
+document.getElementById('send').onclick=async()=>{
+  const text=prompt.value.trim();if(!text)return;prompt.value='';
+  add('user',text);history.push({role:'user',content:text});
+  status.textContent='thinking...';
+  try{
+    const r=await fetch('/v1/chat/completions',{method:'POST',
+      headers:Object.assign({'Content-Type':'application/json'},token.value?{Authorization:'Bearer '+token.value}:{}),
+      body:JSON.stringify({model:model.value||undefined,messages:history,stream:false})});
+    const j=await r.json();
+    const reply=(j.choices&&j.choices[0]&&j.choices[0].message&&j.choices[0].message.content)||j.error&&j.error.message||JSON.stringify(j);
+    add('assistant',reply);history.push({role:'assistant',content:reply});
+  }catch(e){add('assistant','error: '+e);}
+  status.textContent='';
+};
+prompt.addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))document.getElementById('send').click();});
+models();
+</script>
+</body>
+</html>
+"##;
 
 async fn health(State(state): State<Arc<GatewayState>>) -> Json<Value> {
     let sessions = SessionStore::open(&state.paths.state_db())
@@ -451,6 +565,7 @@ async fn agent_for(
                 .to_string(),
         ),
         quiet: true,
+        platform: "cli".into(),
     };
 
     let agent = match requested.as_deref() {
@@ -537,6 +652,26 @@ async fn chat_completions(
         state.counters.errors.fetch_add(1, Ordering::Relaxed);
         return resp;
     }
+    let token_label = token_label(&headers);
+    if state.token_cap_tokens > 0 {
+        let used = state
+            .token_usage
+            .lock()
+            .await
+            .get(&token_label)
+            .copied()
+            .unwrap_or(0);
+        if used >= state.token_cap_tokens {
+            state.counters.rejected.fetch_add(1, Ordering::Relaxed);
+            return error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!(
+                    "token budget exceeded for this client ({used} tokens used, cap {}); raise --token-cap or use a new token",
+                    state.token_cap_tokens
+                ),
+            );
+        }
+    }
     if let Some(requested) = request.model.as_deref().filter(|m| !m.trim().is_empty()) {
         if requested != state.cfg.agent.model {
             state.counters.errors.fetch_add(1, Ordering::Relaxed);
@@ -569,7 +704,15 @@ async fn chat_completions(
         };
 
     if request.stream.unwrap_or(false) && state.live_stream {
-        return live_stream_response(state.clone(), handle, session_id, prompt, _permit).await;
+        return live_stream_response(
+            state.clone(),
+            handle,
+            session_id,
+            prompt,
+            _permit,
+            token_label,
+        )
+        .await;
     }
 
     let result = {
@@ -592,6 +735,12 @@ async fn chat_completions(
         .counters
         .completion_tokens
         .fetch_add(result.usage.completion_tokens, Ordering::Relaxed);
+    record_token_usage(
+        &state,
+        &token_label,
+        result.usage.prompt_tokens + result.usage.completion_tokens,
+    )
+    .await;
 
     let id = format!("chatcmpl_{}", new_id("cmpl").trim_start_matches("cmpl_"));
     let created = SystemTime::now()
@@ -701,10 +850,12 @@ async fn live_stream_response(
     session_id: String,
     prompt: String,
     permit: tokio::sync::OwnedSemaphorePermit,
+    token_label: String,
 ) -> Response {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<LiveEvent>();
     let model = state.cfg.agent.model.clone();
     let counters = state.counters.clone();
+    let stream_state = state.clone();
     tokio::spawn(async move {
         let _permit = permit;
         let callbacks = LiveCallbacks {
@@ -756,6 +907,8 @@ async fn live_stream_response(
         .chain(stream::unfold(rx, move |mut rx| {
             let base = base.clone();
             let counters = counters.clone();
+            let stream_state = stream_state.clone();
+            let token_label = token_label.clone();
             async move {
                 match rx.recv().await {
                     Some(LiveEvent::Delta(text)) => {
@@ -778,6 +931,12 @@ async fn live_stream_response(
                         counters
                             .completion_tokens
                             .fetch_add(completion_tokens, Ordering::Relaxed);
+                        record_token_usage(
+                            &stream_state,
+                            &token_label,
+                            prompt_tokens + completion_tokens,
+                        )
+                        .await;
                         let mut last = base.clone();
                         last["choices"] = json!([{
                             "index": 0,
@@ -914,6 +1073,8 @@ mod tests {
                 max_concurrent: 16,
                 live_stream: false,
                 rate_limit_per_minute: 1,
+                token_cap_tokens: 0,
+                pidfile: None,
             },
         )
         .await
@@ -943,6 +1104,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gateway_token_cap_returns_429_after_budget_spent() {
+        // The mock provider reports 14 tokens per completion (12 + 2).
+        let (provider_url, _seen, provider_task) = mock_openai().await;
+        let home = TempDir::new().unwrap();
+        let paths = Paths::discover(Some(home.path().to_path_buf()), Some("gw".into())).unwrap();
+        let server = start(
+            gateway_config(provider_url),
+            paths,
+            GatewayOptions {
+                host: "127.0.0.1".into(),
+                port: 0,
+                token: None,
+                cors: false,
+                max_concurrent: 16,
+                live_stream: false,
+                rate_limit_per_minute: 0,
+                token_cap_tokens: 14,
+                pidfile: None,
+            },
+        )
+        .await
+        .unwrap();
+        let base = format!("http://{}", server.addr);
+        let client = reqwest::Client::new();
+        let body = json!({
+            "model": "mock-model",
+            "messages": [{"role": "user", "content": "ping"}]
+        });
+        let first = client
+            .post(format!("{base}/v1/chat/completions"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let second = client
+            .post(format!("{base}/v1/chat/completions"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+        let text = second.text().await.unwrap();
+        assert!(text.contains("token budget exceeded"), "{text}");
+        // A different bearer token has its own budget bucket.
+        let other = client
+            .post(format!("{base}/v1/chat/completions"))
+            .bearer_auth("someone-else")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(other.status(), StatusCode::OK);
+        provider_task.abort();
+    }
+
+    #[tokio::test]
     async fn gateway_health_auth_chat_and_sessions() {
         let (provider_url, seen, provider_task) = mock_openai().await;
         let home = TempDir::new().unwrap();
@@ -958,6 +1176,8 @@ mod tests {
                 max_concurrent: 16,
                 live_stream: false,
                 rate_limit_per_minute: 0,
+                token_cap_tokens: 0,
+                pidfile: None,
             },
         )
         .await
@@ -1085,6 +1305,8 @@ mod tests {
                 max_concurrent: 16,
                 live_stream: false,
                 rate_limit_per_minute: 0,
+                token_cap_tokens: 0,
+                pidfile: None,
             },
         )
         .await
@@ -1175,6 +1397,8 @@ mod tests {
                 max_concurrent: 16,
                 live_stream: false,
                 rate_limit_per_minute: 0,
+                token_cap_tokens: 0,
+                pidfile: None,
             },
         )
         .await
@@ -1258,6 +1482,8 @@ mod tests {
                 max_concurrent: 1,
                 live_stream: false,
                 rate_limit_per_minute: 0,
+                token_cap_tokens: 0,
+                pidfile: None,
             },
         )
         .await
@@ -1319,6 +1545,8 @@ mod tests {
                 max_concurrent: 16,
                 live_stream: true,
                 rate_limit_per_minute: 0,
+                token_cap_tokens: 0,
+                pidfile: None,
             },
         )
         .await
