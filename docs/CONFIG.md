@@ -282,6 +282,12 @@ call the active provider's OpenAI-compatible endpoints.
 | `whatsapp_app_secret_env` | `"WHATSAPP_APP_SECRET"` | env var for HMAC signature checks (empty disables) |
 | `whatsapp_phone_number_id` | `""` | Meta phone number id for replies |
 | `whatsapp_allowed_users` | `[]` | WhatsApp sender numbers allowed to drive the bot |
+| `email_imap_host` / `email_imap_port` | `""` / `993` | IMAP endpoint for `d-agent channels email` (loopback speaks plaintext, others implicit TLS) |
+| `email_smtp_host` / `email_smtp_port` | `""` / `465` | SMTP endpoint for replies (AUTH LOGIN) |
+| `email_address` | `""` | From address for replies (empty = login user) |
+| `email_user_env` / `email_pass_env` | `"EMAIL_USER"` / `"EMAIL_PASSWORD"` | credential env vars |
+| `email_allowed_senders` | `[]` | sender addresses allowed to drive the agent |
+| `email_poll_secs` | `30` | IMAP poll interval |
 
 ### `agent.personality`
 

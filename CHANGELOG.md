@@ -62,6 +62,9 @@
   rewind --at N` with `/rewind` in REPL/TUI, `skills search`,
   `memory search`, gateway transcript endpoint tests, and
   `GET /v1/sessions/{id}/messages`.
+- Email channel (`d-agent channels email`): IMAP polling with
+  RFC2047/quoted-printable/base64 decoding, per-sender sessions, and
+  SMTP replies (implicit TLS off-loopback, AUTH LOGIN).
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

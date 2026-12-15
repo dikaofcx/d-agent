@@ -1313,6 +1313,567 @@ async fn whatsapp_webhook(
     (axum::http::StatusCode::OK, "EVENT_RECEIVED").into_response()
 }
 
+// -------------------------------------------------------------------- email
+
+use std::pin::Pin;
+use std::task::{Context as TaskContext, Poll};
+use tokio::io::{
+    AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader,
+    ReadHalf, WriteHalf,
+};
+
+trait ReadWrite: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> ReadWrite for T {}
+
+struct AnyStream(Box<dyn ReadWrite>);
+
+impl AsyncRead for AnyStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut *self.0).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for AnyStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut *self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut *self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut *self.0).poll_shutdown(cx)
+    }
+}
+
+async fn connect_mail_stream(
+    host: &str,
+    port: u16,
+    use_tls: bool,
+) -> Result<(ReadHalf<AnyStream>, WriteHalf<AnyStream>)> {
+    let tcp = tokio::net::TcpStream::connect((host, port))
+        .await
+        .with_context(|| format!("connecting to {host}:{port}"))?;
+    let stream: AnyStream = if use_tls {
+        let roots =
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        #[allow(deprecated)]
+        let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| anyhow!("building TLS client config: {e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+            .map_err(|e| anyhow!("invalid server name '{host}': {e}"))?;
+        let tls = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
+            .connect(server_name, tcp)
+            .await
+            .map_err(|e| anyhow!("TLS handshake with {host}:{port}: {e}"))?;
+        AnyStream(Box::new(tls))
+    } else {
+        AnyStream(Box::new(tcp))
+    };
+    Ok(tokio::io::split(stream))
+}
+
+fn mail_use_tls(host: &str, port: u16) -> bool {
+    // Loopback dev servers (test doubles) speak plain; everything else
+    // defaults to implicit TLS (993/465).
+    if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+        return port == 993 || port == 465;
+    }
+    true
+}
+
+struct LineIo {
+    reader: BufReader<ReadHalf<AnyStream>>,
+    writer: WriteHalf<AnyStream>,
+}
+
+impl LineIo {
+    async fn read_line(&mut self) -> Result<String> {
+        let mut line = String::new();
+        let n = self
+            .reader
+            .read_line(&mut line)
+            .await
+            .map_err(|e| anyhow!("reading: {e}"))?;
+        if n == 0 {
+            return Err(anyhow!("connection closed"));
+        }
+        Ok(line.trim_end_matches(['\r', '\n']).to_string())
+    }
+
+    async fn read_exact_vec(&mut self, count: usize) -> Result<Vec<u8>> {
+        let mut buf = vec![0u8; count];
+        self.reader
+            .read_exact(&mut buf)
+            .await
+            .map_err(|e| anyhow!("reading literal: {e}"))?;
+        Ok(buf)
+    }
+
+    async fn write_line(&mut self, line: &str) -> Result<()> {
+        self.writer
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| anyhow!("writing: {e}"))?;
+        self.writer
+            .write_all(b"\r\n")
+            .await
+            .map_err(|e| anyhow!("writing: {e}"))?;
+        self.writer
+            .flush()
+            .await
+            .map_err(|e| anyhow!("flushing: {e}"))?;
+        Ok(())
+    }
+
+    async fn write_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        self.writer
+            .write_all(bytes)
+            .await
+            .map_err(|e| anyhow!("writing: {e}"))?;
+        self.writer
+            .flush()
+            .await
+            .map_err(|e| anyhow!("flushing: {e}"))?;
+        Ok(())
+    }
+}
+
+/// Reads IMAP lines until the tagged completion line for `tag`.
+async fn imap_read_tagged(io: &mut LineIo, tag: &str) -> Result<Vec<String>> {
+    let mut lines = Vec::new();
+    loop {
+        let line = io.read_line().await?;
+        let done = line.starts_with(&format!("{tag} "));
+        lines.push(line);
+        if done {
+            return Ok(lines);
+        }
+    }
+}
+
+async fn imap_command(io: &mut LineIo, tag: &str, command: &str) -> Result<Vec<String>> {
+    io.write_line(&format!("{tag} {command}")).await?;
+    imap_read_tagged(io, tag).await
+}
+
+fn imap_escape(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn parse_imap_search(lines: &[String]) -> Vec<u64> {
+    let mut ids = Vec::new();
+    for line in lines {
+        if let Some(rest) = line.strip_prefix("* SEARCH") {
+            for token in rest.split_whitespace() {
+                if let Ok(id) = token.parse::<u64>() {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    ids
+}
+
+/// Fetches one whole message (`BODY.PEEK[]`), returning the raw bytes.
+async fn imap_fetch(io: &mut LineIo, tag: &str, id: u64) -> Result<Vec<u8>> {
+    io.write_line(&format!("{tag} FETCH {id} (BODY.PEEK[])"))
+        .await?;
+    loop {
+        let line = io.read_line().await?;
+        if let Some(open) = line.rfind('{') {
+            if line.ends_with('}') {
+                if let Ok(count) = line[open + 1..line.len() - 1].parse::<usize>() {
+                    let literal = io.read_exact_vec(count).await?;
+                    // Trailing ")" line + tagged line follow; drain them.
+                    let _ = imap_read_tagged(io, tag).await;
+                    return Ok(literal);
+                }
+            }
+        }
+        if line.starts_with(&format!("{tag} ")) {
+            return Err(anyhow!("FETCH {id} failed: {line}"));
+        }
+    }
+}
+
+fn decode_qp(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        if data[i] == b'=' && i + 2 < data.len() {
+            if data[i + 1] == b'\r' && data[i + 2] == b'\n' {
+                i += 3;
+                continue;
+            }
+            if data[i + 1] == b'\n' {
+                i += 2;
+                continue;
+            }
+            let hex = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(hi), Some(lo)) = (hex(data[i + 1]), hex(data[i + 2])) {
+                out.push(hi * 16 + lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(data[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Decodes RFC 2047 encoded-words in a header value (utf-8 B/Q only).
+fn decode_mime_words(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find("=?") {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start + 2..];
+        let Some(end) = tail.find("?=") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let word = &tail[..end];
+        let parts: Vec<&str> = word.splitn(3, '?').collect();
+        if parts.len() == 3 {
+            let decoded = if parts[1].eq_ignore_ascii_case("B") {
+                crate::tools::media::base64_decode(parts[2])
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default()
+            } else if parts[1].eq_ignore_ascii_case("Q") {
+                String::from_utf8_lossy(&decode_qp(parts[2].replace('_', " ").as_bytes()))
+                    .into_owned()
+            } else {
+                String::new()
+            };
+            out.push_str(&decoded);
+        }
+        rest = &tail[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+struct ParsedEmail {
+    from_addr: String,
+    subject: String,
+    body: String,
+}
+
+fn parse_email(raw: &[u8]) -> ParsedEmail {
+    let text = String::from_utf8_lossy(raw);
+    let (head, body) = match text.split_once("\r\n\r\n") {
+        Some((h, b)) => (h, b),
+        None => match text.split_once("\n\n") {
+            Some((h, b)) => (h, b),
+            None => (text.as_ref(), ""),
+        },
+    };
+    let mut headers: std::collections::HashMap<String, String> = Default::default();
+    let mut last_key: Option<String> = None;
+    for line in head.lines() {
+        if let Some(stripped) = line.strip_prefix([' ', '\t']) {
+            if let Some(key) = &last_key {
+                if let Some(value) = headers.get_mut(key) {
+                    value.push(' ');
+                    value.push_str(stripped.trim());
+                }
+            }
+            continue;
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            let key = key.trim().to_ascii_lowercase();
+            headers.insert(key.clone(), decode_mime_words(value.trim()));
+            last_key = Some(key);
+        }
+    }
+    let from_raw = headers.get("from").cloned().unwrap_or_default();
+    let from_addr = extract_addr(&from_raw);
+    let subject = headers.get("subject").cloned().unwrap_or_default();
+    let cte = headers
+        .get("content-transfer-encoding")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let ctype = headers
+        .get("content-type")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let decoded: Vec<u8> = if cte.contains("base64") {
+        let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        crate::tools::media::base64_decode(&compact).unwrap_or_else(|_| body.as_bytes().to_vec())
+    } else if cte.contains("quoted-printable") {
+        decode_qp(body.as_bytes())
+    } else {
+        body.as_bytes().to_vec()
+    };
+    let mut body_text = String::from_utf8_lossy(&decoded).into_owned();
+    if ctype.contains("text/html") && !ctype.contains("text/plain") {
+        body_text = crate::util::html_to_text(&body_text);
+    }
+    // Multipart messages: keep the whole decoded dump; the agent can ask
+    // for a specific part. Trim to a sane prompt size here.
+    if body_text.len() > 20_000 {
+        body_text.truncate(20_000);
+    }
+    ParsedEmail {
+        from_addr,
+        subject,
+        body: body_text,
+    }
+}
+
+fn extract_addr(from: &str) -> String {
+    if let Some(start) = from.find('<') {
+        if let Some(end) = from[start..].find('>') {
+            return from[start + 1..start + end].trim().to_string();
+        }
+    }
+    from.split_whitespace()
+        .find(|token| token.contains('@'))
+        .map(|token| token.trim_matches(['<', '>', ',', ';']).to_string())
+        .unwrap_or_else(|| from.trim().to_string())
+}
+
+async fn smtp_read_reply(io: &mut LineIo) -> Result<(u16, String)> {
+    loop {
+        let line = io.read_line().await?;
+        if line.len() >= 3 {
+            if let Ok(code) = line[..3].parse::<u16>() {
+                let done = line.len() == 3 || line.as_bytes().get(3) == Some(&b' ');
+                if done {
+                    return Ok((code, line));
+                }
+                continue;
+            }
+        }
+        return Err(anyhow!("malformed SMTP reply: {line}"));
+    }
+}
+
+async fn smtp_expect(io: &mut LineIo, want: u16, what: &str) -> Result<()> {
+    let (code, line) = smtp_read_reply(io).await?;
+    if code != want {
+        return Err(anyhow!("SMTP {what}: expected {want}, got '{line}'"));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn smtp_send(
+    host: &str,
+    port: u16,
+    user: &str,
+    pass: &str,
+    from_addr: &str,
+    to_addr: &str,
+    subject: &str,
+    body: &str,
+) -> Result<()> {
+    let (reader, writer) = connect_mail_stream(host, port, mail_use_tls(host, port)).await?;
+    let mut io = LineIo {
+        reader: BufReader::new(reader),
+        writer,
+    };
+    smtp_expect(&mut io, 220, "greeting").await?;
+    io.write_line("EHLO d-agent").await?;
+    smtp_expect(&mut io, 250, "ehlo").await?;
+    io.write_line("AUTH LOGIN").await?;
+    smtp_expect(&mut io, 334, "auth login").await?;
+    io.write_line(&crate::tools::media::base64_encode(user.as_bytes()))
+        .await?;
+    smtp_expect(&mut io, 334, "auth user").await?;
+    io.write_line(&crate::tools::media::base64_encode(pass.as_bytes()))
+        .await?;
+    smtp_expect(&mut io, 235, "auth pass").await?;
+    io.write_line(&format!("MAIL FROM:<{from_addr}>")).await?;
+    smtp_expect(&mut io, 250, "mail from").await?;
+    io.write_line(&format!("RCPT TO:<{to_addr}>")).await?;
+    smtp_expect(&mut io, 250, "rcpt to").await?;
+    io.write_line("DATA").await?;
+    smtp_expect(&mut io, 354, "data").await?;
+    let subject = if subject.to_ascii_lowercase().starts_with("re:") {
+        subject.to_string()
+    } else {
+        format!("Re: {subject}")
+    };
+    let mut message = format!(
+        "From: {from_addr}\r\nTo: {to_addr}\r\nSubject: {subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+    );
+    for line in body.lines() {
+        if line.starts_with('.') {
+            message.push('.');
+        }
+        message.push_str(line);
+        message.push_str("\r\n");
+    }
+    message.push_str(".\r\n");
+    io.write_bytes(message.as_bytes()).await?;
+    smtp_expect(&mut io, 250, "message body").await?;
+    let _ = io.write_line("QUIT").await;
+    Ok(())
+}
+
+pub struct EmailOptions {
+    pub imap_host: String,
+    pub imap_port: u16,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub from_address: String,
+    pub user: String,
+    pub pass: String,
+    pub poll_secs: u64,
+}
+
+/// Email channel: poll IMAP for unseen mail, run each through the agent
+/// in a per-sender session, and reply over SMTP.
+pub async fn run_email(cfg: Config, paths: Paths, options: EmailOptions) -> Result<()> {
+    let allowed: Vec<String> = cfg
+        .channels
+        .email_allowed_senders
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let runtime = ChannelRuntime::new(cfg, paths);
+    let poll = Duration::from_secs(options.poll_secs.max(5));
+    let mut backoff = 5u64;
+    loop {
+        match email_poll_once(&runtime, &options, &allowed).await {
+            Ok(processed) => {
+                if processed > 0 {
+                    eprintln!("email: processed {processed} message(s)");
+                }
+                backoff = 5;
+            }
+            Err(err) => {
+                eprintln!("email: poll failed ({err:#}); retrying in {backoff}s");
+                tokio::time::sleep(Duration::from_secs(backoff)).await;
+                backoff = (backoff * 2).min(300);
+                continue;
+            }
+        }
+        tokio::time::sleep(poll).await;
+    }
+}
+
+async fn email_poll_once(
+    runtime: &ChannelRuntime,
+    options: &EmailOptions,
+    allowed: &[String],
+) -> Result<usize> {
+    let (reader, writer) = connect_mail_stream(
+        &options.imap_host,
+        options.imap_port,
+        mail_use_tls(&options.imap_host, options.imap_port),
+    )
+    .await?;
+    let mut io = LineIo {
+        reader: BufReader::new(reader),
+        writer,
+    };
+    let greeting = io.read_line().await?;
+    if !greeting.starts_with("* OK") {
+        return Err(anyhow!("unexpected IMAP greeting: {greeting}"));
+    }
+    let mut tag_no = 0u64;
+    let next_tag = |tag_no: &mut u64| {
+        *tag_no += 1;
+        format!("a{}", *tag_no)
+    };
+    let tag = next_tag(&mut tag_no);
+    let login = imap_command(
+        &mut io,
+        &tag,
+        &format!(
+            "LOGIN \"{}\" \"{}\"",
+            imap_escape(&options.user),
+            imap_escape(&options.pass)
+        ),
+    )
+    .await?;
+    if !login.last().map(|l| l.contains("OK")).unwrap_or(false) {
+        return Err(anyhow!("IMAP LOGIN failed: {:?}", login.last()));
+    }
+    let tag = next_tag(&mut tag_no);
+    imap_command(&mut io, &tag, "SELECT INBOX").await?;
+    let tag = next_tag(&mut tag_no);
+    let search = imap_command(&mut io, &tag, "SEARCH UNSEEN").await?;
+    let ids = parse_imap_search(&search);
+    let mut processed = 0usize;
+    for id in ids.into_iter().take(5) {
+        let tag = next_tag(&mut tag_no);
+        let raw = match imap_fetch(&mut io, &tag, id).await {
+            Ok(raw) => raw,
+            Err(err) => {
+                eprintln!("email: FETCH {id} failed: {err:#}");
+                continue;
+            }
+        };
+        let parsed = parse_email(&raw);
+        let sender = parsed.from_addr.to_ascii_lowercase();
+        if !allowed.is_empty() && !allowed.iter().any(|a| a == &sender) {
+            eprintln!("email: ignoring sender {} (not allowed)", parsed.from_addr);
+            let tag = next_tag(&mut tag_no);
+            let _ = imap_command(&mut io, &tag, &format!("STORE {id} +FLAGS (\\Seen)")).await;
+            continue;
+        }
+        let prompt = format!(
+            "New email arrived.\nFrom: {}\nSubject: {}\n\n{}\n\nReply to this email — your final answer will be sent back as the reply.",
+            parsed.from_addr, parsed.subject, parsed.body
+        );
+        let key = format!("email:{sender}");
+        let reply = match runtime.handle(&key, "email", &prompt).await {
+            Ok(reply) => reply,
+            Err(err) => format!("error: {err:#}"),
+        };
+        if let Err(err) = smtp_send(
+            &options.smtp_host,
+            options.smtp_port,
+            &options.user,
+            &options.pass,
+            &options.from_address,
+            &parsed.from_addr,
+            &parsed.subject,
+            &reply,
+        )
+        .await
+        {
+            eprintln!("email: SMTP reply to {} failed: {err:#}", parsed.from_addr);
+        } else {
+            processed += 1;
+        }
+        let tag = next_tag(&mut tag_no);
+        let _ = imap_command(&mut io, &tag, &format!("STORE {id} +FLAGS (\\Seen)")).await;
+    }
+    let tag = next_tag(&mut tag_no);
+    let _ = imap_command(&mut io, &tag, "LOGOUT").await;
+    Ok(processed)
+}
+
 // ------------------------------------------------------------------- webhook
 
 #[derive(Debug, Deserialize)]
@@ -1463,6 +2024,25 @@ mod tests {
         assert_eq!(messages[0].body, "hello");
         assert_eq!(messages[1].media_id.as_deref(), Some("m1"));
         assert_eq!(messages[1].caption, "look");
+    }
+
+    #[test]
+    fn email_parsing_headers_qp_and_encoded_words() {
+        let raw = b"From: Alice <alice@example.com>\r\nSubject: =?utf-8?B?U3RhdHVzIGNoZWNr?=\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHello=20there=21\r\n";
+        let parsed = parse_email(raw);
+        assert_eq!(parsed.from_addr, "alice@example.com");
+        assert_eq!(parsed.subject, "Status check");
+        assert!(
+            parsed.body.contains("Hello there!"),
+            "body: {}",
+            parsed.body
+        );
+        // Bare address + base64 body.
+        let raw2 = b"From: bob@example.com\nSubject: hi\nContent-Transfer-Encoding: base64\n\nSGVsbG8sIHdvcmxkIQ==\n";
+        let parsed2 = parse_email(raw2);
+        assert_eq!(parsed2.from_addr, "bob@example.com");
+        assert!(parsed2.body.trim().starts_with("Hello, world!"));
+        assert_eq!(extract_addr("Carol <carol@x.io>"), "carol@x.io");
     }
 
     #[test]

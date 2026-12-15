@@ -44,7 +44,7 @@ differs. It is not a claim of 100% feature parity.
 | Session fork | ✅ | `sessions fork <id> --at N` copies a prefix into a child session |
 | Library embedding | ✅ | `d_agent` lib with callbacks and provider injection |
 | MCP client | ✅ | stdio and Streamable HTTP (JSON or SSE bodies) servers as `mcp__*` tools; `tools/list` + `tools/call` |
-| Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ⚠️ | Telegram long-poll (text, voice-note transcription, photo/document intake), Discord gateway, Slack Socket Mode, WhatsApp Cloud API webhook (HMAC-verified, voice/image intake), and a generic HTTP webhook ship (`d-agent channels`); Signal does not |
+| Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ⚠️ | Telegram long-poll (text, voice-note transcription, photo/document intake), Discord gateway, Slack Socket Mode, WhatsApp Cloud API webhook (HMAC-verified, voice/image intake), email (IMAP poll + SMTP reply), and a generic HTTP webhook ship (`d-agent channels`); Signal does not |
 | Web UI | ⚠️ | minimal self-contained chat page served by the gateway at `/ui` (not a desktop app) |
 | Image generation / editing | ⚠️ | `generate_image` tool (OpenAI-compatible `/images/generations`); no editing/inpainting |
 | Browser automation | ⚠️ | `browser` tool: legacy dump-dom/screenshot modes plus persistent CDP sessions (navigate/text/screenshot/evaluate/click/type) against local Chromium or `media.browser_cdp_url`; no cloud-browser (Browser Use) backend |

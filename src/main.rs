@@ -352,6 +352,20 @@ enum ChannelsCmd {
     },
     /// Slack Socket Mode loop (app token + bot token from channels.*_env).
     Slack,
+    /// Email channel: poll IMAP for unseen mail, reply over SMTP.
+    Email {
+        #[arg(long = "imap-host")]
+        imap_host: Option<String>,
+        #[arg(long = "imap-port")]
+        imap_port: Option<u16>,
+        #[arg(long = "smtp-host")]
+        smtp_host: Option<String>,
+        #[arg(long = "smtp-port")]
+        smtp_port: Option<u16>,
+        /// Seconds between IMAP polls (default: channels.email_poll_secs).
+        #[arg(long)]
+        interval: Option<u64>,
+    },
     /// Generic webhook: POST /webhook {chat_id, text} -> {text}.
     Webhook {
         #[arg(long, default_value = "127.0.0.1")]
@@ -1990,6 +2004,63 @@ async fn cmd_channels(cfg: &Config, paths: &Paths, cmd: ChannelsCmd) -> Result<(
                     )
                 })?;
             d_agent::channels::run_slack(cfg.clone(), paths.clone(), app_token, bot_token).await
+        }
+        ChannelsCmd::Email {
+            imap_host,
+            imap_port,
+            smtp_host,
+            smtp_port,
+            interval,
+        } => {
+            let user_var = cfg.channels.email_user_env.clone();
+            let pass_var = cfg.channels.email_pass_env.clone();
+            let user = std::env::var(&user_var)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "no email login user in env var {user_var} (set channels.email_user_env to change)"
+                    )
+                })?;
+            let pass = std::env::var(&pass_var)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "no email password in env var {pass_var} (set channels.email_pass_env to change)"
+                    )
+                })?;
+            let imap_host = imap_host
+                .filter(|h| !h.trim().is_empty())
+                .unwrap_or_else(|| cfg.channels.email_imap_host.clone());
+            let smtp_host = smtp_host
+                .filter(|h| !h.trim().is_empty())
+                .unwrap_or_else(|| cfg.channels.email_smtp_host.clone());
+            if imap_host.trim().is_empty() || smtp_host.trim().is_empty() {
+                bail!(
+                    "email hosts not configured: set channels.email_imap_host /                      email_smtp_host in dagent.json or pass --imap-host/--smtp-host"
+                );
+            }
+            let from_address = if cfg.channels.email_address.trim().is_empty() {
+                user.clone()
+            } else {
+                cfg.channels.email_address.clone()
+            };
+            d_agent::channels::run_email(
+                cfg.clone(),
+                paths.clone(),
+                d_agent::channels::EmailOptions {
+                    imap_host,
+                    imap_port: imap_port.unwrap_or(cfg.channels.email_imap_port),
+                    smtp_host,
+                    smtp_port: smtp_port.unwrap_or(cfg.channels.email_smtp_port),
+                    from_address,
+                    user,
+                    pass,
+                    poll_secs: interval.unwrap_or(cfg.channels.email_poll_secs),
+                },
+            )
+            .await
         }
         ChannelsCmd::Webhook {
             host,

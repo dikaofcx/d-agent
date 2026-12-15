@@ -45,6 +45,10 @@ tokio = { version = "1", default-features = false, features = ["macros", "rt-mul
 # Discord/Slack gateway WebSocket client (rustls roots bundled by reqwest's
 # rustls stack; webpki roots keep Termux builds working without system CA).
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+# Email channel (IMAP/SMTP over TLS; ring is already compiled via reqwest).
+tokio-rustls = "0.26"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "0.26"
 toml = "0.8"
 tower-http = { version = "0.6", features = ["cors"] }
 uuid = { version = "1", features = ["v4"] }

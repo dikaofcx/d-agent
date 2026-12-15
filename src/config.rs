@@ -705,6 +705,19 @@ pub struct ChannelsConfig {
     pub whatsapp_phone_number_id: String,
     /// WhatsApp sender numbers allowed to drive the bot. Empty = anyone.
     pub whatsapp_allowed_users: Vec<String>,
+    /// Email channel (`d-agent channels email`): IMAP poll + SMTP reply.
+    pub email_imap_host: String,
+    pub email_imap_port: u16,
+    pub email_smtp_host: String,
+    pub email_smtp_port: u16,
+    /// From address for replies; empty = the login user.
+    pub email_address: String,
+    pub email_user_env: String,
+    pub email_pass_env: String,
+    /// Sender addresses allowed to drive the agent. Empty = anyone.
+    pub email_allowed_senders: Vec<String>,
+    /// Seconds between IMAP polls.
+    pub email_poll_secs: u64,
 }
 
 impl Default for ChannelsConfig {
@@ -722,6 +735,15 @@ impl Default for ChannelsConfig {
             whatsapp_app_secret_env: "WHATSAPP_APP_SECRET".into(),
             whatsapp_phone_number_id: String::new(),
             whatsapp_allowed_users: Vec::new(),
+            email_imap_host: String::new(),
+            email_imap_port: 993,
+            email_smtp_host: String::new(),
+            email_smtp_port: 465,
+            email_address: String::new(),
+            email_user_env: "EMAIL_USER".into(),
+            email_pass_env: "EMAIL_PASSWORD".into(),
+            email_allowed_senders: Vec::new(),
+            email_poll_secs: 30,
         }
     }
 }
