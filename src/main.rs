@@ -199,12 +199,23 @@ enum Commands {
         /// Send one tiny completion to verify the provider (costs tokens).
         #[arg(long)]
         network: bool,
+        /// Apply safe fixes first: ensure dirs, seed skills, VACUUM the
+        /// database, and clear stale cron locks.
+        #[arg(long)]
+        fix: bool,
         /// Print every check as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// List available tools and their toolsets.
-    Tools,
+    /// List available tools and their toolsets; --enable/--disable persist changes.
+    Tools {
+        /// Comma-separated toolsets to enable (empty string = all toolsets).
+        #[arg(long, value_name = "CSV")]
+        enable: Option<String>,
+        /// Comma-separated tool names to disable.
+        #[arg(long, value_name = "CSV")]
+        disable: Option<String>,
+    },
     /// Author or update a skill for a topic.
     Learn { topic: Vec<String> },
     /// Force a learning review on a session (defaults to the latest).
@@ -234,6 +245,11 @@ enum Commands {
     /// Import SOUL/memory/skills from OpenClaw, Claude Code, Codex or Cursor.
     /// Dry-run (preview only) unless --apply is given.
     ImportAgent(ImportArgs),
+    /// Older spelling of import-agent: `d-agent claw migrate <source>`.
+    Claw {
+        #[command(subcommand)]
+        cmd: ClawCmd,
+    },
     /// Check for the latest GitHub release; --apply runs the installer.
     Update {
         /// Download and run install.sh for the latest release.
@@ -303,6 +319,12 @@ enum DocsCmd {
     },
     /// List the bundled doc pages.
     List,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum ClawCmd {
+    /// Migrate from another agent harness (same flags as import-agent).
+    Migrate(ImportArgs),
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -886,11 +908,10 @@ async fn run() -> Result<()> {
             let store = SessionStore::open(&paths.state_db())?;
             print_journey(&cfg, &store, limit, json)
         }
-        Some(Commands::Doctor { network, json }) => doctor(&cfg, &paths, network, json).await,
-        Some(Commands::Tools) => {
-            cmd_tools(&cfg);
-            Ok(())
+        Some(Commands::Doctor { network, json, fix }) => {
+            doctor(&cfg, &paths, network, json, fix).await
         }
+        Some(Commands::Tools { enable, disable }) => cmd_tools(&cfg, &paths, enable, disable),
         Some(Commands::Learn { topic }) => {
             if topic.is_empty() {
                 bail!("usage: d-agent learn <topic>");
@@ -927,6 +948,9 @@ async fn run() -> Result<()> {
         Some(Commands::Channels { cmd }) => cmd_channels(&cfg, &paths, cmd).await,
         Some(Commands::Personality { cmd }) => cmd_personality(&cfg, &paths, cmd),
         Some(Commands::ImportAgent(args)) => cmd_import_agent(&paths, args),
+        Some(Commands::Claw { cmd }) => match cmd {
+            ClawCmd::Migrate(args) => cmd_import_agent(&paths, args),
+        },
         Some(Commands::Update { apply }) => cmd_update(&paths, apply).await,
         Some(Commands::Docs { cmd }) => cmd_docs(cmd),
         Some(Commands::Bundle { cmd }) => cmd_bundle(&cfg, &paths, cmd),
@@ -1448,7 +1472,9 @@ async fn handle_slash(
             Ok(n) => println!("Removed the last exchange ({n} message(s))."),
             Err(err) => eprintln!("undo error: {err:#}"),
         },
-        "tools" => cmd_tools(cfg),
+        "tools" => {
+            let _ = cmd_tools(cfg, paths, None, None);
+        }
         "config" => {
             println!("Config: {}", paths.config_file().display());
             println!("Use `d-agent config show` in a shell, or /model to change models.");
@@ -3321,7 +3347,40 @@ fn cmd_report(cfg: &Config, paths: &Paths, out: PathBuf, json: bool) -> Result<(
     Ok(())
 }
 
-fn cmd_tools(cfg: &Config) {
+fn cmd_tools(
+    cfg: &Config,
+    paths: &Paths,
+    enable: Option<String>,
+    disable: Option<String>,
+) -> Result<()> {
+    let mut effective = cfg.clone();
+    let mut changed = false;
+    if let Some(csv) = &enable {
+        effective.agent.toolsets = csv
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        changed = true;
+    }
+    if let Some(csv) = &disable {
+        for name in csv.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if !effective.agent.disabled_tools.iter().any(|d| d == name) {
+                effective.agent.disabled_tools.push(name.to_string());
+            }
+        }
+        changed = true;
+    }
+    if changed {
+        effective.save(paths)?;
+        println!(
+            "Saved tool config to {} (toolsets={:?}, disabled={:?}). New sessions pick it up.",
+            paths.config_file().display(),
+            effective.agent.toolsets,
+            effective.agent.disabled_tools
+        );
+    }
+    let cfg = &effective;
     let mut registry = d_agent::tools::ToolRegistry::standard(cfg);
     d_agent::mcp::attach(cfg, &mut registry);
     let color = cfg.ui.color && console::colors_enabled();
@@ -3340,6 +3399,7 @@ fn cmd_tools(cfg: &Config) {
             }
         );
     }
+    Ok(())
 }
 
 fn print_journey(cfg: &Config, store: &SessionStore, limit: usize, json: bool) -> Result<()> {
@@ -3429,7 +3489,44 @@ fn push_doctor_check(checks: &mut Vec<serde_json::Value>, name: &str, ok: bool, 
     }));
 }
 
-async fn doctor(cfg: &Config, paths: &Paths, network: bool, json: bool) -> Result<()> {
+async fn doctor(cfg: &Config, paths: &Paths, network: bool, json: bool, fix: bool) -> Result<()> {
+    let mut fix_notes: Vec<String> = Vec::new();
+    if fix {
+        if let Err(err) = paths.ensure() {
+            fix_notes.push(format!("ensure dirs failed: {err:#}"));
+        }
+        let skills = SkillsStore::new(paths.clone(), cfg.skills.clone());
+        if let Err(err) = skills.seed_bundled() {
+            fix_notes.push(format!("seed bundled skills failed: {err:#}"));
+        } else {
+            fix_notes.push("seeded bundled skills".into());
+        }
+        match SessionStore::open(&paths.state_db()).and_then(|store| store.vacuum()) {
+            Ok(()) => fix_notes.push("vacuumed state.db".into()),
+            Err(err) => fix_notes.push(format!("vacuum failed: {err:#}")),
+        }
+        let lock_dir = paths.root.join("locks").join("cron");
+        let mut cleared = 0usize;
+        if let Ok(entries) = std::fs::read_dir(&lock_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let stale = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|body| {
+                        chrono::DateTime::parse_from_rfc3339(body.lines().next()?.trim()).ok()
+                    })
+                    .map(|started| {
+                        chrono::Local::now().signed_duration_since(started)
+                            > chrono::Duration::seconds(d_agent::cron::CRON_LOCK_STALE_SECS)
+                    })
+                    .unwrap_or(true);
+                if stale && std::fs::remove_file(&path).is_ok() {
+                    cleared += 1;
+                }
+            }
+        }
+        fix_notes.push(format!("cleared {cleared} stale cron lock(s)"));
+    }
     let color = cfg.ui.color && console::colors_enabled();
     let mut failures = 0usize;
     let mut checks: Vec<serde_json::Value> = Vec::new();
@@ -3442,6 +3539,12 @@ async fn doctor(cfg: &Config, paths: &Paths, network: bool, json: bool) -> Resul
     let platform = d_agent::util::platform_label();
     push_doctor_check(&mut checks, "platform", true, platform.clone());
     lines.push(format!("  platform  {platform}"));
+    if fix {
+        for note in &fix_notes {
+            lines.push(format!("  fix       {note}"));
+        }
+        push_doctor_check(&mut checks, "fix", true, fix_notes.join("; "));
+    }
 
     match SessionStore::open(&paths.state_db()) {
         Ok(store) => match store.insights() {

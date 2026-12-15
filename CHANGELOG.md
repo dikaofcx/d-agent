@@ -47,6 +47,13 @@
   5-field cron expressions (`cron add --cron`), `edit_image` media tool,
   `sessions export-all` trajectory batches, `insights --days`,
   `/undo` + `/retry` + `/usage` in the REPL and TUI, and the `cron` tool.
+- Gateway: upstream `/v1/models` passthrough (per wire format),
+  `DELETE /v1/sessions/{id}`, image_url message parts saved for the
+  vision tool, and the browser UI now resumes its session across reloads.
+- Provider presets for xAI, Mistral, Groq and Together (plus env
+  auto-detection), `tools --enable/--disable` persisted config,
+  `doctor --fix` (dirs, bundled skills, VACUUM, stale cron locks),
+  `d-agent claw migrate` alias, and a GHCR container-image release job.
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

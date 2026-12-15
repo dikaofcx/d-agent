@@ -517,6 +517,13 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Reclaims free pages and refreshes planner stats (`doctor --fix`).
+    pub fn vacuum(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch("PRAGMA optimize; VACUUM;")?;
+        Ok(())
+    }
+
     pub fn delete_session(&self, session_id: &str) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;

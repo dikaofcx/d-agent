@@ -625,6 +625,8 @@ Commands:
   gateway    OpenAI-compatible HTTP/SSE server (+ /ui browser chat)
   channels   telegram | discord | slack (Socket Mode) | webhook
   docs       search | list (bundled documentation, embedded, offline)
+  bundle     export | import (portable profile archive, secrets stripped)
+  claw       older spelling of import-agent (`claw migrate <source>`)
   symbols    cached definition index for a source tree (fn/class/struct/…)
   personality list | show | set | unset (per-profile PERSONALITY.md files)
   setup      persist provider/model/endpoint (flags or terminal prompts)

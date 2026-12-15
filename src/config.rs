@@ -844,6 +844,50 @@ impl Config {
             },
         );
         providers.insert(
+            "xai".into(),
+            ProviderConfig {
+                kind: ProviderKind::Openai,
+                base_url: "https://api.x.ai/v1".into(),
+                model: Some("grok-4".into()),
+                api_key_env: Some("XAI_API_KEY".into()),
+                context_window: 256_000,
+                ..Default::default()
+            },
+        );
+        providers.insert(
+            "mistral".into(),
+            ProviderConfig {
+                kind: ProviderKind::Openai,
+                base_url: "https://api.mistral.ai/v1".into(),
+                model: Some("mistral-large-latest".into()),
+                api_key_env: Some("MISTRAL_API_KEY".into()),
+                context_window: 128_000,
+                ..Default::default()
+            },
+        );
+        providers.insert(
+            "groq".into(),
+            ProviderConfig {
+                kind: ProviderKind::Openai,
+                base_url: "https://api.groq.com/openai/v1".into(),
+                model: Some("llama-3.3-70b-versatile".into()),
+                api_key_env: Some("GROQ_API_KEY".into()),
+                context_window: 128_000,
+                ..Default::default()
+            },
+        );
+        providers.insert(
+            "together".into(),
+            ProviderConfig {
+                kind: ProviderKind::Openai,
+                base_url: "https://api.together.xyz/v1".into(),
+                model: Some("meta-llama/Llama-3.3-70B-Instruct-Turbo".into()),
+                api_key_env: Some("TOGETHER_API_KEY".into()),
+                context_window: 128_000,
+                ..Default::default()
+            },
+        );
+        providers.insert(
             "lmstudio".into(),
             ProviderConfig {
                 kind: ProviderKind::Openai,
@@ -898,6 +942,11 @@ impl Config {
                 cfg.agent.provider = provider;
                 cfg.agent.model = model;
             }
+        }
+        // New releases add provider presets; merge any that an existing
+        // config predates (user-edited entries always win).
+        for (name, preset) in Self::defaults().providers {
+            cfg.providers.entry(name).or_insert(preset);
         }
         cfg.apply_env();
         cfg.validate()?;
@@ -1235,6 +1284,15 @@ pub fn detect_provider_from_env() -> Option<(String, String)> {
         ),
         ("DEEPSEEK_API_KEY", "deepseek", "deepseek-chat"),
         ("NOUS_API_KEY", "nous", "Hermes-4-405B"),
+        ("GEMINI_API_KEY", "gemini", "gemini-2.5-flash"),
+        ("XAI_API_KEY", "xai", "grok-4"),
+        ("MISTRAL_API_KEY", "mistral", "mistral-large-latest"),
+        ("GROQ_API_KEY", "groq", "llama-3.3-70b-versatile"),
+        (
+            "TOGETHER_API_KEY",
+            "together",
+            "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        ),
     ];
     for (env, provider, model) in CANDIDATES {
         if std::env::var(env)

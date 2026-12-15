@@ -198,7 +198,10 @@ pub async fn start(cfg: Config, paths: Paths, options: GatewayOptions) -> Result
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/sessions", get(list_sessions))
-        .route("/v1/sessions/{id}", get(get_session))
+        .route(
+            "/v1/sessions/{id}",
+            get(get_session).delete(delete_session_gw),
+        )
         .with_state(state);
     if options.cors {
         app = app.layer(CorsLayer::permissive());
@@ -259,15 +262,22 @@ struct WireMessage {
     content: Value,
 }
 
-fn message_text(content: &Value) -> String {
+/// Text parts pass through; `image_url` parts become a note naming the
+/// saved file (data URLs) or URL, so the agent can use its vision tool.
+/// Remote URLs are not downloaded here — the agent can fetch them.
+fn message_text_with_images(content: &Value, paths: Option<&Paths>) -> String {
     match content {
         Value::String(text) => text.clone(),
         Value::Array(parts) => parts
             .iter()
             .filter_map(|part| {
-                part.get("text")
-                    .and_then(Value::as_str)
-                    .or_else(|| part.as_str())
+                if let Some(text) = part.get("text").and_then(Value::as_str) {
+                    return Some(text.to_string());
+                }
+                if let Some(url) = part.pointer("/image_url/url").and_then(Value::as_str) {
+                    return Some(image_note(url, paths));
+                }
+                part.as_str().map(str::to_string)
             })
             .collect::<Vec<_>>()
             .join("\n"),
@@ -275,11 +285,39 @@ fn message_text(content: &Value) -> String {
     }
 }
 
-fn prompt_from_messages(messages: &[WireMessage], include_history: bool) -> Option<String> {
+fn image_note(url: &str, paths: Option<&Paths>) -> String {
+    if let Some((_, data)) = url.split_once(";base64,") {
+        if let Some(paths) = paths {
+            if let Ok(bytes) = crate::tools::media::base64_decode(data) {
+                let dir = paths.cache_dir().join("incoming");
+                if std::fs::create_dir_all(&dir).is_ok() {
+                    let path = dir.join(format!(
+                        "gateway-{}.png",
+                        &crate::util::new_id("img")[4..12]
+                    ));
+                    if std::fs::write(&path, &bytes).is_ok() {
+                        return format!(
+                            "[image attached at {} — use the vision tool on it if asked about it]",
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
+        return "[image attached as base64 data]".into();
+    }
+    format!("[image attached at {url} — fetch it and use the vision tool if asked about it]")
+}
+
+fn prompt_from_messages(
+    messages: &[WireMessage],
+    include_history: bool,
+    paths: Option<&Paths>,
+) -> Option<String> {
     let system = messages
         .iter()
         .filter(|m| m.role == "system" || m.role == "developer")
-        .map(|m| message_text(&m.content))
+        .map(|m| message_text_with_images(&m.content, paths))
         .filter(|t| !t.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
@@ -287,7 +325,7 @@ fn prompt_from_messages(messages: &[WireMessage], include_history: bool) -> Opti
         .iter()
         .filter(|m| m.role == "user" || m.role == "assistant")
         .filter_map(|m| {
-            let text = message_text(&m.content);
+            let text = message_text_with_images(&m.content, paths);
             (!text.trim().is_empty()).then_some((m.role.as_str(), text))
         })
         .collect::<Vec<_>>();
@@ -425,18 +463,20 @@ token=document.getElementById('token'),model=document.getElementById('model'),st
 token.value=localStorage.getItem('d-agent-token')||'';
 token.addEventListener('change',()=>localStorage.setItem('d-agent-token',token.value));
 const history=[];
+let sessionId=localStorage.getItem('d-agent-session')||'';
 function add(role,text){const d=document.createElement('div');d.className='msg '+role;d.textContent=text;log.appendChild(d);window.scrollTo(0,document.body.scrollHeight);}
 async function models(){try{const r=await fetch('/v1/models',{headers:token.value?{Authorization:'Bearer '+token.value}:{}});const j=await r.json();const id=j.data&&j.data[0]&&j.data[0].id;if(id&&!model.value)model.value=id;}catch(e){}}
-document.getElementById('clear').onclick=()=>{log.innerHTML='';history.length=0;};
+document.getElementById('clear').onclick=()=>{log.innerHTML='';history.length=0;sessionId='';localStorage.removeItem('d-agent-session');};
 document.getElementById('send').onclick=async()=>{
   const text=prompt.value.trim();if(!text)return;prompt.value='';
   add('user',text);history.push({role:'user',content:text});
   status.textContent='thinking...';
   try{
     const r=await fetch('/v1/chat/completions',{method:'POST',
-      headers:Object.assign({'Content-Type':'application/json'},token.value?{Authorization:'Bearer '+token.value}:{}),
+      headers:Object.assign({'Content-Type':'application/json'},token.value?{Authorization:'Bearer '+token.value}:{},sessionId?{'x-session-id':sessionId}:{}),
       body:JSON.stringify({model:model.value||undefined,messages:history,stream:false})});
     const j=await r.json();
+    if(j.d_agent_session_id){sessionId=j.d_agent_session_id;localStorage.setItem('d-agent-session',sessionId);}
     const reply=(j.choices&&j.choices[0]&&j.choices[0].message&&j.choices[0].message.content)||j.error&&j.error.message||JSON.stringify(j);
     add('assistant',reply);history.push({role:'assistant',content:reply});
   }catch(e){add('assistant','error: '+e);}
@@ -486,19 +526,146 @@ async fn metrics(State(state): State<Arc<GatewayState>>, headers: HeaderMap) -> 
     .into_response()
 }
 
+/// Models endpoint for the active provider, per wire format.
+fn models_endpoint(cfg: &crate::config::ProviderConfig) -> String {
+    use crate::config::ProviderKind;
+    let base = cfg.base_url.trim().trim_end_matches('/');
+    match cfg.kind {
+        ProviderKind::Openai => format!("{base}/models"),
+        ProviderKind::Anthropic => {
+            if base.ends_with("/v1") {
+                format!("{base}/models")
+            } else {
+                format!("{base}/v1/models")
+            }
+        }
+        ProviderKind::Gemini => {
+            let root = base
+                .strip_suffix("/v1beta")
+                .or_else(|| base.strip_suffix("/v1"))
+                .unwrap_or(base);
+            format!("{root}/v1beta/models")
+        }
+    }
+}
+
+/// Extracts model ids from an upstream models response, per wire format.
+fn parse_model_ids(kind: crate::config::ProviderKind, value: &Value) -> Vec<String> {
+    use crate::config::ProviderKind;
+    match kind {
+        ProviderKind::Gemini => value
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|models| {
+                models
+                    .iter()
+                    .filter_map(|m| m.get("name").and_then(Value::as_str))
+                    .map(|name| name.strip_prefix("models/").unwrap_or(name).to_string())
+                    .filter(|name| !name.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => value
+            .get("data")
+            .and_then(Value::as_array)
+            .map(|models| {
+                models
+                    .iter()
+                    .filter_map(|m| m.get("id").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .filter(|id| !id.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+/// Asks the upstream provider for its model list (short timeout, silent
+/// fallback to the configured model). The configured model is always
+/// included first so clients that key off it keep working.
+async fn upstream_model_ids(state: &Arc<GatewayState>) -> Vec<String> {
+    let configured = state.cfg.agent.model.clone();
+    let Ok(provider) = state.cfg.active_provider() else {
+        return vec![configured];
+    };
+    let api_key = provider.resolved_api_key(&state.cfg.agent.provider);
+    let headers = match crate::provider::build_headers(
+        api_key.as_deref(),
+        provider.auth_style(),
+        &provider
+            .headers
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>(),
+        &[("anthropic-version", "2023-06-01")],
+    ) {
+        Ok(headers) => headers,
+        Err(_) => return vec![configured],
+    };
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => return vec![configured],
+    };
+    let fetched = client
+        .get(models_endpoint(provider))
+        .headers(headers)
+        .send()
+        .await;
+    let ids = match fetched {
+        Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+            Ok(value) => parse_model_ids(provider.kind, &value),
+            Err(_) => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let mut out = vec![configured.clone()];
+    for id in ids {
+        if id != configured && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+async fn delete_session_gw(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers) {
+        return resp;
+    }
+    let store = match SessionStore::open(&state.paths.state_db()) {
+        Ok(store) => store,
+        Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
+    };
+    match store.get_session(&id) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return error_response(StatusCode::NOT_FOUND, format!("session '{id}' not found"));
+        }
+        Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
+    }
+    state.agents.lock().await.remove(&id);
+    match store.delete_session(&id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
+    }
+}
+
 async fn models(State(state): State<Arc<GatewayState>>, headers: HeaderMap) -> Response {
     if let Err(resp) = check_auth(&state, &headers) {
         return resp;
     }
-    Json(json!({
-        "object": "list",
-        "data": [{
-            "id": state.cfg.agent.model,
-            "object": "model",
-            "owned_by": state.cfg.agent.provider
-        }]
-    }))
-    .into_response()
+    let ids = upstream_model_ids(&state).await;
+    let data: Vec<Value> = ids
+        .into_iter()
+        .map(|id| json!({"id": id, "object": "model", "owned_by": state.cfg.agent.provider}))
+        .collect();
+    Json(json!({"object": "list", "data": data})).into_response()
 }
 
 async fn list_sessions(State(state): State<Arc<GatewayState>>, headers: HeaderMap) -> Response {
@@ -687,7 +854,11 @@ async fn chat_completions(
     let requested_session = headers
         .get("x-session-id")
         .and_then(|value| value.to_str().ok());
-    let Some(prompt) = prompt_from_messages(&request.messages, requested_session.is_none()) else {
+    let Some(prompt) = prompt_from_messages(
+        &request.messages,
+        requested_session.is_none(),
+        Some(&state.paths),
+    ) else {
         state.counters.errors.fetch_add(1, Ordering::Relaxed);
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -1604,10 +1775,54 @@ mod tests {
                 content: json!([{"type": "text", "text": "second"}]),
             },
         ];
-        let prompt = prompt_from_messages(&messages, false).unwrap();
+        let prompt = prompt_from_messages(&messages, false, None).unwrap();
         assert!(prompt.contains("be terse"));
         assert!(prompt.contains("second"));
         assert!(!prompt.contains("first"));
+    }
+
+    #[test]
+    fn model_id_parsing_per_format() {
+        use crate::config::ProviderKind;
+        let openai = json!({"data": [{"id": "gpt-x"}, {"id": "gpt-y"}]});
+        assert_eq!(
+            parse_model_ids(ProviderKind::Openai, &openai),
+            vec!["gpt-x".to_string(), "gpt-y".to_string()]
+        );
+        let gemini = json!({"models": [{"name": "models/gemini-2.5-flash"}]});
+        assert_eq!(
+            parse_model_ids(ProviderKind::Gemini, &gemini),
+            vec!["gemini-2.5-flash".to_string()]
+        );
+        let cfg = crate::config::ProviderConfig {
+            base_url: "https://api.openai.com/v1".into(),
+            ..Default::default()
+        };
+        assert_eq!(models_endpoint(&cfg), "https://api.openai.com/v1/models");
+        let cfg = crate::config::ProviderConfig {
+            kind: ProviderKind::Gemini,
+            base_url: "https://generativelanguage.googleapis.com".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            models_endpoint(&cfg),
+            "https://generativelanguage.googleapis.com/v1beta/models"
+        );
+    }
+
+    #[test]
+    fn image_parts_become_notes() {
+        let content = json!([
+            {"type": "text", "text": "what is this?"},
+            {"type": "image_url", "image_url": {"url": "https://example.com/x.png"}}
+        ]);
+        let text = message_text_with_images(&content, None);
+        assert!(text.contains("what is this?"));
+        assert!(text.contains("[image attached at https://example.com/x.png"));
+        let data_url = json!([
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,Zm9v"}}
+        ]);
+        assert!(message_text_with_images(&data_url, None).contains("base64"));
     }
 
     #[test]
@@ -1626,7 +1841,7 @@ mod tests {
                 content: json!("second"),
             },
         ];
-        let prompt = prompt_from_messages(&messages, true).unwrap();
+        let prompt = prompt_from_messages(&messages, true, None).unwrap();
         assert!(prompt.contains("user: first"));
         assert!(prompt.contains("assistant: answer"));
         assert!(prompt.contains("user: second"));
