@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.18.1 — 2026-12-17
+
+### Fixed
+
+- The GHCR container job builds linux/amd64 only: pulling the QEMU
+  binfmt image from Docker Hub kept hitting anonymous rate limits and
+  failing release runs. Release binaries are unaffected.
+
 ## 0.18.0 — 2026-12-17
 
 ### Added
