@@ -490,7 +490,10 @@ impl ChannelRuntime {
                      Send any message to chat, or /help for commands."
                 )))
             }
-            "new" | "reset" | "clear" => {
+            "new" | "reset" | "clear" | "restart" => {
+                if cmd == "restart" {
+                    eprintln!("telegram: /restart starts a fresh session; the process is restarted by its service manager");
+                }
                 self.agents.lock().await.remove(key);
                 {
                     let mut state = self.state.lock().await;
@@ -500,7 +503,12 @@ impl ChannelRuntime {
                 let agent = self.agent_for(key, platform, "Channel session").await?;
                 let agent = agent.lock().await;
                 Ok(SlashOutcome::Replied(format!(
-                    "Started a fresh conversation ({}/{}, session {}).",
+                    "{}{}/{}, session {}).",
+                    if cmd == "restart" {
+                        "Started a fresh conversation (the gateway process is restarted by its service manager): "
+                    } else {
+                        "Started a fresh conversation ("
+                    },
                     agent.provider(),
                     agent.model(),
                     agent.session_id()
@@ -1291,6 +1299,7 @@ const DEFAULT_USER_COMMANDS: &[&str] = &[
     "new",
     "reset",
     "clear",
+    "restart",
     "memory",
     "skills",
     "skill",
@@ -1315,6 +1324,11 @@ pub const CHANNEL_COMMANDS: &[(&str, &str, bool)] = &[
     ("help", "Show available commands", false),
     ("commands", "List commands (paginated)", false),
     ("new", "Start a fresh conversation", false),
+    (
+        "restart",
+        "Start a fresh session (process restarts via its supervisor)",
+        false,
+    ),
     ("reset", "Reset the conversation", false),
     ("clear", "Clear and start fresh", false),
     ("status", "Session, model and platform info", false),
@@ -2307,7 +2321,10 @@ pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()
         let resp = match client.get(&url).send().await {
             Ok(resp) => resp,
             Err(err) => {
-                eprintln!("telegram: getUpdates failed ({err}); retrying in 3s");
+                eprintln!(
+                    "telegram: getUpdates failed ({}); retrying in 3s",
+                    crate::util::redact_telegram_tokens(&err.to_string())
+                );
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 continue;
             }
@@ -2316,7 +2333,10 @@ pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()
         let text = match resp.text().await {
             Ok(text) => text,
             Err(err) => {
-                eprintln!("telegram: reading response failed ({err}); retrying in 3s");
+                eprintln!(
+                    "telegram: reading response failed ({}); retrying in 3s",
+                    crate::util::redact_telegram_tokens(&err.to_string())
+                );
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 continue;
             }
@@ -2952,7 +2972,12 @@ async fn telegram_api_json(
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("{method} transport: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "{method} transport: {}",
+                crate::util::redact_telegram_tokens(&e.to_string())
+            )
+        })?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -4688,7 +4713,12 @@ pub async fn run_telegram_webhook(
     });
     telegram_api_json(&client, &api, "setWebhook", body)
         .await
-        .map_err(|e| anyhow!("setWebhook failed: {e}"))?;
+        .map_err(|e| {
+            anyhow!(
+                "setWebhook failed: {}",
+                crate::util::redact_telegram_tokens(&e)
+            )
+        })?;
     eprintln!(
         "telegram: webhook registered -> {} (listening on :{})",
         options.public_url, options.port

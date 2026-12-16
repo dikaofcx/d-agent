@@ -221,7 +221,12 @@ impl SendPhotoTool {
             .body(body)
             .send()
             .await
-            .map_err(|e| anyhow!("Telegram sendPhoto failed: {e}"))?;
+            .map_err(|e| {
+                anyhow!(
+                    "Telegram sendPhoto failed: {}",
+                    crate::util::redact_telegram_tokens(&e.to_string())
+                )
+            })?;
         let status = resp.status();
         let value: Value = resp.json().await.unwrap_or(Value::Null);
         if value.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -300,7 +305,12 @@ async fn send_telegram(
             .json(&body)
             .send()
             .await
-            .map_err(|e| anyhow!("Telegram send failed: {e}"))?;
+            .map_err(|e| {
+                anyhow!(
+                    "Telegram send failed: {}",
+                    crate::util::redact_telegram_tokens(&e.to_string())
+                )
+            })?;
         let status = resp.status();
         let value: Value = resp.json().await.unwrap_or(Value::Null);
         if value.get("ok").and_then(Value::as_bool) != Some(true) {

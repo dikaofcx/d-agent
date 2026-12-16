@@ -142,7 +142,7 @@ d-agent doctor
 
 The installer detects the platform, downloads the latest release, verifies it against the
 published `SHA256SUMS`, and puts the binary in `~/.local/bin`. Pin a version with
-`D_AGENT_VERSION=v0.16.0`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
+`D_AGENT_VERSION=v0.16.1`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
 From a checkout it builds the current source with cargo instead.
 
 </details>
@@ -299,7 +299,8 @@ Slash commands: `/help`, `/new`, `/session <id>`, `/resume`, `/history`, `/model
 `/persona`, `/memory`, `/skills`, `/skill <name>`, `/learn <topic>`, `/refine`, `/compact`,
 `/journey`, `/insights [days]`, `/usage`, `/title`, `/save`, `/branch`, `/snapshot`, `/profile`,
 `/agents`, `/bg <prompt>`, `/rewind`, `/undo`, `/retry`, `/tools`, `/commands`, `/status`,
-`/exit`. Prefix a line with `!` to run a shell command directly.
+`/restart`, `/exit`. Prefix a line with `!` to run a shell command directly. `/restart` starts a
+fresh session; the process itself is restarted by your supervisor (systemd/launchd/container).
 
 A one-line status bar above the editor shows the model, estimated context use against the
 window (green/yellow/orange/red), cumulative session tokens, the estimated cost when

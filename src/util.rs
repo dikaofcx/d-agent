@@ -437,6 +437,31 @@ pub async fn shutdown_signal() {
     }
 }
 
+/// Replaces Telegram bot tokens embedded in URLs (`/bot<id>:<secret>`) with
+/// `/bot<redacted>` so error logs and tool output never carry credentials.
+pub fn redact_telegram_tokens(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find("/bot") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 4..];
+        // Only redact the token-shaped suffix (digits, ':', letters/digits/_-).
+        let end = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == ':' || c == '_' || c == '-'))
+            .unwrap_or(after.len());
+        let candidate = &after[..end];
+        if candidate.contains(':') && !candidate.is_empty() {
+            out.push_str("/bot<redacted>");
+            rest = &after[end..];
+        } else {
+            out.push_str("/bot");
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,6 +501,16 @@ mod tests {
         assert!(text.contains("There & back"));
         assert!(!text.contains("alert"));
     }
+    #[test]
+    fn telegram_tokens_are_redacted() {
+        let raw = "error sending request for url (https://api.telegram.org/bot123456:AAH-secret_token/getUpdates?offset=1)";
+        let clean = redact_telegram_tokens(raw);
+        assert!(clean.contains("/bot<redacted>/getUpdates"), "{clean}");
+        assert!(!clean.contains("AAH-secret_token"), "{clean}");
+        assert_eq!(redact_telegram_tokens("plain text"), "plain text");
+        assert_eq!(redact_telegram_tokens("/bot/nope"), "/bot/nope");
+    }
+
     #[test]
     fn sha256_known_vectors() {
         assert_eq!(

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.16.1 — 2026-12-16
+
+### Fixed
+
+- Integration tests no longer fail to compile without cargo's
+  `CARGO_BIN_EXE_*` env: they resolve the binary at runtime and fall back
+  to the target profile directory next to the test executable.
+- Telegram bot tokens embedded in URLs are redacted from retry logs, tool
+  errors and hook-visible messages (`/bot<redacted>`), so logs and
+  journals never carry the credential.
+
+### Added
+
+- `/restart` in the CLI, TUI and Telegram starts a fresh session and
+  says that the process itself is restarted by its supervisor (systemd,
+  launchd, container). Unknown-command fallthrough no longer sends
+  `/restart` to the model as a prompt.
+
 ## 0.16.0 — 2026-12-16
 
 ### Added

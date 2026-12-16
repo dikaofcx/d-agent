@@ -458,6 +458,10 @@ impl InputState {
 const COMMANDS: &[(&str, &str)] = &[
     ("/help", "show commands"),
     ("/new", "start a fresh session"),
+    (
+        "/restart",
+        "start a fresh session (process restarts via its supervisor)",
+    ),
     ("/session", "resume a session: /session <id>"),
     ("/sessions", "list recent sessions"),
     ("/model", "show or switch model: /model <provider>/<model>"),
@@ -1220,7 +1224,7 @@ impl App {
                     .join("\n");
                 self.push(EntryKind::Info, help);
             }
-            "new" => match make_agent(&self.cfg, &self.paths, &self.agent_options, StartChoice::New) {
+            "new" | "restart" => match make_agent(&self.cfg, &self.paths, &self.agent_options, StartChoice::New) {
                 Ok(agent) => {
                     self.set_agent(agent);
                     self.push(EntryKind::Info, "Started a new session.");

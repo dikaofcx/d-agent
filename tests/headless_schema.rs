@@ -242,6 +242,18 @@ fn pinned_schemas_match_the_latest_ones() {
 
 /// SIGINT stops a blocked run with one terminal `run.cancelled` event, exit
 /// 130 and no `run.end`, so the stream still validates end to end.
+fn d_agent_binary() -> std::path::PathBuf {
+    if let Ok(path) = std::env::var("CARGO_BIN_EXE_d-agent") {
+        return std::path::PathBuf::from(path);
+    }
+    // Fallback when tests are built outside cargo's env: derive from the
+    // test executable (target/<profile>/deps/<test> -> target/<profile>/d-agent).
+    let exe = std::env::current_exe().expect("test executable path");
+    let deps = exe.parent().expect("test executable directory");
+    let profile_dir = deps.parent().expect("target profile directory");
+    profile_dir.join("d-agent")
+}
+
 #[cfg(unix)]
 #[test]
 fn a_cancelled_run_ends_with_one_terminal_event() {
@@ -257,7 +269,7 @@ fn a_cancelled_run_ends_with_one_terminal_event() {
         drop(held);
     });
     let home = TempDir::new().unwrap();
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_d-agent"))
+    let mut child = std::process::Command::new(d_agent_binary())
         .env("D_AGENT_HOME", home.path())
         .env("D_AGENT_LEARNING", "0")
         .env("NO_COLOR", "1")

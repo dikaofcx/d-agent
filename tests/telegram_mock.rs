@@ -80,6 +80,18 @@ async fn handler(
     }
 }
 
+fn d_agent_binary() -> std::path::PathBuf {
+    if let Ok(path) = std::env::var("CARGO_BIN_EXE_d-agent") {
+        return std::path::PathBuf::from(path);
+    }
+    // Fallback when tests are built outside cargo's env: derive from the
+    // test executable (target/<profile>/deps/<test> -> target/<profile>/d-agent).
+    let exe = std::env::current_exe().expect("test executable path");
+    let deps = exe.parent().expect("test executable directory");
+    let profile_dir = deps.parent().expect("target profile directory");
+    profile_dir.join("d-agent")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn telegram_channel_registers_typing_and_html_replies() {
     let seen = Arc::new(Mutex::new(Seen::default()));
@@ -108,7 +120,7 @@ async fn telegram_channel_registers_typing_and_html_replies() {
     }
 
     let home = tempfile::TempDir::new().unwrap();
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_d-agent"))
+    let mut child = std::process::Command::new(d_agent_binary())
         .env("D_AGENT_HOME", home.path())
         .env("D_AGENT_LEARNING", "0")
         .env("NO_COLOR", "1")

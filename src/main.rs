@@ -1565,8 +1565,11 @@ async fn handle_slash(
                 }
             }
         }
-        "new" => {
+        "new" | "restart" => {
             *agent = create_agent(cfg, paths, cli, true, SessionChoice::New)?;
+            if command == "restart" {
+                println!("Started a fresh session. (The process restarts via your supervisor.)");
+            }
             print_banner(cfg, agent, paths);
         }
         "session" => {
@@ -2065,6 +2068,7 @@ fn print_help(cfg: &Config) {
     println!("{}", bold(color, "Commands"));
     println!("  /help              this list");
     println!("  /new               start a fresh session with the current config");
+    println!("  /restart           start a fresh session (process restarts via its supervisor)");
     println!("  /session <id>      resume a session");
     println!("  /sessions          list recent sessions");
     println!("  /status            session, model and token usage");
