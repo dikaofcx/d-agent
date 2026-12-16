@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.19.0 — 2026-12-17
+
+### Added
+
+- Telegram inline pickers: `/model` and `/persona` without arguments send
+  a message with one button per choice (`sm:<index>` / `sp:<index>`
+  callback data). Picking one applies the per-chat override, starts a
+  fresh session, answers the callback and rewrites the message with the
+  result. Admin tiers are enforced against the callback user, and stale
+  choices (provider removed, persona deleted) are reported safely.
+
 ## 0.18.1 — 2026-12-17
 
 ### Fixed

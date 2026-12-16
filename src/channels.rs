@@ -112,6 +112,8 @@ struct ChannelRuntime {
     running: Arc<Mutex<BTreeMap<String, tokio::task::JoinHandle<()>>>>,
     /// Chat id → decision sender for a blocking approval request.
     pending_approvals: Arc<std::sync::Mutex<BTreeMap<String, std::sync::mpsc::Sender<bool>>>>,
+    /// Bot API client/base, set once the channel knows them, for pickers.
+    http: Arc<std::sync::Mutex<Option<(reqwest::Client, String)>>>,
 }
 
 impl ChannelRuntime {
@@ -127,6 +129,7 @@ impl ChannelRuntime {
             started: std::time::Instant::now(),
             running: Arc::new(Mutex::new(BTreeMap::new())),
             pending_approvals: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            http: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -366,6 +369,7 @@ impl ChannelRuntime {
                     };
                 }
                 SlashOutcome::Fallthrough => {}
+                SlashOutcome::Handled => return Ok(String::new()),
             }
         }
         match live {
@@ -411,9 +415,46 @@ impl ChannelRuntime {
                     return self.run_agent_prompt(key, platform, &prompt).await;
                 }
                 SlashOutcome::Fallthrough => {}
+                SlashOutcome::Handled => return Ok(String::new()),
             }
         }
         self.run_agent_prompt(key, platform, trimmed).await
+    }
+
+    fn set_http(&self, client: reqwest::Client, api: String) {
+        *self.http.lock().unwrap_or_else(|e| e.into_inner()) = Some((client, api));
+    }
+
+    async fn send_keyboard(
+        &self,
+        chat_id: &str,
+        thread_id: Option<i64>,
+        text: &str,
+        rows: Vec<Vec<(String, String)>>,
+    ) -> bool {
+        let (client, api) = match self.http.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(pair) => pair,
+            None => return false,
+        };
+        let keyboard: Vec<Vec<Value>> = rows
+            .into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .map(|(label, data)| json!({"text": label, "callback_data": data}))
+                    .collect()
+            })
+            .collect();
+        let mut body = json!({
+            "chat_id": chat_id,
+            "text": text,
+            "reply_markup": {"inline_keyboard": keyboard}
+        });
+        if let Some(thread) = thread_id {
+            body["message_thread_id"] = json!(thread);
+        }
+        telegram_api_json(&client, &api, "sendMessage", body)
+            .await
+            .is_ok()
     }
 
     async fn goal_for(&self, key: &str) -> Option<String> {
@@ -617,6 +658,34 @@ impl ChannelRuntime {
             "model" => {
                 let (_, provider, model) = self.session_summary(key).await;
                 if args.is_empty() {
+                    let choices = model_choices(&self.cfg);
+                    let (chat_id, thread_id) = chat_and_thread(key);
+                    if !chat_id.is_empty() && !choices.is_empty() {
+                        let rows: Vec<Vec<(String, String)>> = choices
+                            .iter()
+                            .enumerate()
+                            .map(|(index, (p, m))| {
+                                (
+                                    format!("{p}/{m}"),
+                                    format!("sm:{index}"),
+                                )
+                            })
+                            .map(|row| vec![row])
+                            .collect();
+                        if self
+                            .send_keyboard(
+                                &chat_id,
+                                thread_id,
+                                &format!(
+                                    "Current model: {provider}/{model}\nChoose one:"
+                                ),
+                                rows,
+                            )
+                            .await
+                        {
+                            return Ok(SlashOutcome::Handled);
+                        }
+                    }
                     return Ok(SlashOutcome::Replied(format!(
                         "Current model: {provider}/{model}\nUsage: /model <provider>/<model> or /model <model>"
                     )));
@@ -942,12 +1011,39 @@ impl ChannelRuntime {
             "persona" => {
                 if args.is_empty() {
                     let current = self.effective_cfg(key).await;
-                    return Ok(SlashOutcome::Replied(match &current.agent.personality {
-                        Some(p) => format!("Personality: {p}"),
-                        None => {
-                            "No personality selected. Usage: /persona <name> (see `d-agent personality list`)".into()
+                    let names = persona_choices(&self.paths);
+                    let (chat_id, thread_id) = chat_and_thread(key);
+                    if !chat_id.is_empty() && !names.is_empty() {
+                        let rows: Vec<Vec<(String, String)>> = names
+                            .iter()
+                            .enumerate()
+                            .map(|(index, name)| (name.clone(), format!("sp:{index}")))
+                            .map(|row| vec![row])
+                            .collect();
+                        if self
+                            .send_keyboard(
+                                &chat_id,
+                                thread_id,
+                                &format!(
+                                    "Personality: {}\nChoose one:",
+                                    current.agent.personality.as_deref().unwrap_or("(none)")
+                                ),
+                                rows,
+                            )
+                            .await
+                        {
+                            return Ok(SlashOutcome::Handled);
                         }
-                    }));
+                    }
+                    let list = if names.is_empty() {
+                        "No personalities installed.".to_string()
+                    } else {
+                        format!("Available: {}", names.join(", "))
+                    };
+                    return Ok(SlashOutcome::Replied(format!(
+                        "Personality: {}\n{list}\nUsage: /persona <name> or /persona none",
+                        current.agent.personality.as_deref().unwrap_or("(none)")
+                    )));
                 }
                 if args == "none" || args == "off" {
                     self.set_override(key, "personality", Value::Null).await;
@@ -1314,6 +1410,8 @@ enum SlashOutcome {
     Replied(String),
     Prompt(String),
     Fallthrough,
+    /// The command already sent its own message (inline keyboard picker).
+    Handled,
 }
 
 const ADMIN_COMMANDS: &[&str] = &[
@@ -2148,6 +2246,52 @@ fn http_client() -> Result<reqwest::Client> {
 
 /// Telegram long-poll loop. Runs until the process is killed or the Bot API
 /// persistently rejects the token.
+/// Splits `telegram:<chat>[:t<thread>]` into chat and thread ids.
+fn chat_and_thread(key: &str) -> (String, Option<i64>) {
+    let rest = key.strip_prefix("telegram:").unwrap_or(key);
+    match rest.split_once(":t") {
+        Some((chat, thread)) => (chat.to_string(), thread.parse::<i64>().ok()),
+        None => (rest.to_string(), None),
+    }
+}
+
+/// One provider/model pair per configured provider, stable order.
+fn model_choices(cfg: &Config) -> Vec<(String, String)> {
+    cfg.providers
+        .iter()
+        .map(|(name, pcfg)| {
+            let model = pcfg
+                .model
+                .clone()
+                .unwrap_or_else(|| cfg.agent.model.clone());
+            (name.clone(), model)
+        })
+        .collect()
+}
+
+/// Personality names discovered under the profile.
+fn persona_choices(paths: &Paths) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(paths.personalities_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("md") {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    names.push(stem.to_string());
+                }
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
+/// Parses `sm:3` / `sp:0` picker callbacks.
+fn picker_index(data: &str, prefix: &str) -> Option<usize> {
+    let rest = data.trim().strip_prefix(prefix)?.strip_prefix(':')?;
+    rest.parse().ok()
+}
+
 /// Approval decisions arrive either as `/approve` text or as a pressed
 /// inline button (`callback_data` = approve/deny).
 fn callback_decision(data: &str) -> Option<bool> {
@@ -2160,6 +2304,31 @@ fn callback_decision(data: &str) -> Option<bool> {
 
 /// Handles one `callback_query`: answers it, resolves a pending approval
 /// (if any), and rewrites the request message to show the outcome.
+async fn answer_callback(client: &reqwest::Client, api: &str, callback_id: &str, text: &str) {
+    let body = json!({
+        "callback_query_id": callback_id,
+        "text": text,
+        "show_alert": false,
+    });
+    if let Err(err) = telegram_api_json(client, api, "answerCallbackQuery", body).await {
+        eprintln!(
+            "telegram: answerCallbackQuery failed: {}",
+            crate::util::redact_telegram_tokens(&err)
+        );
+    }
+}
+
+async fn edit_callback_message(
+    client: &reqwest::Client,
+    api: &str,
+    chat_id: &str,
+    message_id: i64,
+    text: &str,
+) {
+    let body = json!({"chat_id": chat_id, "message_id": message_id, "text": text});
+    let _ = telegram_api_json(client, api, "editMessageText", body).await;
+}
+
 async fn handle_telegram_callback(
     runtime: &ChannelRuntime,
     client: &reqwest::Client,
@@ -2176,6 +2345,71 @@ async fn handle_telegram_callback(
     let message_id = callback
         .pointer("/message/message_id")
         .and_then(Value::as_i64);
+    let thread_id = callback
+        .pointer("/message/message_thread_id")
+        .and_then(Value::as_i64);
+    let user_id = callback
+        .pointer("/from/id")
+        .and_then(Value::as_i64)
+        .map(|id| id.to_string())
+        .unwrap_or_default();
+    let key = match thread_id {
+        Some(thread) => format!("telegram:{chat_id}:t{thread}"),
+        None => format!("telegram:{chat_id}"),
+    };
+
+    // Inline pickers: /model (sm:index) and /persona (sp:index).
+    if let Some(index) = picker_index(data, "sm") {
+        let allowed = runtime
+            .slash_allowed("telegram", "model", Some(&user_id))
+            .await;
+        let choices = model_choices(&runtime.cfg);
+        let text = if !allowed {
+            "Not allowed for your account.".to_string()
+        } else if let Some((provider, model)) = choices.get(index) {
+            runtime
+                .set_override(&key, "provider", json!(provider))
+                .await;
+            runtime.set_override(&key, "model", json!(model)).await;
+            format!("Model set to {provider}/{model}. New session started.")
+        } else {
+            "That choice is no longer available.".to_string()
+        };
+        answer_callback(client, api, callback_id, &text).await;
+        if let Some(message_id) = message_id {
+            edit_callback_message(client, api, &chat_id, message_id, &text).await;
+        }
+        return;
+    }
+    if let Some(index) = picker_index(data, "sp") {
+        let allowed = runtime
+            .slash_allowed("telegram", "persona", Some(&user_id))
+            .await;
+        let names = persona_choices(&runtime.paths);
+        let text = if !allowed {
+            "Not allowed for your account.".to_string()
+        } else if let Some(name) = names.get(index) {
+            if runtime
+                .paths
+                .personality_file(name)
+                .map(|file| file.exists())
+                .unwrap_or(false)
+            {
+                runtime.set_override(&key, "personality", json!(name)).await;
+                format!("Personality set to {name}. New session started.")
+            } else {
+                "That personality was removed.".to_string()
+            }
+        } else {
+            "That choice is no longer available.".to_string()
+        };
+        answer_callback(client, api, callback_id, &text).await;
+        if let Some(message_id) = message_id {
+            edit_callback_message(client, api, &chat_id, message_id, &text).await;
+        }
+        return;
+    }
+
     let decision = callback_decision(data);
     let resolved = match decision {
         Some(allow) if !chat_id.is_empty() => runtime.resolve_approval(&chat_id, allow),
@@ -2190,17 +2424,7 @@ async fn handle_telegram_callback(
     } else {
         "No approval is pending here"
     };
-    let answer = json!({
-        "callback_query_id": callback_id,
-        "text": answer_text,
-        "show_alert": false,
-    });
-    if let Err(err) = telegram_api_json(client, api, "answerCallbackQuery", answer).await {
-        eprintln!(
-            "telegram: answerCallbackQuery failed: {}",
-            crate::util::redact_telegram_tokens(&err)
-        );
-    }
+    answer_callback(client, api, callback_id, answer_text).await;
     if resolved {
         if let Some(message_id) = message_id {
             let text = if decision == Some(true) {
@@ -2208,12 +2432,7 @@ async fn handle_telegram_callback(
             } else {
                 "\u{274c} Denied."
             };
-            let body = json!({
-                "chat_id": chat_id,
-                "message_id": message_id,
-                "text": text,
-            });
-            let _ = telegram_api_json(client, api, "editMessageText", body).await;
+            edit_callback_message(client, api, &chat_id, message_id, text).await;
         }
     }
 }
@@ -2386,6 +2605,9 @@ async fn handle_telegram_update(
     }
     match outcome {
         Ok(mut reply) => {
+            if reply.trim().is_empty() {
+                return;
+            }
             let voice_mode = runtime.voice_mode(&key).await;
             let want_voice = was_voice || voice_mode == "voice_only" || voice_mode == "all";
             if runtime.footer_on(&key).await {
@@ -2439,6 +2661,7 @@ pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()
         Arc::new(std::sync::Mutex::new(BTreeMap::new()));
     let client = http_client()?;
     let api = telegram_api_base_with(&runtime.cfg.channels, &token);
+    runtime.set_http(client.clone(), api.clone());
     let bot_username = fetch_bot_username(&client, &api, &bot_username).await;
     register_telegram_commands(&client, &api, &runtime.cfg.channels).await;
     create_pending_topics(&runtime, &client, &api).await;
@@ -4841,6 +5064,7 @@ pub async fn run_telegram_webhook(
     let runtime = Arc::new(ChannelRuntime::new(cfg, paths));
     let client = http_client()?;
     let api = telegram_api_base_with(&runtime.cfg.channels, &token);
+    runtime.set_http(client.clone(), api.clone());
     register_telegram_commands(&client, &api, &runtime.cfg.channels).await;
     let body = json!({
         "url": options.public_url,
@@ -5280,6 +5504,29 @@ mod tests {
         assert!(cfg.validate().is_err());
         cfg.channels.telegram_approval_timeout_secs = 300;
         cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn picker_choices_and_indexes() {
+        let mut cfg = crate::config::Config::defaults();
+        cfg.providers.get_mut("openai").unwrap().model = Some("gpt-test".into());
+        let choices = model_choices(&cfg);
+        assert!(!choices.is_empty());
+        assert!(choices.iter().any(|(p, _)| p == "openai"));
+        assert_eq!(picker_index("sm:0", "sm"), Some(0));
+        assert_eq!(picker_index("sp:12", "sp"), Some(12));
+        assert_eq!(picker_index("sm:x", "sm"), None);
+        assert_eq!(picker_index("deny", "sm"), None);
+
+        let home = tempfile::TempDir::new().unwrap();
+        let paths = crate::paths::Paths::discover(Some(home.path().to_path_buf()), None).unwrap();
+        std::fs::write(paths.personalities_dir().join("pilot.md"), "Be terse.").unwrap();
+        assert_eq!(persona_choices(&paths), vec!["pilot".to_string()]);
+        assert_eq!(
+            chat_and_thread("telegram:-100:t7"),
+            ("-100".to_string(), Some(7))
+        );
+        assert_eq!(chat_and_thread("telegram:42"), ("42".to_string(), None));
     }
 
     #[test]

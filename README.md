@@ -142,7 +142,7 @@ d-agent doctor
 
 The installer detects the platform, downloads the latest release, verifies it against the
 published `SHA256SUMS`, and puts the binary in `~/.local/bin`. Pin a version with
-`D_AGENT_VERSION=v0.18.1`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
+`D_AGENT_VERSION=v0.19.0`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
 From a checkout it builds the current source with cargo instead.
 
 A container image is published alongside the binaries (linux/amd64):
@@ -334,7 +334,9 @@ pair with a code that an admin approves (`channels.telegram_pairing` then
 dangerous tool blocks the turn and asks the chat with Approve/Deny buttons or `/approve` /
 `/deny` (auto-deny after `telegram_approval_timeout_secs`); button presses are handled through
 Telegram callback queries. `/goal <text>` sets a standing goal that is injected into every turn
-in that chat (`/goal clear` resets it). Admins also get `/ban`, `/unban`, `/banned`,
+in that chat (`/goal clear` resets it). `/model` and `/persona` without arguments open an inline
+button picker in the chat; choosing one applies the override to that chat and starts a fresh
+session. Admins also get `/ban`, `/unban`, `/banned`,
 `/global_reset`, `/admin`, plus `/stats` as an alias of `/usage`. `d-agent channels directory`
 writes `channel_directory.json` with known chats and session ids. Static stickers are described
 once by the vision model and cached, so later sightings cost nothing.
