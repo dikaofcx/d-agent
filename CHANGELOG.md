@@ -127,6 +127,8 @@
   message in a bound chat/thread preloads that skill before the turn;
   `channels directory` writes `channel_directory.json` (known chats,
   threads, session ids, titles) for scripts and send targets.
+- DM pairing hardening: five failed `/pair` attempts lock the caller
+  out for five minutes (state persisted in channels.json).
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

@@ -32,6 +32,18 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
+/// One caller's failed `/pair` attempts, with a lockout deadline.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PairAttempt {
+    #[serde(default)]
+    failures: u32,
+    #[serde(default)]
+    locked_until: Option<String>,
+}
+
+const MAX_PAIR_FAILURES: u32 = 5;
+const PAIR_LOCKOUT_SECS: i64 = 300;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PairingEntry {
     user_id: String,
@@ -66,6 +78,8 @@ struct ChannelState {
     pairing: BTreeMap<String, PairingEntry>,
     #[serde(default)]
     paired_users: Vec<String>,
+    #[serde(default)]
+    pair_attempts: BTreeMap<String, PairAttempt>,
 }
 
 fn load_state(path: &std::path::Path) -> ChannelState {
@@ -1086,12 +1100,19 @@ impl ChannelRuntime {
         }
         let now = crate::util::now_rfc3339();
         let mut state = self.state.lock().await;
+        if let Some(remaining) = pair_lockout_remaining(&state, caller, &now) {
+            return Ok(SlashOutcome::Replied(format!(
+                "Too many pairing attempts. Try again in {remaining}s."
+            )));
+        }
         let found_key = state
             .pairing
             .iter()
             .find(|(_, entry)| entry.code == code && entry.platform == platform)
             .map(|(k, _)| k.clone());
         let Some(pair_key) = found_key else {
+            record_pair_failure(&mut state, caller);
+            save_state(&self.state_path, &state);
             return Ok(SlashOutcome::Replied("Code not found or expired.".into()));
         };
         let entry = state.pairing.get(&pair_key).cloned().unwrap();
@@ -1106,6 +1127,7 @@ impl ChannelRuntime {
         if !state.paired_users.iter().any(|u| u == &grant) {
             state.paired_users.push(grant);
         }
+        state.pair_attempts.remove(caller);
         state.pairing.remove(&pair_key);
         save_state(&self.state_path, &state);
         Ok(SlashOutcome::Replied(format!(
@@ -1391,6 +1413,35 @@ pub fn pairing_clear(paths: &Paths) -> Result<String> {
     state.pairing.clear();
     save_state(&file, &state);
     Ok(format!("Cleared {pending} pending pairing code(s)"))
+}
+
+/// Remaining lockout seconds for a pairing caller (`None` = allowed).
+fn pair_lockout_remaining(state: &ChannelState, caller: &str, now: &str) -> Option<i64> {
+    let attempt = state.pair_attempts.get(caller)?;
+    let locked_until = attempt.locked_until.as_deref()?;
+    if locked_until <= now {
+        return None;
+    }
+    chrono::DateTime::parse_from_rfc3339(locked_until)
+        .ok()
+        .map(|until| {
+            (until.with_timezone(&chrono::Utc) - chrono::Utc::now())
+                .num_seconds()
+                .max(1)
+        })
+}
+
+/// Records a failed attempt; at the cap the caller is locked out.
+fn record_pair_failure(state: &mut ChannelState, caller: &str) {
+    let attempt = state.pair_attempts.entry(caller.to_string()).or_default();
+    attempt.failures += 1;
+    if attempt.failures >= MAX_PAIR_FAILURES {
+        attempt.failures = 0;
+        attempt.locked_until = Some(
+            (chrono::Utc::now() + chrono::Duration::seconds(PAIR_LOCKOUT_SECS))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        );
+    }
 }
 
 /// Looks up a forum-topic skill binding. `thread_id` None matches a
@@ -4700,6 +4751,26 @@ mod tests {
         let file = std::fs::read_to_string(paths.root.join("channel_directory.json")).unwrap();
         assert!(file.contains("Ops chat"), "{file}");
         assert!(file.contains("\"thread_id\": 7"), "{file}");
+    }
+
+    #[test]
+    fn pairing_lockout_after_repeated_failures() {
+        let mut state = ChannelState::default();
+        let now = crate::util::now_rfc3339();
+        assert!(pair_lockout_remaining(&state, "42", &now).is_none());
+        for _ in 0..MAX_PAIR_FAILURES - 1 {
+            record_pair_failure(&mut state, "42");
+        }
+        assert!(pair_lockout_remaining(&state, "42", &now).is_none());
+        record_pair_failure(&mut state, "42");
+        let remaining = pair_lockout_remaining(&state, "42", &now).expect("locked out");
+        assert!(remaining > 0, "{remaining}");
+        // A success clears the counter.
+        let mut cleared = ChannelState::default();
+        cleared.pair_attempts.remove("42");
+        record_pair_failure(&mut cleared, "42");
+        cleared.pair_attempts.remove("42");
+        assert!(pair_lockout_remaining(&cleared, "42", &now).is_none());
     }
 
     #[test]
