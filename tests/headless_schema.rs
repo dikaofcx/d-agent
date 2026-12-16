@@ -242,6 +242,7 @@ fn pinned_schemas_match_the_latest_ones() {
 
 /// SIGINT stops a blocked run with one terminal `run.cancelled` event, exit
 /// 130 and no `run.end`, so the stream still validates end to end.
+#[cfg(unix)]
 fn d_agent_binary() -> std::path::PathBuf {
     if let Ok(path) = std::env::var("CARGO_BIN_EXE_d-agent") {
         return std::path::PathBuf::from(path);
