@@ -123,6 +123,10 @@
   `telegram_require_mention` gate (getMe username, @mention or
   reply-to-bot), and `channels.telegram_api_base` for local Bot API
   servers/tests.
+- Forum-topic skill bindings (`channels.telegram_topic_skills`): a
+  message in a bound chat/thread preloads that skill before the turn;
+  `channels directory` writes `channel_directory.json` (known chats,
+  threads, session ids, titles) for scripts and send targets.
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

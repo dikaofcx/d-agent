@@ -290,6 +290,7 @@ call the active provider's OpenAI-compatible endpoints.
 | `telegram_require_mention` | `false` | groups only answer when the bot is @mentioned or replied to |
 | `telegram_bot_username` | `""` | cached bot username (filled from getMe when empty) |
 | `telegram_api_base` | `""` | Bot API base override for local servers/tests |
+| `telegram_topic_skills` | `[]` | `[{chat_id, thread_id?, skill}]` binds forum topics to a skill preloaded per turn |
 | `telegram_pairing` | `false` | DM pairing codes for unauthorized users (admin `/pair`) |
 | `telegram_webhook_url` | `""` | public HTTPS URL for webhook mode (needs the secret env) |
 | `telegram_webhook_port` | `8443` | local bind port in webhook mode |

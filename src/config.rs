@@ -688,6 +688,15 @@ impl Default for MediaConfig {
     }
 }
 
+/// One forum-topic → skill binding (`/topic` + `telegram_topic_skills`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct TopicSkill {
+    pub chat_id: String,
+    #[serde(default)]
+    pub thread_id: Option<i64>,
+    pub skill: String,
+}
+
 /// Messaging channels (`d-agent channels telegram|webhook`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -727,6 +736,8 @@ pub struct ChannelsConfig {
     pub telegram_require_mention: bool,
     /// Cached bot username (filled from getMe when empty).
     pub telegram_bot_username: String,
+    /// Forum-topic bindings: messages in `chat_id`/`thread_id` preload `skill`.
+    pub telegram_topic_skills: Vec<TopicSkill>,
     /// DM pairing for allowlisted bots: unauthorized DMs get a code an
     /// admin approves with /pair <code> (or the pairing CLI).
     pub telegram_pairing: bool,
@@ -792,6 +803,7 @@ impl Default for ChannelsConfig {
             telegram_api_base: String::new(),
             telegram_require_mention: false,
             telegram_bot_username: String::new(),
+            telegram_topic_skills: Vec::new(),
             telegram_pairing: false,
             telegram_webhook_url: String::new(),
             telegram_webhook_port: 8443,
@@ -1232,6 +1244,21 @@ impl Config {
         {
             "off" | "first" | "all" | "" => {}
             other => bail!("channels.telegram_reply_to_mode '{other}' (use off, first or all)"),
+        }
+        for binding in &self.channels.telegram_topic_skills {
+            if binding.chat_id.trim().is_empty() || binding.skill.trim().is_empty() {
+                bail!("channels.telegram_topic_skills entries need chat_id and skill");
+            }
+            if !binding
+                .skill
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                bail!(
+                    "channels.telegram_topic_skills skill '{}' has invalid characters",
+                    binding.skill
+                );
+            }
         }
         if !self.channels.telegram_webhook_url.trim().is_empty()
             && self.channels.telegram_webhook_secret_env.trim().is_empty()

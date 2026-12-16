@@ -365,6 +365,8 @@ enum ChannelsCmd {
         #[command(subcommand)]
         cmd: PairingCmd,
     },
+    /// Build channel_directory.json from known Telegram chats.
+    Directory,
     /// Telegram bot loop: long polling, or webhook mode when
     /// channels.telegram_webhook_url is set.
     Telegram {
@@ -2474,6 +2476,10 @@ async fn cmd_channels(cfg: &Config, paths: &Paths, cmd: ChannelsCmd) -> Result<(
                 PairingCmd::Clear => d_agent::channels::pairing_clear(paths)?,
             };
             println!("{output}");
+            Ok(())
+        }
+        ChannelsCmd::Directory => {
+            println!("{}", d_agent::channels::build_directory(paths)?);
             Ok(())
         }
         ChannelsCmd::Discord => {

@@ -1261,6 +1261,61 @@ fn parse_slash(text: &str) -> Option<(String, String)> {
     Some((name, parts.next().unwrap_or("").trim().to_string()))
 }
 
+/// Writes `channel_directory.json`: known Telegram chats with their
+/// session ids and titles, for scripts and `send_message` targets.
+pub fn build_directory(paths: &Paths) -> Result<String> {
+    let state = load_state(&paths.channels_file());
+    let store = crate::session::SessionStore::open(&paths.state_db())?;
+    let mut entries: Vec<Value> = Vec::new();
+    for (key, session_id) in &state.chats {
+        let Some(rest) = key.strip_prefix("telegram:") else {
+            continue;
+        };
+        let (chat_id, thread_id) = match rest.split_once(":t") {
+            Some((chat, thread)) => (chat, thread.parse::<i64>().ok()),
+            None => (rest, None),
+        };
+        let title = store
+            .get_session(session_id)
+            .ok()
+            .flatten()
+            .map(|session| session.title)
+            .unwrap_or_default();
+        entries.push(json!({
+            "platform": "telegram",
+            "chat_id": chat_id,
+            "thread_id": thread_id,
+            "session_id": session_id,
+            "title": title,
+        }));
+    }
+    entries.sort_by(|a, b| {
+        a["chat_id"]
+            .as_str()
+            .cmp(&b["chat_id"].as_str())
+            .then(a["thread_id"].as_i64().cmp(&b["thread_id"].as_i64()))
+    });
+    let directory = json!({
+        "updated_at": crate::util::now_rfc3339(),
+        "channels": entries,
+    });
+    let file = paths.root.join("channel_directory.json");
+    crate::util::atomic_write(&file, &serde_json::to_string_pretty(&directory)?)?;
+    let mut out = format!("{} channel(s) -> {}\n", entries.len(), file.display());
+    for entry in &entries {
+        let thread = entry["thread_id"]
+            .as_i64()
+            .map(|t| format!(":t{t}"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "  telegram:{}{thread}  {}\n",
+            entry["chat_id"].as_str().unwrap_or(""),
+            crate::util::truncate_chars(entry["title"].as_str().unwrap_or(""), 60)
+        ));
+    }
+    Ok(out)
+}
+
 /// Pairing administration (`d-agent channels pairing ...`). These edit
 /// the same `channels.json` the running channel uses, so an approval
 /// applies on its next state read.
@@ -1336,6 +1391,22 @@ pub fn pairing_clear(paths: &Paths) -> Result<String> {
     state.pairing.clear();
     save_state(&file, &state);
     Ok(format!("Cleared {pending} pending pairing code(s)"))
+}
+
+/// Looks up a forum-topic skill binding. `thread_id` None matches a
+/// binding without a thread (whole-chat binding).
+fn topic_skill_for<'a>(
+    cfg: &'a crate::config::ChannelsConfig,
+    chat_id: &str,
+    thread_id: Option<i64>,
+) -> Option<&'a str> {
+    cfg.telegram_topic_skills
+        .iter()
+        .find(|binding| {
+            binding.chat_id == chat_id
+                && (binding.thread_id == thread_id || binding.thread_id.is_none())
+        })
+        .map(|binding| binding.skill.as_str())
 }
 
 /// Groups configured with `telegram_require_mention` only answer when the
@@ -1832,6 +1903,17 @@ async fn handle_telegram_update(
     } else {
         None
     };
+    if let Some(skill) = topic_skill_for(&runtime.cfg.channels, &chat_id, thread_id) {
+        match runtime.agent_for(&key, "telegram", "Channel session").await {
+            Ok(agent) => {
+                let mut agent = agent.lock().await;
+                if let Err(err) = agent.inject_skill(skill) {
+                    eprintln!("telegram: topic skill '{skill}' not loaded: {err:#}");
+                }
+            }
+            Err(err) => eprintln!("telegram: topic skill agent unavailable: {err:#}"),
+        }
+    }
     let turn_ceiling = runtime.cfg.agent.max_turn_seconds.max(30) + 60;
     let outcome = match tokio::time::timeout(
         Duration::from_secs(turn_ceiling),
@@ -4597,6 +4679,30 @@ mod tests {
     }
 
     #[test]
+    fn directory_lists_known_chats() {
+        let home = tempfile::TempDir::new().unwrap();
+        let paths = crate::paths::Paths::discover(Some(home.path().to_path_buf()), None).unwrap();
+        let store = crate::session::SessionStore::open(&paths.state_db()).unwrap();
+        let session = store
+            .create_session("Ops chat", "m", "p", home.path(), "telegram", None)
+            .unwrap();
+        let mut state = ChannelState::default();
+        state
+            .chats
+            .insert("telegram:-1001".into(), session.id.clone());
+        state
+            .chats
+            .insert("telegram:-1001:t7".into(), session.id.clone());
+        save_state(&paths.channels_file(), &state);
+        let out = build_directory(&paths).unwrap();
+        assert!(out.contains("telegram:-1001"), "{out}");
+        assert!(out.contains(":t7"), "{out}");
+        let file = std::fs::read_to_string(paths.root.join("channel_directory.json")).unwrap();
+        assert!(file.contains("Ops chat"), "{file}");
+        assert!(file.contains("\"thread_id\": 7"), "{file}");
+    }
+
+    #[test]
     fn pairing_administration_roundtrip() {
         let home = tempfile::TempDir::new().unwrap();
         let paths = crate::paths::Paths::discover(Some(home.path().to_path_buf()), None).unwrap();
@@ -4624,6 +4730,32 @@ mod tests {
         assert!(revoked.contains("777"));
         let cleared = pairing_clear(&paths).unwrap();
         assert!(cleared.contains("0"), "{cleared}");
+    }
+
+    #[test]
+    fn topic_skill_bindings_resolve() {
+        let cfg = crate::config::ChannelsConfig {
+            telegram_topic_skills: vec![
+                crate::config::TopicSkill {
+                    chat_id: "-100".into(),
+                    thread_id: Some(7),
+                    skill: "release-notes".into(),
+                },
+                crate::config::TopicSkill {
+                    chat_id: "-100".into(),
+                    thread_id: None,
+                    skill: "general".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            topic_skill_for(&cfg, "-100", Some(7)),
+            Some("release-notes")
+        );
+        assert_eq!(topic_skill_for(&cfg, "-100", Some(9)), Some("general"));
+        assert_eq!(topic_skill_for(&cfg, "-100", None), Some("general"));
+        assert_eq!(topic_skill_for(&cfg, "-200", Some(7)), None);
     }
 
     #[test]
