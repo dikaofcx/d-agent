@@ -432,6 +432,9 @@ impl Default for SecurityConfig {
 #[serde(default)]
 pub struct HooksConfig {
     pub enabled: bool,
+    /// Fired once when a messaging surface (gateway or a channel) starts.
+    #[serde(default)]
+    pub gateway_start: Vec<String>,
     /// Fired once when a new or resumed session is created.
     pub session_start: Vec<String>,
     /// Fired after every completed turn.
@@ -445,6 +448,7 @@ impl Default for HooksConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            gateway_start: Vec::new(),
             session_start: Vec::new(),
             turn_end: Vec::new(),
             session_end: Vec::new(),
@@ -457,8 +461,9 @@ impl HooksConfig {
     pub fn valid(&self) -> bool {
         (1..=120).contains(&self.timeout_secs)
             && self
-                .session_start
+                .gateway_start
                 .iter()
+                .chain(&self.session_start)
                 .chain(&self.turn_end)
                 .chain(&self.session_end)
                 .all(|command| command.len() <= 4_096)

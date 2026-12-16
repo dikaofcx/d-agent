@@ -623,7 +623,7 @@ Commands:
   config     show | get | set | path
   provider   list | add | remove | test
   gateway    OpenAI-compatible HTTP/SSE server (+ /ui browser chat)
-  channels   telegram | discord | slack (Socket Mode) | webhook
+  channels   telegram | discord | slack (Socket Mode) | webhook | pairing
   docs       search | list (bundled documentation, embedded, offline)
   bundle     export | import (portable profile archive, secrets stripped)
   claw       older spelling of import-agent (`claw migrate <source>`)

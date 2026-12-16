@@ -111,6 +111,13 @@
   proving setMyCommands registration, inline typing action, and an
   HTML-rendered /status reply; `D_AGENT_TELEGRAM_API` points the
   channel at a local Bot API server or test double.
+- Telegram completion pass: sticker intake with a vision-generated
+  description cache (`sticker_cache.json`, file_unique_id keyed, animated
+  placeholders), native `sendMessageDraft` streaming for private chats
+  with automatic edit fallback, tool progress lines in the streamed
+  placeholder, and `channels pairing list|approve|revoke|clear` for DM
+  approvals. Gateway writes `gateway_state.json` and fires
+  `hooks.gateway_start` on startup; channels gained the same hook.
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

@@ -44,7 +44,7 @@ differs. It is not a claim of 100% feature parity.
 | Session fork | ✅ | `sessions fork <id> --at N` copies a prefix into a child session |
 | Library embedding | ✅ | `d_agent` lib with callbacks and provider injection |
 | MCP client | ✅ | stdio and Streamable HTTP (JSON or SSE bodies) servers as `mcp__*` tools; `tools/list` + `tools/call` plus synthetic `__list_resources`/`__read_resource` tools when a server advertises resources |
-| Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ⚠️ | Telegram (long-poll and webhook, Markdown→HTML rendering, typing loop, streaming edits, reactions, topics, ~40 slash commands with admin tiering and DM pairing), Discord gateway, Slack Socket Mode, WhatsApp Cloud API webhook (HMAC-verified), email (IMAP+SMTP), generic HTTP webhook; Signal does not |
+| Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ⚠️ | Telegram (long-poll and webhook, Markdown→HTML rendering, typing loop, draft/edit streaming with tool progress lines, reactions, topics, sticker cache + vision descriptions, ~40 slash commands with admin tiering, DM pairing + `channels pairing` admin, link-preview control, voice in/out), Discord, Slack, WhatsApp (HMAC), email (IMAP+SMTP), generic webhook; Signal does not |
 | Web UI | ⚠️ | minimal self-contained chat page served by the gateway at `/ui` (not a desktop app) |
 | Image generation / editing | ⚠️ | `generate_image` tool (OpenAI-compatible `/images/generations`); no editing/inpainting |
 | Browser automation | ⚠️ | `browser` tool: legacy dump-dom/screenshot modes plus persistent CDP sessions (navigate/text/screenshot/evaluate/click/type) against local Chromium or `media.browser_cdp_url`; no cloud-browser (Browser Use) backend |

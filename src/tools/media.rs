@@ -745,6 +745,42 @@ pub(crate) async fn speech_bytes(
     Ok(bytes.to_vec())
 }
 
+/// Describes raw image bytes with the configured vision model. Shared by
+/// the `vision` tool path, sticker intake and channel image handling.
+pub(crate) async fn describe_image_bytes(
+    cfg: &crate::config::Config,
+    bytes: &[u8],
+    mime: &str,
+    prompt: &str,
+) -> Result<String> {
+    let model = cfg.media.vision_model.clone();
+    let ep = endpoint_for_config(cfg, model.as_deref())?;
+    let data_url = format!("data:{mime};base64,{}", base64_encode(bytes));
+    let value = post_json(
+        &ep,
+        "chat/completions",
+        json!({
+            "model": ep.model,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": data_url}}
+                ]
+            }],
+            "max_tokens": 400
+        }),
+    )
+    .await?;
+    value
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(str::to_string)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| anyhow!("vision response had no choices[0].message.content"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

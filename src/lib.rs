@@ -27,6 +27,7 @@ pub mod provider;
 pub mod report;
 pub mod session;
 pub mod skills;
+pub mod stickers;
 pub mod symbols;
 pub mod tools;
 pub mod tui;

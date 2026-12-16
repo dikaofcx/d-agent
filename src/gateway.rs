@@ -228,10 +228,42 @@ pub async fn start(cfg: Config, paths: Paths, options: GatewayOptions) -> Result
 
 pub async fn serve(cfg: Config, paths: Paths, options: GatewayOptions) -> Result<()> {
     let pidfile = options.pidfile.clone();
-    let server = start(cfg, paths, options).await?;
+    let server = start(cfg.clone(), paths.clone(), options).await?;
     if let Some(path) = &pidfile {
         crate::util::write_pid_file(path)
             .with_context(|| format!("writing pidfile {}", path.display()))?;
+    }
+    let state_file = paths.gateway_state_file();
+    let started_at = crate::util::now_rfc3339();
+    let state = json!({
+        "state": "running",
+        "pid": std::process::id(),
+        "host": server.addr.ip().to_string(),
+        "port": server.addr.port(),
+        "provider": cfg.agent.provider,
+        "model": cfg.agent.model,
+        "started_at": started_at,
+        "updated_at": crate::util::now_rfc3339(),
+        "argv": std::env::args().collect::<Vec<_>>(),
+    });
+    if let Ok(text) = serde_json::to_string_pretty(&state) {
+        let _ = crate::util::atomic_write(&state_file, &text);
+    }
+    if cfg.hooks.enabled && !cfg.hooks.gateway_start.is_empty() {
+        let payload = json!({
+            "event": "gateway_start",
+            "port": server.addr.port(),
+            "provider": cfg.agent.provider,
+            "model": cfg.agent.model,
+            "timestamp": crate::util::now_rfc3339(),
+        });
+        let _ = crate::hooks::fire(
+            &cfg.hooks.gateway_start,
+            "gateway_start",
+            &payload,
+            std::time::Duration::from_secs(cfg.hooks.timeout_secs),
+        )
+        .await;
     }
     println!("D Agent gateway listening on http://{}", server.addr);
     let result = tokio::select! {
@@ -243,6 +275,14 @@ pub async fn serve(cfg: Config, paths: Paths, options: GatewayOptions) -> Result
     };
     if let Some(path) = &pidfile {
         crate::util::remove_pid_file(path);
+    }
+    let stopped = json!({
+        "state": "stopped",
+        "pid": std::process::id(),
+        "stopped_at": crate::util::now_rfc3339(),
+    });
+    if let Ok(text) = serde_json::to_string_pretty(&stopped) {
+        let _ = crate::util::atomic_write(&paths.gateway_state_file(), &text);
     }
     result
 }

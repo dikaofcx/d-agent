@@ -173,6 +173,16 @@ impl Paths {
         self.root.join("channels.json")
     }
 
+    /// Telegram sticker descriptions keyed by `file_unique_id`.
+    pub fn sticker_cache_file(&self) -> PathBuf {
+        self.root.join("sticker_cache.json")
+    }
+
+    /// Runtime state of a running gateway (`gateway_state.json`).
+    pub fn gateway_state_file(&self) -> PathBuf {
+        self.root.join("gateway_state.json")
+    }
+
     /// Renders the profile root with `~` for human-facing output.
     pub fn display_root(&self) -> String {
         let home = crate::util::home_dir();

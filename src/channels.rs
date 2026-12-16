@@ -18,7 +18,7 @@
 use crate::agent::{Agent, AgentOptions, NoopCallbacks};
 use crate::config::Config;
 use crate::paths::Paths;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use axum::{
     extract::State,
     routing::{get, post},
@@ -1261,6 +1261,83 @@ fn parse_slash(text: &str) -> Option<(String, String)> {
     Some((name, parts.next().unwrap_or("").trim().to_string()))
 }
 
+/// Pairing administration (`d-agent channels pairing ...`). These edit
+/// the same `channels.json` the running channel uses, so an approval
+/// applies on its next state read.
+pub fn pairing_list(paths: &Paths) -> Result<String> {
+    let state = load_state(&paths.channels_file());
+    let mut out = String::new();
+    out.push_str(&format!("Paired users: {}\n", state.paired_users.len()));
+    for user in &state.paired_users {
+        out.push_str(&format!("  {user}\n"));
+    }
+    out.push_str(&format!("Pending codes: {}\n", state.pairing.len()));
+    let now = crate::util::now_rfc3339();
+    for entry in state.pairing.values() {
+        let expired = entry.expires_at < now;
+        out.push_str(&format!(
+            "  {}  {}  code {}{}\n",
+            entry.platform,
+            entry.user_id,
+            entry.code,
+            if expired { " (expired)" } else { "" }
+        ));
+    }
+    Ok(out)
+}
+
+pub fn pairing_approve(paths: &Paths, code: &str) -> Result<String> {
+    let file = paths.channels_file();
+    let mut state = load_state(&file);
+    let now = crate::util::now_rfc3339();
+    let Some(pair_key) = state
+        .pairing
+        .iter()
+        .find(|(_, entry)| entry.code == code.trim())
+        .map(|(k, _)| k.clone())
+    else {
+        bail!("pairing code '{}' not found", code.trim());
+    };
+    let entry = state.pairing.remove(&pair_key).expect("just found");
+    if entry.expires_at < now {
+        save_state(&file, &state);
+        bail!(
+            "pairing code '{}' expired; ask the user to DM the bot again",
+            code.trim()
+        );
+    }
+    let grant = format!("{}:{}", entry.platform, entry.user_id);
+    if !state.paired_users.iter().any(|u| u == &grant) {
+        state.paired_users.push(grant.clone());
+    }
+    save_state(&file, &state);
+    Ok(format!("Paired {grant}"))
+}
+
+pub fn pairing_revoke(paths: &Paths, user: &str) -> Result<String> {
+    let file = paths.channels_file();
+    let mut state = load_state(&file);
+    let user = user.trim();
+    let before = state.paired_users.len();
+    state.paired_users.retain(|u| {
+        u != user && !u.trim_start_matches("telegram:").eq(user) && u.trim_end_matches(user) != u
+    });
+    if state.paired_users.len() == before {
+        bail!("'{user}' is not paired");
+    }
+    save_state(&file, &state);
+    Ok(format!("Revoked pairing for {user}"))
+}
+
+pub fn pairing_clear(paths: &Paths) -> Result<String> {
+    let file = paths.channels_file();
+    let mut state = load_state(&file);
+    let pending = state.pairing.len();
+    state.pairing.clear();
+    save_state(&file, &state);
+    Ok(format!("Cleared {pending} pending pairing code(s)"))
+}
+
 /// Registers the slash-command menu via setMyCommands. Telegram
 /// rejects hyphens and argument-taking commands are skipped (picking a
 /// menu item sends only `/name`), so entries are sanitized + validated.
@@ -1352,12 +1429,22 @@ struct LiveEdit {
     api: String,
     chat_id: String,
     thread_id: Option<i64>,
-    #[allow(dead_code)]
-    parse_mode: String,
+    /// `sendMessageDraft` is private-chat only; auto/draft modes try it
+    /// first and fall back to sendMessage+edit when it is rejected.
+    use_draft: bool,
+    draft_id: String,
+    draft_ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
     message_id: std::sync::Arc<std::sync::atomic::AtomicI64>,
     buffer: std::sync::Mutex<String>,
     rendered_len: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     last_edit: std::sync::Mutex<std::time::Instant>,
+    sent_draft: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Streaming strategy: private chats may use native drafts in auto/draft
+/// mode; groups and topics always use progressive edits.
+fn stream_uses_draft(transport: &str, is_private: bool) -> bool {
+    matches!(transport, "auto" | "draft") && is_private
 }
 
 impl LiveEdit {
@@ -1366,18 +1453,22 @@ impl LiveEdit {
         api: String,
         chat_id: String,
         thread_id: Option<i64>,
-        parse_mode: String,
+        transport: &str,
+        is_private: bool,
     ) -> Arc<Self> {
         Arc::new(Self {
             client,
             api,
             chat_id,
             thread_id,
-            parse_mode,
+            use_draft: stream_uses_draft(transport, is_private),
+            draft_id: crate::util::new_id("draft"),
+            draft_ok: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             message_id: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
             buffer: std::sync::Mutex::new(String::new()),
             rendered_len: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             last_edit: std::sync::Mutex::new(std::time::Instant::now()),
+            sent_draft: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -1388,15 +1479,31 @@ impl LiveEdit {
         if let Ok(mut buf) = self.buffer.lock() {
             buf.push_str(delta);
         }
+        self.flush(false);
+    }
+
+    /// Appends a progress line (`/tool …`) to the streamed placeholder.
+    fn push_note(&self, note: &str) {
+        if let Ok(mut buf) = self.buffer.lock() {
+            if !buf.ends_with('\n') && !buf.is_empty() {
+                buf.push('\n');
+            }
+            buf.push_str(note);
+            buf.push('\n');
+        }
+        self.flush(true);
+    }
+
+    fn flush(&self, force: bool) {
+        use std::sync::atomic::Ordering;
         let now = std::time::Instant::now();
-        let should_edit = {
+        let should_edit = force || {
             let last = self.last_edit.lock().map(|t| *t).unwrap_or(now);
             now.duration_since(last) >= Duration::from_millis(1200)
         };
         if !should_edit {
             return;
         }
-        // Stream edits stay cheap: plain text until the final render.
         let text = self
             .buffer
             .lock()
@@ -1405,10 +1512,7 @@ impl LiveEdit {
         if text.trim().is_empty() {
             return;
         }
-        let sent = {
-            use std::sync::atomic::Ordering;
-            self.rendered_len.load(Ordering::Relaxed)
-        };
+        let sent = self.rendered_len.load(Ordering::Relaxed);
         let rendered = text.chars().count();
         if rendered <= sent {
             return;
@@ -1420,10 +1524,37 @@ impl LiveEdit {
         let api = self.api.clone();
         let chat_id = self.chat_id.clone();
         let thread_id = self.thread_id;
-        let existing = self.message_id.load(std::sync::atomic::Ordering::Relaxed);
+        let draft_id = self.draft_id.clone();
+        let use_draft = self.use_draft && self.draft_ok.load(Ordering::Relaxed);
+        let draft_ok = self.draft_ok.clone();
+        let sent_draft = self.sent_draft.clone();
+        let existing = self.message_id.load(Ordering::Relaxed);
         let message_id = self.message_id.clone();
         let rendered_len = self.rendered_len.clone();
         tokio::spawn(async move {
+            if use_draft {
+                let mut body = json!({
+                    "chat_id": chat_id,
+                    "draft_id": draft_id,
+                    "text": text,
+                });
+                if let Some(thread) = thread_id {
+                    body["message_thread_id"] = json!(thread);
+                }
+                match telegram_api_json(&client, &api, "sendMessageDraft", body).await {
+                    Ok(_) => {
+                        sent_draft.store(true, Ordering::Relaxed);
+                        rendered_len.store(rendered, Ordering::Relaxed);
+                        return;
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "telegram: sendMessageDraft unsupported ({err}); falling back to edits"
+                        );
+                        draft_ok.store(false, Ordering::Relaxed);
+                    }
+                }
+            }
             if existing == 0 {
                 let mut body = json!({"chat_id": chat_id, "text": text});
                 if let Some(thread) = thread_id {
@@ -1431,21 +1562,25 @@ impl LiveEdit {
                 }
                 if let Ok(value) = telegram_api_json(&client, &api, "sendMessage", body).await {
                     if let Some(mid) = value.pointer("/result/message_id").and_then(Value::as_i64) {
-                        message_id.store(mid, std::sync::atomic::Ordering::Relaxed);
+                        message_id.store(mid, Ordering::Relaxed);
                     }
                 }
             } else {
                 let body = json!({"chat_id": chat_id, "message_id": existing, "text": text});
                 let _ = telegram_api_json(&client, &api, "editMessageText", body).await;
             }
-            rendered_len.store(rendered, std::sync::atomic::Ordering::Relaxed);
+            rendered_len.store(rendered, Ordering::Relaxed);
         });
     }
 
     /// Removes the streaming placeholder so the final formatted reply
-    /// is not duplicated. Best effort.
+    /// is not duplicated. A draft is replaced by the final message, so
+    /// nothing is deleted in that mode.
     async fn discard(&self) {
         use std::sync::atomic::Ordering;
+        if self.sent_draft.load(Ordering::Relaxed) {
+            return;
+        }
         let existing = self.message_id.load(Ordering::Relaxed);
         if existing == 0 {
             return;
@@ -1453,6 +1588,12 @@ impl LiveEdit {
         let body = json!({"chat_id": self.chat_id, "message_id": existing});
         let _ = telegram_api_json(&self.client, &self.api, "deleteMessage", body).await;
         self.message_id.store(0, Ordering::Relaxed);
+    }
+
+    /// True when a native draft carried the stream (the final message
+    /// must still be sent so the answer persists).
+    fn used_draft(&self) -> bool {
+        self.sent_draft.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -1465,11 +1606,23 @@ impl crate::agent::AgentCallbacks for LiveCallbacks {
         self.live.push(text);
     }
     fn on_assistant_text(&self, _text: &str) {}
+    fn on_tool_start(&self, _call_id: &str, name: &str, _args: &str) {
+        self.live.push_note(&format!("\u{23f3} {name} \u{2026}"));
+    }
+    fn on_tool_result(&self, _call_id: &str, name: &str, _output: &str, is_error: bool) {
+        let mark = if is_error { "\u{2717}" } else { "\u{2713}" };
+        self.live.push_note(&format!("{mark} {name}"));
+    }
 }
 
 /// True when the streamed placeholder already equals the final answer
 /// (so the formatted final send would duplicate it).
 fn streaming_matches_final(live: &Arc<LiveEdit>, outcome: &Result<String>) -> bool {
+    // A draft is a transient placeholder: the final answer must still be
+    // sent as a real message.
+    if live.used_draft() {
+        return false;
+    }
     let Ok(reply) = outcome else {
         return false;
     };
@@ -1605,13 +1758,19 @@ async fn handle_telegram_update(
         .telegram_streaming
         .trim()
         .to_ascii_lowercase();
+    let is_private = message
+        .pointer("/chat/type")
+        .and_then(Value::as_str)
+        .map(|kind| kind == "private")
+        .unwrap_or(false);
     let live = if matches!(streaming.as_str(), "auto" | "draft" | "edit") {
         Some(LiveEdit::new(
             client.clone(),
             api.to_string(),
             chat_id.clone(),
             thread_id,
-            streaming.clone(),
+            &streaming,
+            is_private,
         ))
     } else {
         None
@@ -1899,6 +2058,83 @@ async fn resolve_telegram_text(
                 None
             }
         };
+    }
+
+    if let Some(sticker) = message.get("sticker") {
+        let emoji = sticker
+            .get("emoji")
+            .and_then(Value::as_str)
+            .unwrap_or("\u{1f642}");
+        let set_name = sticker.get("set_name").and_then(Value::as_str);
+        let unique_id = sticker
+            .get("file_unique_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let file_id = sticker
+            .get("file_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let animated = sticker
+            .get("is_animated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || sticker
+                .get("is_video")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let mut cache = crate::stickers::StickerCache::load(&runtime.paths);
+        if let Some(hit) = cache.get(&unique_id) {
+            return Some((
+                crate::stickers::build_sticker_injection(
+                    &hit.description,
+                    &hit.emoji,
+                    hit.set_name.as_deref(),
+                ),
+                false,
+            ));
+        }
+        if animated || file_id.is_empty() {
+            return Some((
+                crate::stickers::sticker_placeholder(emoji, "animated"),
+                false,
+            ));
+        }
+        let bytes = match download_telegram_file(client, api, token, &file_id).await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                eprintln!("telegram: sticker download failed: {err:#}");
+                return Some((crate::stickers::sticker_placeholder(emoji, "static"), false));
+            }
+        };
+        let prompt = "Describe this chat sticker in one or two sentences. Include any text on it verbatim.                       No preamble.";
+        match crate::tools::media::describe_image_bytes(&runtime.cfg, &bytes, "image/webp", prompt)
+            .await
+        {
+            Ok(description) => {
+                cache.insert(&unique_id, &description, emoji, set_name);
+                return Some((
+                    crate::stickers::build_sticker_injection(&description, emoji, set_name),
+                    false,
+                ));
+            }
+            Err(err) => {
+                eprintln!("telegram: sticker description failed: {err:#}");
+                if let Ok(path) =
+                    save_incoming(runtime, &format!("sticker-{update_id}.webp"), &bytes)
+                {
+                    return Some((
+                        format!(
+                            "[Sticker saved at {} — no description available; the user reacted with it (emoji: {emoji})]",
+                            path.display()
+                        ),
+                        false,
+                    ));
+                }
+                return Some((crate::stickers::sticker_placeholder(emoji, "static"), false));
+            }
+        }
     }
 
     if let Some(file_id) = message.pointer("/document/file_id").and_then(Value::as_str) {
@@ -4250,6 +4486,16 @@ mod tests {
     }
 
     #[test]
+    fn draft_strategy_matrix() {
+        assert!(stream_uses_draft("auto", true));
+        assert!(stream_uses_draft("draft", true));
+        assert!(!stream_uses_draft("auto", false));
+        assert!(!stream_uses_draft("draft", false));
+        assert!(!stream_uses_draft("edit", true));
+        assert!(!stream_uses_draft("off", true));
+    }
+
+    #[test]
     fn live_edit_buffers_and_compares_final() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -4261,7 +4507,8 @@ mod tests {
                 "http://127.0.0.1:1/botTEST".into(),
                 "42".into(),
                 None,
-                "edit".into(),
+                "edit",
+                true,
             );
             live.push("hello ");
             live.push("world");
@@ -4277,6 +4524,36 @@ mod tests {
             ));
             assert!(!streaming_matches_final(&live, &Err(anyhow::anyhow!("x"))));
         });
+    }
+
+    #[test]
+    fn pairing_administration_roundtrip() {
+        let home = tempfile::TempDir::new().unwrap();
+        let paths = crate::paths::Paths::discover(Some(home.path().to_path_buf()), None).unwrap();
+        // Seed a pending code as offer_pairing would.
+        let mut state = ChannelState::default();
+        state.pairing.insert(
+            "777".into(),
+            PairingEntry {
+                user_id: "777".into(),
+                platform: "telegram".into(),
+                code: "abcd1234".into(),
+                expires_at: (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
+            },
+        );
+        save_state(&paths.channels_file(), &state);
+
+        let listing = pairing_list(&paths).unwrap();
+        assert!(listing.contains("abcd1234"), "{listing}");
+        let approved = pairing_approve(&paths, "abcd1234").unwrap();
+        assert!(approved.contains("telegram:777"), "{approved}");
+        let after = pairing_list(&paths).unwrap();
+        assert!(after.contains("telegram:777"), "{after}");
+        assert!(!after.contains("abcd1234"), "{after}");
+        let revoked = pairing_revoke(&paths, "777").unwrap();
+        assert!(revoked.contains("777"));
+        let cleared = pairing_clear(&paths).unwrap();
+        assert!(cleared.contains("0"), "{cleared}");
     }
 
     #[test]

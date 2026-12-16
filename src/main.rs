@@ -345,9 +345,26 @@ enum ClawCmd {
 }
 
 #[derive(Subcommand, Debug, Clone)]
+enum PairingCmd {
+    /// List paired users and pending codes.
+    List,
+    /// Approve a pending code (issued to an unauthorized DM).
+    Approve { code: String },
+    /// Revoke a paired user (id, or platform:id).
+    Revoke { user: String },
+    /// Clear every pending code.
+    Clear,
+}
+
+#[derive(Subcommand, Debug, Clone)]
 enum ChannelsCmd {
     /// Report configured channels and which credential env vars are set.
     Status,
+    /// Manage DM pairing for channels (list, approve, revoke, clear).
+    Pairing {
+        #[command(subcommand)]
+        cmd: PairingCmd,
+    },
     /// Telegram bot loop: long polling, or webhook mode when
     /// channels.telegram_webhook_url is set.
     Telegram {
@@ -2448,6 +2465,16 @@ async fn cmd_channels(cfg: &Config, paths: &Paths, cmd: ChannelsCmd) -> Result<(
             } else {
                 d_agent::channels::run_telegram(cfg.clone(), paths.clone(), token).await
             }
+        }
+        ChannelsCmd::Pairing { cmd } => {
+            let output = match cmd {
+                PairingCmd::List => d_agent::channels::pairing_list(paths)?,
+                PairingCmd::Approve { code } => d_agent::channels::pairing_approve(paths, &code)?,
+                PairingCmd::Revoke { user } => d_agent::channels::pairing_revoke(paths, &user)?,
+                PairingCmd::Clear => d_agent::channels::pairing_clear(paths)?,
+            };
+            println!("{output}");
+            Ok(())
         }
         ChannelsCmd::Discord => {
             let var = cfg.channels.discord_token_env.clone();

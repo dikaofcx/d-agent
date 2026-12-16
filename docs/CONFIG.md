@@ -172,6 +172,7 @@ writer against the next user message.
 | Field | Default | Notes |
 | --- | --- | --- |
 | `enabled` | `true` | master switch; disabled hooks are skipped |
+| `gateway_start` | `[]` | run once when the gateway or a channel surface starts |
 | `session_start` | `[]` | run when a new or resumed session is created |
 | `turn_end` | `[]` | run after every completed turn |
 | `session_end` | `[]` | run when a CLI, TUI or gateway session exits |
@@ -290,6 +291,12 @@ call the active provider's OpenAI-compatible endpoints.
 | `telegram_webhook_url` | `""` | public HTTPS URL for webhook mode (needs the secret env) |
 | `telegram_webhook_port` | `8443` | local bind port in webhook mode |
 | `telegram_webhook_secret_env` | `"TELEGRAM_WEBHOOK_SECRET"` | env var with the secret header value |
+
+Stickers from static Telegram sticker packs are described once by the
+vision model and cached in `sticker_cache.json` (keyed by
+`file_unique_id`); later sightings inject the cached description.
+Animated/video stickers inject an emoji placeholder. Manage approvals
+with `d-agent channels pairing list|approve <code>|revoke <user>|clear`.
 | `discord_token_env` | `"DISCORD_BOT_TOKEN"` | env var for `d-agent channels discord` |
 | `discord_allowed_users` | `[]` | Discord user ids allowed to drive the bot |
 | `slack_app_token_env` | `"SLACK_APP_TOKEN"` | env var for the Socket Mode app token (`xapp-...`) |
