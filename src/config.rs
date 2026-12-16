@@ -720,6 +720,13 @@ pub struct ChannelsConfig {
     pub telegram_rich_messages: bool,
     /// Max commands registered with setMyCommands (Telegram cap 100).
     pub telegram_max_commands: usize,
+    /// Bot API base override (local Bot API server or test double).
+    /// Empty = `D_AGENT_TELEGRAM_API` or the public API.
+    pub telegram_api_base: String,
+    /// Groups only answer when the bot is @mentioned or replied to.
+    pub telegram_require_mention: bool,
+    /// Cached bot username (filled from getMe when empty).
+    pub telegram_bot_username: String,
     /// DM pairing for allowlisted bots: unauthorized DMs get a code an
     /// admin approves with /pair <code> (or the pairing CLI).
     pub telegram_pairing: bool,
@@ -782,6 +789,9 @@ impl Default for ChannelsConfig {
             telegram_reply_to_mode: "off".into(),
             telegram_rich_messages: false,
             telegram_max_commands: 60,
+            telegram_api_base: String::new(),
+            telegram_require_mention: false,
+            telegram_bot_username: String::new(),
             telegram_pairing: false,
             telegram_webhook_url: String::new(),
             telegram_webhook_port: 8443,

@@ -287,6 +287,9 @@ call the active provider's OpenAI-compatible endpoints.
 | `telegram_reply_to_mode` | `"off"` | `off`, `first`, `all` |
 | `telegram_rich_messages` | `false` | try `sendRichMessage` for tables/task lists, falling back to HTML |
 | `telegram_max_commands` | `60` | commands registered via setMyCommands (cap 100) |
+| `telegram_require_mention` | `false` | groups only answer when the bot is @mentioned or replied to |
+| `telegram_bot_username` | `""` | cached bot username (filled from getMe when empty) |
+| `telegram_api_base` | `""` | Bot API base override for local servers/tests |
 | `telegram_pairing` | `false` | DM pairing codes for unauthorized users (admin `/pair`) |
 | `telegram_webhook_url` | `""` | public HTTPS URL for webhook mode (needs the secret env) |
 | `telegram_webhook_port` | `8443` | local bind port in webhook mode |

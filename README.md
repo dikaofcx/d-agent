@@ -101,7 +101,7 @@ JSON (`dagent.json`) — not a Python file, not a pile of vendor-specific enviro
 | Skills | Progressive disclosure, `SKILL.md`, support files, create/patch/delete, ranking, read-before-write |
 | Learning | Correction/complex/skill-use/interval triggers, restricted reviewer, journal and insights |
 | Sessions | SQLite persistence, FTS5 search (with LIKE fallback), resume, delete, cross-session recall |
-| Tools | Shell, background processes, file read/write/patch, glob/grep, web fetch/search, todos, delegation, memory, skills, sessions |
+| Tools | Shell, background processes, file read/write/patch, glob/grep, web fetch/search, outbound `send_message`, browser, media (vision/image/audio), todos, delegation, memory, skills, sessions |
 | Providers | OpenAI-compatible + Anthropic Messages + native Gemini, generic auth styles, headers, env or literal keys |
 | Media | `vision`, `generate_image`, `transcribe_audio`, `speak_text` tools against the active provider endpoint |
 | Channels | Telegram long-poll and a generic HTTP webhook driving the same agent loop (`d-agent channels`) |

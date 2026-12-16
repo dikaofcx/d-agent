@@ -118,6 +118,11 @@
   placeholder, and `channels pairing list|approve|revoke|clear` for DM
   approvals. Gateway writes `gateway_state.json` and fires
   `hooks.gateway_start` on startup; channels gained the same hook.
+- `send_message` tool (agent can post to `telegram:<chat_id>` or a
+  webhook with the same HTML rendering/chunking), group
+  `telegram_require_mention` gate (getMe username, @mention or
+  reply-to-bot), and `channels.telegram_api_base` for local Bot API
+  servers/tests.
 - Queue-clearing follow-ups: `d-agent docs search` over embedded docs,
   a cached repo symbol map (`symbols` tool + `d-agent symbols` CLI),
   session token/cost budgets (`limits.max_tokens_per_session`,

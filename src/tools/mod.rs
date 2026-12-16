@@ -17,6 +17,7 @@ pub mod memory_tool;
 pub mod notify;
 pub mod process;
 pub mod search;
+pub mod send_message;
 pub mod session_search;
 pub mod skills_tool;
 pub mod terminal;
@@ -236,6 +237,7 @@ impl ToolRegistry {
         registry.add(Arc::new(web::WebFetchTool));
         registry.add(Arc::new(web::WebSearchTool));
         registry.add(Arc::new(web::DownloadFileTool));
+        registry.add(Arc::new(send_message::SendMessageTool));
         registry.add(Arc::new(browser::BrowserTool::new()));
         // Media (vision / image / audio) against the active provider.
         registry.add(Arc::new(media::VisionTool));

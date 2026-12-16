@@ -1338,6 +1338,53 @@ pub fn pairing_clear(paths: &Paths) -> Result<String> {
     Ok(format!("Cleared {pending} pending pairing code(s)"))
 }
 
+/// Groups configured with `telegram_require_mention` only answer when the
+/// bot is @mentioned or the message replies to one of its messages.
+fn group_message_ignored(message: &Value, require_mention: bool, bot_username: &str) -> bool {
+    if !require_mention || bot_username.is_empty() {
+        return false;
+    }
+    let chat_type = message
+        .pointer("/chat/type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if chat_type == "private" {
+        return false;
+    }
+    let text = message
+        .get("text")
+        .or_else(|| message.get("caption"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if text.contains(&format!("@{}", bot_username.to_ascii_lowercase())) {
+        return false;
+    }
+    let reply_to_bot = message
+        .pointer("/reply_to_message/from/is_bot")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    !reply_to_bot
+}
+
+/// Resolves the bot username (`getMe`), preferring the configured value.
+async fn fetch_bot_username(client: &reqwest::Client, api: &str, configured: &str) -> String {
+    if !configured.trim().is_empty() {
+        return configured.trim().to_string();
+    }
+    match telegram_api_json(client, api, "getMe", json!({})).await {
+        Ok(value) => value
+            .pointer("/result/username")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        Err(err) => {
+            eprintln!("telegram: getMe failed ({err}); mention checks disabled");
+            String::new()
+        }
+    }
+}
+
 /// Registers the slash-command menu via setMyCommands. Telegram
 /// rejects hyphens and argument-taking commands are skipped (picking a
 /// menu item sends only `/name`), so entries are sanitized + validated.
@@ -1634,13 +1681,18 @@ fn streaming_matches_final(live: &Arc<LiveEdit>, outcome: &Result<String>) -> bo
     !buffered.is_empty() && buffered == reply.trim()
 }
 
-/// Bot API base. `D_AGENT_TELEGRAM_API` points the channel at a local
-/// Bot API server (or a test double); default is the public API.
-fn telegram_api_base(token: &str) -> String {
-    let base = std::env::var("D_AGENT_TELEGRAM_API")
-        .ok()
-        .map(|v| v.trim().trim_end_matches('/').to_string())
+/// Bot API base. Precedence: `channels.telegram_api_base`, then
+/// `D_AGENT_TELEGRAM_API` (local Bot API server or test double), then
+/// the public API.
+fn telegram_api_base_with(cfg: &crate::config::ChannelsConfig, token: &str) -> String {
+    let base = Some(cfg.telegram_api_base.trim().to_string())
         .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::env::var("D_AGENT_TELEGRAM_API")
+                .ok()
+                .map(|v| v.trim().trim_end_matches('/').to_string())
+                .filter(|v| !v.is_empty())
+        })
         .unwrap_or_else(|| "https://api.telegram.org".to_string());
     // Include the /bot{token} suffix here: callers append method names.
     format!("{base}/bot{token}")
@@ -1668,7 +1720,12 @@ async fn handle_telegram_update(
     allowed: &mut Vec<String>,
     guest_mode: bool,
     pairing_enabled: bool,
+    require_mention: bool,
+    bot_username: &str,
 ) {
+    if group_message_ignored(message, require_mention, bot_username) {
+        return;
+    }
     let chat_id = message
         .pointer("/chat/id")
         .and_then(Value::as_i64)
@@ -1839,9 +1896,12 @@ pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()
     let mut allowed: Vec<String> = cfg.channels.telegram_allowed_chats.clone();
     let guest_mode = cfg.channels.telegram_guest_mode;
     let pairing_enabled = cfg.channels.telegram_pairing;
+    let require_mention = cfg.channels.telegram_require_mention;
+    let bot_username = cfg.channels.telegram_bot_username.clone();
     let runtime = ChannelRuntime::new(cfg, paths);
     let client = http_client()?;
-    let api = telegram_api_base(&token);
+    let api = telegram_api_base_with(&runtime.cfg.channels, &token);
+    let bot_username = fetch_bot_username(&client, &api, &bot_username).await;
     register_telegram_commands(&client, &api, &runtime.cfg.channels).await;
     create_pending_topics(&runtime, &client, &api).await;
     loop {
@@ -1901,6 +1961,8 @@ pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()
                 &mut allowed,
                 guest_mode,
                 pairing_enabled,
+                require_mention,
+                &bot_username,
             )
             .await;
         }
@@ -2310,7 +2372,7 @@ fn needs_rich_message(text: &str) -> bool {
 }
 
 /// Converts the Markdown subset models actually emit into Telegram HTML.
-fn markdown_to_telegram_html(md: &str) -> String {
+pub(crate) fn markdown_to_telegram_html(md: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut lines = md.lines().peekable();
     let mut in_fence = false;
@@ -2412,7 +2474,7 @@ fn markdown_to_telegram_html(md: &str) -> String {
 /// Splits rendered HTML into <= limit-char chunks at whitespace
 /// boundaries (never mid-char; tags/entities only break at the edges,
 /// and senders re-try as plain text on parse errors anyway).
-fn chunk_telegram_html(html: &str, limit: usize) -> Vec<String> {
+pub(crate) fn chunk_telegram_html(html: &str, limit: usize) -> Vec<String> {
     if html.len() <= limit {
         return vec![html.to_string()];
     }
@@ -4159,6 +4221,8 @@ struct TelegramWebhookState {
     allowed: Arc<Mutex<Vec<String>>>,
     guest_mode: bool,
     pairing_enabled: bool,
+    require_mention: bool,
+    bot_username: String,
 }
 
 /// Telegram webhook mode (cloud deployments): registers the URL with
@@ -4172,7 +4236,7 @@ pub async fn run_telegram_webhook(
 ) -> Result<()> {
     let runtime = Arc::new(ChannelRuntime::new(cfg, paths));
     let client = http_client()?;
-    let api = telegram_api_base(&token);
+    let api = telegram_api_base_with(&runtime.cfg.channels, &token);
     register_telegram_commands(&client, &api, &runtime.cfg.channels).await;
     let body = json!({
         "url": options.public_url,
@@ -4187,12 +4251,16 @@ pub async fn run_telegram_webhook(
         "telegram: webhook registered -> {} (listening on :{})",
         options.public_url, options.port
     );
+    let bot_username =
+        fetch_bot_username(&client, &api, &runtime.cfg.channels.telegram_bot_username).await;
     let state = TelegramWebhookState {
         allowed: Arc::new(Mutex::new(
             runtime.cfg.channels.telegram_allowed_chats.clone(),
         )),
         guest_mode: runtime.cfg.channels.telegram_guest_mode,
         pairing_enabled: runtime.cfg.channels.telegram_pairing,
+        require_mention: runtime.cfg.channels.telegram_require_mention,
+        bot_username,
         runtime,
         client,
         api,
@@ -4239,6 +4307,8 @@ async fn telegram_webhook_handler(
         &mut allowed,
         state.guest_mode,
         state.pairing_enabled,
+        state.require_mention,
+        &state.bot_username,
     )
     .await;
     {
@@ -4554,6 +4624,33 @@ mod tests {
         assert!(revoked.contains("777"));
         let cleared = pairing_clear(&paths).unwrap();
         assert!(cleared.contains("0"), "{cleared}");
+    }
+
+    #[test]
+    fn mention_gate_for_groups() {
+        let group = json!({
+            "chat": {"id": -100, "type": "supergroup"},
+            "text": "hello there"
+        });
+        let mentioned = json!({
+            "chat": {"id": -100, "type": "supergroup"},
+            "text": "hey @DikaBot ping"
+        });
+        let reply = json!({
+            "chat": {"id": -100, "type": "supergroup"},
+            "text": "and then?",
+            "reply_to_message": {"from": {"is_bot": true}}
+        });
+        let dm = json!({
+            "chat": {"id": 5, "type": "private"},
+            "text": "hello"
+        });
+        assert!(group_message_ignored(&group, true, "DikaBot"));
+        assert!(!group_message_ignored(&mentioned, true, "DikaBot"));
+        assert!(!group_message_ignored(&reply, true, "DikaBot"));
+        assert!(!group_message_ignored(&dm, true, "DikaBot"));
+        assert!(!group_message_ignored(&group, false, "DikaBot"));
+        assert!(!group_message_ignored(&group, true, ""));
     }
 
     #[test]
