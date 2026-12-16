@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.15.0 — 2026-12-16
+
+### Added
+
+- TUI status bar: model (truncated), estimated context use against the
+  provider window with green/yellow/orange/red thresholds, cumulative
+  session tokens, estimated cost when `limits.price_usd_per_mtok` is
+  set, elapsed time and a `YOLO` badge. Context and token counts refresh
+  after every turn, compaction or review.
+- `send_photo` tool: post a local image (png/jpg/webp/gif ≤10 MiB) to a
+  Telegram chat with an optional caption; approval-gated, multipart,
+  covered by a fake Bot API test.
+- Every channel surface (Telegram poll/webhook, Discord, Slack,
+  WhatsApp, email, generic webhook) fires the `hooks.gateway_start`
+  event with its platform name.
+- Telegram `/approve` as an alias of `/yolo` (admin-gated), and approval
+  denials in the terminal/process tools now name the way to allow the
+  command (`/yolo on` in chat, `--yolo` in the CLI).
+
+### Fixed
+
+- Hardened the Windows process test (poll exit status up to 10s) so CI
+  stops flagging a slow reaper as a failure.
+
 ## 0.14.1 — 2026-12-16
 
 ### Fixed

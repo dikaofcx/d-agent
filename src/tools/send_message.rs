@@ -8,7 +8,7 @@
 
 use super::{object_schema, Tool, ToolContext, ToolResult};
 use crate::message::ToolSchema;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -86,6 +86,171 @@ impl SendMessageTool {
                 "unknown target '{target}' (use telegram:<chat_id> or webhook:<https URL>)"
             ))
         }
+    }
+}
+
+pub struct SendPhotoTool;
+
+#[async_trait]
+impl Tool for SendPhotoTool {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema::new(
+            "send_photo",
+            "Send a local image file to a Telegram chat as a photo. target is \
+             `telegram:<chat_id>`; caption is optional plain text. Asks for approval and \
+             refuses files above 10 MiB (Telegram's photo limit).",
+            object_schema(
+                json!({
+                    "target": {"type": "string", "description": "telegram:<chat_id>."},
+                    "path": {"type": "string", "description": "Local image file (png/jpg)."},
+                    "caption": {"type": "string", "description": "Optional caption."}
+                }),
+                &["target", "path"],
+            ),
+        )
+    }
+
+    fn toolset(&self) -> &'static str {
+        "web"
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
+        match self.run(&args, ctx).await {
+            Ok(out) => ToolResult::ok(out),
+            Err(err) => ToolResult::error(format!("{err:#}")),
+        }
+    }
+}
+
+const PHOTO_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+impl SendPhotoTool {
+    async fn run(&self, args: &Value, ctx: &ToolContext) -> Result<String> {
+        let target = args
+            .get("target")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| anyhow!("target is required"))?;
+        let raw_path = args
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| anyhow!("path is required"))?;
+        let chat_id = target
+            .strip_prefix("telegram:")
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| anyhow!("target must be telegram:<chat_id>"))?;
+        let path = super::resolve_path(&ctx.cwd, raw_path)?;
+        let meta = std::fs::metadata(&path).with_context(|| format!("stat {}", path.display()))?;
+        if meta.len() > PHOTO_MAX_BYTES {
+            return Err(anyhow!(
+                "{} is {} bytes; Telegram photos cap at 10 MiB",
+                path.display(),
+                meta.len()
+            ));
+        }
+        if !ctx.approve(&format!(
+            "Send {} to Telegram chat {chat_id}?",
+            path.display()
+        )) {
+            return Err(anyhow!(
+                "photo rejected by approval policy (chat: send /yolo on to auto-approve)"
+            ));
+        }
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let var = &ctx.cfg.channels.telegram_token_env;
+        let token = std::env::var(var)
+            .ok()
+            .filter(|t| !t.trim().is_empty())
+            .ok_or_else(|| anyhow!("no Telegram token in env var {var}"))?;
+        let base = Some(ctx.cfg.channels.telegram_api_base.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                std::env::var("D_AGENT_TELEGRAM_API")
+                    .ok()
+                    .map(|v| v.trim().trim_end_matches('/').to_string())
+                    .filter(|v| !v.is_empty())
+            })
+            .unwrap_or_else(|| "https://api.telegram.org".to_string());
+        let api = format!("{base}/bot{token}");
+        let boundary = format!("dagent{}", crate::util::new_id("b"));
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("photo.png");
+        let mut body: Vec<u8> = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n"
+            )
+            .as_bytes(),
+        );
+        if let Some(caption) = args.get("caption").and_then(Value::as_str) {
+            if !caption.trim().is_empty() {
+                body.extend_from_slice(
+                    format!(
+                        "--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n{}\r\n",
+                        caption.trim()
+                    )
+                    .as_bytes(),
+                );
+            }
+        }
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"{file_name}\"\r\nContent-Type: {}\r\n\r\n",
+                mime_for_path(&path)
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .user_agent(format!("d-agent/{}", crate::VERSION))
+            .build()?;
+        let resp = client
+            .post(format!("{api}/sendPhoto"))
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| anyhow!("Telegram sendPhoto failed: {e}"))?;
+        let status = resp.status();
+        let value: Value = resp.json().await.unwrap_or(Value::Null);
+        if value.get("ok").and_then(Value::as_bool) != Some(true) {
+            let description = value
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error");
+            return Err(anyhow!("Telegram returned HTTP {status}: {description}"));
+        }
+        Ok(format!(
+            "Sent {} ({} bytes) to Telegram chat {chat_id}.",
+            path.display(),
+            bytes.len()
+        ))
+    }
+}
+
+fn mime_for_path(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => "image/jpeg",
     }
 }
 
@@ -221,6 +386,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn send_photo_posts_multipart_to_a_fake_api() {
+        use axum::{routing::post, Json, Router};
+        let seen: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let app = Router::new().route(
+            "/{*path}",
+            post(move |body: axum::body::Bytes| {
+                let sink = sink.clone();
+                async move {
+                    sink.lock().unwrap().push(body.to_vec());
+                    Json(json!({"ok": true, "result": {"message_id": 9}}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        std::env::set_var("D_AGENT_TEST_TG_TOKEN_PHOTO", "TEST:TOKEN");
+        let (home, mut ctx) = context().await;
+        let mut cfg = (*ctx.cfg).clone();
+        cfg.channels.telegram_token_env = "D_AGENT_TEST_TG_TOKEN_PHOTO".into();
+        cfg.channels.telegram_api_base = format!("http://{addr}");
+        cfg.security.approval_mode = crate::config::ApprovalMode::Never;
+        ctx.cfg = Arc::new(cfg);
+        let image = home.path().join("shot.png");
+        std::fs::write(&image, b"\x89PNG\r\n\x1a\nfake").unwrap();
+
+        let out = SendPhotoTool
+            .run(
+                &json!({"target": "telegram:424242", "path": image, "caption": "screenshot"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("Sent"), "{out}");
+        {
+            let calls = seen.lock().unwrap();
+            let body = calls.first().expect("one sendPhoto call");
+            let text = String::from_utf8_lossy(body);
+            assert!(text.contains("name=\"chat_id\""), "{text}");
+            assert!(text.contains("424242"), "{text}");
+            assert!(
+                text.contains("name=\"photo\"; filename=\"shot.png\""),
+                "{text}"
+            );
+            assert!(text.contains("screenshot"), "{text}");
+        }
+        std::env::remove_var("D_AGENT_TEST_TG_TOKEN_PHOTO");
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn telegram_send_renders_html_against_a_fake_api() {
         use axum::{routing::post, Json, Router};
         let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
@@ -239,10 +457,10 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        std::env::set_var("D_AGENT_TEST_TG_TOKEN", "TEST:TOKEN");
+        std::env::set_var("D_AGENT_TEST_TG_TOKEN_HTML", "TEST:TOKEN");
         let (_home, mut ctx) = context().await;
         let mut cfg = (*ctx.cfg).clone();
-        cfg.channels.telegram_token_env = "D_AGENT_TEST_TG_TOKEN".into();
+        cfg.channels.telegram_token_env = "D_AGENT_TEST_TG_TOKEN_HTML".into();
         cfg.channels.telegram_api_base = format!("http://{addr}");
         cfg.security.approval_mode = crate::config::ApprovalMode::Never;
         ctx.cfg = Arc::new(cfg);
@@ -264,7 +482,7 @@ mod tests {
             assert!(text.contains("<b>bold</b>"), "{text}");
             assert!(text.contains("<code>code</code>"), "{text}");
         }
-        std::env::remove_var("D_AGENT_TEST_TG_TOKEN");
+        std::env::remove_var("D_AGENT_TEST_TG_TOKEN_HTML");
         server.abort();
     }
 }

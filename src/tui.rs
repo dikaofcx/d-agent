@@ -106,6 +106,10 @@ struct TurnSummary {
     model: String,
     provider: String,
     empty: bool,
+    /// Estimated tokens in the live context when the turn finished.
+    context_tokens: usize,
+    /// Cumulative prompt + completion tokens for the session.
+    session_tokens: u64,
 }
 
 enum TuiEvent {
@@ -540,6 +544,12 @@ struct App {
     input_area: Rect,
     /// First visible input row, set during render for click mapping.
     input_scroll: usize,
+    /// Session wall clock for the status bar.
+    started_at: std::time::Instant,
+    /// Estimated tokens in the live context (updated after each turn).
+    context_tokens: usize,
+    /// Cumulative session tokens (updated after each turn).
+    session_tokens: u64,
 }
 
 /// Columns a character occupies in a terminal. Wide CJK and emoji take two,
@@ -764,6 +774,9 @@ pub async fn run(cfg: Config, paths: Paths, options: TuiOptions) -> Result<()> {
         transcript_cache: None,
         input_area: Rect::default(),
         input_scroll: 0,
+        started_at: std::time::Instant::now(),
+        context_tokens: 0,
+        session_tokens: 0,
     };
     app.push(
         EntryKind::Info,
@@ -1142,6 +1155,8 @@ impl App {
                         self.session_id = summary.session_id;
                         self.model = summary.model;
                         self.provider = summary.provider;
+                        self.context_tokens = summary.context_tokens;
+                        self.session_tokens = summary.session_tokens;
                         if summary.empty {
                             self.push(EntryKind::Error, "The model produced no final answer.");
                         }
@@ -1154,11 +1169,25 @@ impl App {
 }
 
 fn summarize(agent: &Agent, result: TurnResult) -> TurnSummary {
+    summarize_state(agent, result.text.trim().is_empty())
+}
+
+/// Builds a turn summary from the agent's live state (used by turn,
+/// compaction and review paths alike).
+fn summarize_state(agent: &Agent, empty: bool) -> TurnSummary {
+    let context_tokens =
+        crate::message::estimate_request_tokens(agent.system_prompt(), agent.history());
+    let session_tokens = SessionStore::open(&agent.paths().state_db())
+        .and_then(|store| store.usage_totals(agent.session_id()))
+        .map(|totals| totals.prompt_tokens + totals.completion_tokens)
+        .unwrap_or(0);
     TurnSummary {
         session_id: agent.session_id().to_string(),
         model: agent.model(),
         provider: agent.provider(),
-        empty: result.text.trim().is_empty(),
+        empty,
+        context_tokens,
+        session_tokens,
     }
 }
 
@@ -1726,12 +1755,7 @@ impl App {
                 Ok(false) => "Nothing to compact yet.".to_string(),
                 Err(err) => format!("Compact failed: {err:#}"),
             };
-            let summary = TurnSummary {
-                session_id: guard.session_id().to_string(),
-                model: guard.model(),
-                provider: guard.provider(),
-                empty: false,
-            };
+            let summary = summarize_state(&guard, false);
             let _ = tx.send(TuiEvent::Notice(text));
             let _ = tx.send(TuiEvent::TurnDone(Ok(summary)));
         }));
@@ -1754,15 +1778,80 @@ impl App {
                 Ok(outcome) => outcome.notice(),
                 Err(err) => format!("Review failed: {err:#}"),
             };
-            let summary = TurnSummary {
-                session_id: guard.session_id().to_string(),
-                model: guard.model(),
-                provider: guard.provider(),
-                empty: false,
-            };
+            let summary = summarize_state(&guard, false);
             let _ = tx.send(TuiEvent::Notice(text));
             let _ = tx.send(TuiEvent::TurnDone(Ok(summary)));
         }));
+    }
+}
+
+/// Context-usage colour thresholds, matching the transcript accent
+/// palette: green <50%, yellow 50-80%, orange 80-95%, red ≥95%.
+fn context_color(percent: u64) -> Color {
+    match percent {
+        0..=49 => Color::Green,
+        50..=79 => Color::Yellow,
+        80..=94 => Color::LightRed,
+        _ => Color::Red,
+    }
+}
+
+/// One-line status bar: model, context estimate/window, session tokens,
+/// estimated cost (when a price is configured), elapsed time and flags.
+#[allow(clippy::too_many_arguments)]
+fn status_bar_text(
+    provider: &str,
+    model: &str,
+    context_tokens: usize,
+    context_window: usize,
+    session_tokens: u64,
+    price_per_mtok: f64,
+    elapsed: std::time::Duration,
+    yolo: bool,
+) -> String {
+    const MAX_MODEL: usize = 26;
+    let model_label = if model.chars().count() > MAX_MODEL {
+        format!("{}…", model.chars().take(MAX_MODEL - 1).collect::<String>())
+    } else {
+        model.to_string()
+    };
+    let window = context_window.max(1);
+    let percent = ((context_tokens as f64 / window as f64) * 100.0).round() as u64;
+    let mut out = format!("{provider}/{model_label} · ctx {percent}%");
+    if context_tokens > 0 || context_window > 0 {
+        out.push_str(&format!(
+            " ({}/{})",
+            crate::util::truncate_chars(&format_tokens(context_tokens as u64), 8),
+            format_tokens(window as u64)
+        ));
+    }
+    if session_tokens > 0 {
+        out.push_str(&format!(" · {} tok", format_tokens(session_tokens)));
+    }
+    if price_per_mtok > 0.0 && session_tokens > 0 {
+        let cost = session_tokens as f64 / 1_000_000.0 * price_per_mtok;
+        out.push_str(&format!(" · ${cost:.4}"));
+    }
+    let secs = elapsed.as_secs();
+    out.push_str(&format!(
+        " · {:02}:{:02}:{:02}",
+        secs / 3600,
+        (secs / 60) % 60,
+        secs % 60
+    ));
+    if yolo {
+        out.push_str(" · YOLO");
+    }
+    out
+}
+
+fn format_tokens(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        format!("{:.1}m", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 1_000 {
+        format!("{:.1}k", tokens as f64 / 1_000.0)
+    } else {
+        tokens.to_string()
     }
 }
 
@@ -1798,6 +1887,7 @@ impl App {
                 Constraint::Length(3),
                 Constraint::Min(3),
                 Constraint::Length(popup_height),
+                Constraint::Length(1),
                 Constraint::Length(input_height),
                 Constraint::Length(1),
             ])
@@ -1808,8 +1898,9 @@ impl App {
         if popup_open {
             self.render_popup(frame, chunks[2], &matches);
         }
-        self.render_input(frame, chunks[3]);
-        self.render_footer(frame, chunks[4]);
+        self.render_status_bar(frame, chunks[3]);
+        self.render_input(frame, chunks[4]);
+        self.render_footer(frame, chunks[5]);
         if self.approval.is_some() {
             self.render_approval(frame);
         }
@@ -2025,6 +2116,34 @@ impl App {
         }
     }
 
+    fn render_status_bar(&self, frame: &mut Frame, area: Rect) {
+        let window = self.context_window();
+        let percent = ((self.context_tokens as f64 / window.max(1) as f64) * 100.0)
+            .round()
+            .clamp(0.0, 999.0) as u64;
+        let text = status_bar_text(
+            &self.provider,
+            &self.model,
+            self.context_tokens,
+            window,
+            self.session_tokens,
+            self.cfg.limits.price_usd_per_mtok,
+            self.started_at.elapsed(),
+            self.cfg.security.approval_mode == crate::config::ApprovalMode::Never,
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                text,
+                Style::default().fg(context_color(percent)),
+            ))),
+            area,
+        );
+    }
+
+    fn context_window(&self) -> usize {
+        self.cfg.context_window().max(8_000)
+    }
+
     fn render_footer(&self, frame: &mut Frame, area: Rect) {
         let hint = if self.approval.is_some() {
             "approval pending · y approve · n deny · Esc deny · Ctrl+C deny and cancel"
@@ -2103,6 +2222,38 @@ mod tests {
             approval_decision(key(KeyCode::Backspace, KeyModifiers::NONE)),
             None
         );
+    }
+
+    #[test]
+    fn status_bar_reports_context_and_flags() {
+        let text = status_bar_text(
+            "openrouter",
+            "meta/muse-ember-1.1:free-extra-long-name",
+            64_000,
+            128_000,
+            15_500,
+            2.0,
+            std::time::Duration::from_secs(3_723),
+            true,
+        );
+        assert!(
+            text.contains("openrouter/meta/muse-ember-1.1:free-…"),
+            "{text}"
+        );
+        assert!(text.contains("ctx 50%"), "{text}");
+        assert!(text.contains("(64.0k/128.0k)"), "{text}");
+        assert!(text.contains("15.5k tok"), "{text}");
+        assert!(text.contains("$0.0310"), "{text}");
+        assert!(text.contains("01:02:03"), "{text}");
+        assert!(text.ends_with("YOLO"), "{text}");
+        assert_eq!(context_color(10), ratatui::style::Color::Green);
+        assert_eq!(context_color(60), ratatui::style::Color::Yellow);
+        assert_eq!(context_color(85), ratatui::style::Color::LightRed);
+        assert_eq!(context_color(99), ratatui::style::Color::Red);
+        let quiet = status_bar_text("p", "m", 0, 8_000, 0, 0.0, std::time::Duration::ZERO, false);
+        assert!(quiet.contains("ctx 0%"), "{quiet}");
+        assert!(!quiet.contains('$'), "{quiet}");
+        assert!(!quiet.contains("YOLO"), "{quiet}");
     }
 
     #[test]

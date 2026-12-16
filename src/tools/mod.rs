@@ -238,6 +238,7 @@ impl ToolRegistry {
         registry.add(Arc::new(web::WebSearchTool));
         registry.add(Arc::new(web::DownloadFileTool));
         registry.add(Arc::new(send_message::SendMessageTool));
+        registry.add(Arc::new(send_message::SendPhotoTool));
         registry.add(Arc::new(browser::BrowserTool::new()));
         // Media (vision / image / audio) against the active provider.
         registry.add(Arc::new(media::VisionTool));

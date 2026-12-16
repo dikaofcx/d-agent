@@ -71,7 +71,9 @@ impl TerminalTool {
                 .map(|r| format!(" ({r})"))
                 .unwrap_or_else(|| " (approval mode is 'all')".into());
             if !ctx.approve(&format!("Run this command{reason}?\n  {command}\n[y/N] ")) {
-                return Err(anyhow!("command rejected by approval policy"));
+                return Err(anyhow!(
+                    "command rejected by approval policy (chat: /yolo on to auto-approve; CLI: --yolo)"
+                ));
             }
         }
         let workdir = match args.get("workdir").and_then(Value::as_str) {

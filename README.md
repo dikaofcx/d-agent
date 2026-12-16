@@ -101,7 +101,7 @@ JSON (`dagent.json`) — not a Python file, not a pile of vendor-specific enviro
 | Skills | Progressive disclosure, `SKILL.md`, support files, create/patch/delete, ranking, read-before-write |
 | Learning | Correction/complex/skill-use/interval triggers, restricted reviewer, journal and insights |
 | Sessions | SQLite persistence, FTS5 search (with LIKE fallback), resume, delete, cross-session recall |
-| Tools | Shell, background processes, file read/write/patch, glob/grep, web fetch/search, outbound `send_message`, browser (CDP + headless), media (vision/image/edit/audio), todos, delegation, memory, skills, sessions |
+| Tools | Shell, background processes, file read/write/patch, glob/grep, web fetch/search, outbound `send_message`/`send_photo`, browser (CDP + headless), media (vision/image/edit/audio), todos, delegation, memory, skills, sessions |
 | Providers | OpenAI-compatible + Anthropic Messages + native Gemini, generic auth styles, headers, env or literal keys |
 | Media | `vision`, `generate_image`, `transcribe_audio`, `speak_text` tools against the active provider endpoint |
 | Channels | Telegram (long-poll/webhook, Markdown→HTML, typing loop, draft/edit streaming, reactions, topics, stickers, ~40 slash commands, DM pairing), Discord, Slack Socket Mode, WhatsApp (HMAC), email (IMAP+SMTP), generic webhook (`d-agent channels`) |
@@ -142,7 +142,7 @@ d-agent doctor
 
 The installer detects the platform, downloads the latest release, verifies it against the
 published `SHA256SUMS`, and puts the binary in `~/.local/bin`. Pin a version with
-`D_AGENT_VERSION=v0.14.1`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
+`D_AGENT_VERSION=v0.15.0`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
 From a checkout it builds the current source with cargo instead.
 
 </details>
@@ -300,6 +300,10 @@ Slash commands: `/help`, `/new`, `/session <id>`, `/resume`, `/history`, `/model
 `/journey`, `/insights [days]`, `/usage`, `/title`, `/save`, `/branch`, `/snapshot`, `/profile`,
 `/agents`, `/bg <prompt>`, `/rewind`, `/undo`, `/retry`, `/tools`, `/commands`, `/status`,
 `/exit`. Prefix a line with `!` to run a shell command directly.
+
+A one-line status bar above the editor shows the model, estimated context use against the
+window (green/yellow/orange/red), cumulative session tokens, the estimated cost when
+`limits.price_usd_per_mtok` is set, elapsed time, and a `YOLO` badge when approvals are off.
 
 ## Messaging channels
 

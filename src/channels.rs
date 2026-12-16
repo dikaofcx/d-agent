@@ -743,7 +743,7 @@ impl ChannelRuntime {
                     if on { "on" } else { "off" }
                 )))
             }
-            "yolo" => {
+            "yolo" | "approve" => {
                 let current = {
                     let state = self.state.lock().await;
                     state
@@ -1143,7 +1143,14 @@ enum SlashOutcome {
     Fallthrough,
 }
 
-const ADMIN_COMMANDS: &[&str] = &["yolo", "reload_mcp", "set_home", "broadcast", "pair"];
+const ADMIN_COMMANDS: &[&str] = &[
+    "yolo",
+    "approve",
+    "reload_mcp",
+    "set_home",
+    "broadcast",
+    "pair",
+];
 
 const DEFAULT_USER_COMMANDS: &[&str] = &[
     "start",
@@ -1205,6 +1212,11 @@ pub const CHANNEL_COMMANDS: &[(&str, &str, bool)] = &[
     ("voice", "Voice replies: /voice on|off|tts", true),
     ("footer", "Toggle reply footer: /footer on|off", true),
     ("yolo", "Toggle auto-approval: /yolo on|off", true),
+    (
+        "approve",
+        "Alias of /yolo (toggle dangerous-command approval)",
+        false,
+    ),
     ("busy", "Busy behavior: /busy queue|steer|interrupt", true),
     ("diff", "Diff mode: /diff staged|all|session", true),
     ("set_home", "Mark this chat as the home channel", false),
@@ -1281,6 +1293,33 @@ fn parse_slash(text: &str) -> Option<(String, String)> {
         return None;
     }
     Some((name, parts.next().unwrap_or("").trim().to_string()))
+}
+
+/// Payload for the `gateway_start` hook (one per running surface).
+fn gateway_start_payload(platform: &str) -> Value {
+    json!({
+        "event": "gateway_start",
+        "platform": platform,
+        "pid": std::process::id(),
+        "timestamp": crate::util::now_rfc3339(),
+    })
+}
+
+async fn fire_gateway_start(cfg: &Config, platform: &str) {
+    if !cfg.hooks.enabled || cfg.hooks.gateway_start.is_empty() {
+        return;
+    }
+    let payload = gateway_start_payload(platform);
+    let outcomes = crate::hooks::fire(
+        &cfg.hooks.gateway_start,
+        "gateway_start",
+        &payload,
+        std::time::Duration::from_secs(cfg.hooks.timeout_secs),
+    )
+    .await;
+    if let Err(err) = crate::hooks::summarize("gateway_start", &outcomes) {
+        eprintln!("gateway_start hook: {err:#}");
+    }
 }
 
 /// Writes `channel_directory.json`: known Telegram chats with their
@@ -1518,7 +1557,12 @@ async fn register_telegram_commands(
     let max = cfg.telegram_max_commands.clamp(1, 100);
     let mut commands: Vec<Value> = Vec::new();
     for (name, desc, needs_args) in CHANNEL_COMMANDS {
-        if *needs_args && !matches!(*name, "model" | "skill" | "voice" | "temp") {
+        if *needs_args
+            && !matches!(
+                *name,
+                "model" | "skill" | "voice" | "temp" | "system" | "persona"
+            )
+        {
             // Argument-taking menu items would send a bare /cmd; keep a
             // few whose default action is still useful.
             continue;
@@ -2026,6 +2070,7 @@ async fn handle_telegram_update(
 }
 
 pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()> {
+    fire_gateway_start(&cfg, "telegram").await;
     let mut allowed: Vec<String> = cfg.channels.telegram_allowed_chats.clone();
     let guest_mode = cfg.channels.telegram_guest_mode;
     let pairing_enabled = cfg.channels.telegram_pairing;
@@ -2979,6 +3024,7 @@ async fn discord_send(client: &reqwest::Client, token: &str, channel_id: &str, t
 /// Discord gateway loop: identifies (or resumes), heartbeats, and turns
 /// MESSAGE_CREATE events into agent turns in per-channel sessions.
 pub async fn run_discord(cfg: Config, paths: Paths, token: String) -> Result<()> {
+    fire_gateway_start(&cfg, "discord").await;
     let allowed: Vec<String> = cfg.channels.discord_allowed_users.clone();
     let runtime = ChannelRuntime::new(cfg, paths);
     let client = http_client()?;
@@ -3252,6 +3298,7 @@ pub async fn run_slack(
     app_token: String,
     bot_token: String,
 ) -> Result<()> {
+    fire_gateway_start(&cfg, "slack").await;
     let allowed: Vec<String> = cfg.channels.slack_allowed_users.clone();
     let runtime = ChannelRuntime::new(cfg, paths);
     let client = http_client()?;
@@ -3519,6 +3566,7 @@ struct WhatsappState {
 /// `/webhook/whatsapp`, the agent answers via the Graph API. GET on the
 /// same path completes Meta's verify handshake.
 pub async fn run_whatsapp(cfg: Config, paths: Paths, options: WhatsappOptions) -> Result<()> {
+    fire_gateway_start(&cfg, "whatsapp").await;
     let allowed = cfg.channels.whatsapp_allowed_users.clone();
     let state = WhatsappState {
         runtime: ChannelRuntime::new(cfg, paths),
@@ -4204,6 +4252,7 @@ pub struct EmailOptions {
 /// Email channel: poll IMAP for unseen mail, run each through the agent
 /// in a per-sender session, and reply over SMTP.
 pub async fn run_email(cfg: Config, paths: Paths, options: EmailOptions) -> Result<()> {
+    fire_gateway_start(&cfg, "email").await;
     let allowed: Vec<String> = cfg
         .channels
         .email_allowed_senders
@@ -4367,6 +4416,7 @@ pub async fn run_telegram_webhook(
     token: String,
     options: TelegramWebhookOptions,
 ) -> Result<()> {
+    fire_gateway_start(&cfg, "telegram-webhook").await;
     let runtime = Arc::new(ChannelRuntime::new(cfg, paths));
     let client = http_client()?;
     let api = telegram_api_base_with(&runtime.cfg.channels, &token);
@@ -4465,6 +4515,7 @@ struct WebhookState {
 }
 
 pub async fn run_webhook(cfg: Config, paths: Paths, options: WebhookOptions) -> Result<()> {
+    fire_gateway_start(&cfg, "webhook").await;
     let state = WebhookState {
         runtime: ChannelRuntime::new(cfg, paths),
         token: options.token,
@@ -4854,6 +4905,20 @@ mod tests {
         assert!(!group_message_ignored(&dm, true, "DikaBot"));
         assert!(!group_message_ignored(&group, false, "DikaBot"));
         assert!(!group_message_ignored(&group, true, ""));
+    }
+
+    #[test]
+    fn gateway_start_payload_and_approve_alias() {
+        let payload = gateway_start_payload("telegram");
+        assert_eq!(payload["event"], "gateway_start");
+        assert_eq!(payload["platform"], "telegram");
+        assert!(payload["pid"].as_u64().unwrap() > 0);
+        assert!(payload["timestamp"].as_str().unwrap().contains('T'));
+        assert!(CHANNEL_COMMANDS
+            .iter()
+            .any(|(name, _, _)| *name == "approve"));
+        assert!(ADMIN_COMMANDS.contains(&"approve"));
+        assert!(!DEFAULT_USER_COMMANDS.contains(&"approve"));
     }
 
     #[test]
