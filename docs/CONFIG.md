@@ -288,6 +288,8 @@ call the active provider's OpenAI-compatible endpoints.
 | `telegram_rich_messages` | `false` | try `sendRichMessage` for tables/task lists, falling back to HTML |
 | `telegram_max_commands` | `60` | commands registered via setMyCommands (cap 100) |
 | `telegram_require_mention` | `false` | groups only answer when the bot is @mentioned or replied to |
+| `telegram_approvals` | `false` | block dangerous tool calls until the chat sends `/approve` or `/deny` |
+| `telegram_approval_timeout_secs` | `300` | auto-deny after this many seconds (5-3600) |
 | `telegram_bot_username` | `""` | cached bot username (filled from getMe when empty) |
 | `telegram_api_base` | `""` | Bot API base override for local servers/tests |
 | `telegram_topic_skills` | `[]` | `[{chat_id, thread_id?, skill}]` binds forum topics to a skill preloaded per turn |

@@ -80,6 +80,8 @@ struct ChannelState {
     paired_users: Vec<String>,
     #[serde(default)]
     pair_attempts: BTreeMap<String, PairAttempt>,
+    #[serde(default)]
+    banned_users: Vec<String>,
 }
 
 fn load_state(path: &std::path::Path) -> ChannelState {
@@ -105,6 +107,8 @@ struct ChannelRuntime {
     started: std::time::Instant,
     #[allow(dead_code)]
     running: Arc<Mutex<BTreeMap<String, tokio::task::JoinHandle<()>>>>,
+    /// Chat id → decision sender for a blocking approval request.
+    pending_approvals: Arc<std::sync::Mutex<BTreeMap<String, std::sync::mpsc::Sender<bool>>>>,
 }
 
 impl ChannelRuntime {
@@ -119,6 +123,7 @@ impl ChannelRuntime {
             state_path,
             started: std::time::Instant::now(),
             running: Arc::new(Mutex::new(BTreeMap::new())),
+            pending_approvals: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -129,10 +134,11 @@ impl ChannelRuntime {
                 return Ok(agent.clone());
             }
         }
+        let approver = self.telegram_approver(key);
         let options = AgentOptions {
             interactive: false,
             automatic_learning: self.cfg.learning.enabled,
-            approver: None,
+            approver,
             delegate_depth: 0,
             cwd: None,
             title: Some(title.to_string()),
@@ -209,6 +215,55 @@ impl ChannelRuntime {
 
     /// Applies per-chat overrides (model/temp/system/persona/yolo) to a
     /// fresh config clone for agent creation.
+    /// Builds a blocking Telegram approver for a chat key when enabled.
+    fn telegram_approver(&self, key: &str) -> Option<Arc<dyn crate::tools::Approver>> {
+        if !self.cfg.channels.telegram_approvals {
+            return None;
+        }
+        let rest = key.strip_prefix("telegram:")?;
+        let (chat_id, thread_id) = match rest.split_once(":t") {
+            Some((chat, thread)) => (chat.to_string(), thread.parse::<i64>().ok()),
+            None => (rest.to_string(), None),
+        };
+        let var = &self.cfg.channels.telegram_token_env;
+        let token = std::env::var(var).ok().filter(|t| !t.trim().is_empty())?;
+        let base = Some(self.cfg.channels.telegram_api_base.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                std::env::var("D_AGENT_TELEGRAM_API")
+                    .ok()
+                    .map(|v| v.trim().trim_end_matches('/').to_string())
+                    .filter(|v| !v.is_empty())
+            })
+            .unwrap_or_else(|| "https://api.telegram.org".to_string());
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .user_agent(format!("d-agent/{}", crate::VERSION))
+            .build()
+            .ok()?;
+        Some(Arc::new(TelegramApprover {
+            client,
+            api: format!("{base}/bot{token}"),
+            chat_id,
+            thread_id,
+            pending: self.pending_approvals.clone(),
+            timeout_secs: self.cfg.channels.telegram_approval_timeout_secs,
+        }))
+    }
+
+    /// Resolves a pending approval from a `/approve` or `/deny` message.
+    fn resolve_approval(&self, chat_id: &str, decision: bool) -> bool {
+        let sender = self
+            .pending_approvals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(chat_id);
+        match sender {
+            Some(tx) => tx.send(decision).is_ok(),
+            None => false,
+        }
+    }
+
     async fn effective_cfg(&self, key: &str) -> Config {
         let mut cfg = (*self.cfg).clone();
         let overrides = {
@@ -504,7 +559,7 @@ impl ChannelRuntime {
                     "Session {session_id}\nModel: {provider}/{model}\nPlatform: {platform}{extra}"
                 )))
             }
-            "usage" => {
+            "usage" | "stats" => {
                 let (session_id, _, _) = self.session_summary(key).await;
                 let store = crate::session::SessionStore::open(&self.paths.state_db())?;
                 let totals = store.usage_totals(&session_id)?;
@@ -743,7 +798,7 @@ impl ChannelRuntime {
                     if on { "on" } else { "off" }
                 )))
             }
-            "yolo" | "approve" => {
+            "yolo" => {
                 let current = {
                     let state = self.state.lock().await;
                     state
@@ -986,6 +1041,74 @@ impl ChannelRuntime {
                     }
                 }
             }
+            "approve" | "deny" => {
+                let chat_id = key
+                    .strip_prefix("telegram:")
+                    .and_then(|rest| rest.split(':').next())
+                    .unwrap_or("");
+                let resolved = self.resolve_approval(chat_id, cmd == "approve");
+                Ok(SlashOutcome::Replied(if resolved {
+                    if cmd == "approve" {
+                        "Approved. The command will run now.".into()
+                    } else {
+                        "Denied.".into()
+                    }
+                } else {
+                    "No approval is pending in this chat.".into()
+                }))
+            }
+            "ban" | "unban" => {
+                let target = args.trim();
+                if target.is_empty() {
+                    return Ok(SlashOutcome::Replied(format!(
+                        "Usage: /{cmd} <user_id>"
+                    )));
+                }
+                let mut state = self.state.lock().await;
+                let changed = set_banned(&mut state, target, cmd == "ban");
+                save_state(&self.state_path, &state);
+                Ok(SlashOutcome::Replied(if changed {
+                    format!(
+                        "{} user {target}.",
+                        if cmd == "ban" { "Banned" } else { "Unbanned" }
+                    )
+                } else {
+                    format!("User {target} was not in the list.")
+                }))
+            }
+            "banned" => {
+                let state = self.state.lock().await;
+                if state.banned_users.is_empty() {
+                    Ok(SlashOutcome::Replied("No banned users.".into()))
+                } else {
+                    Ok(SlashOutcome::Replied(format!(
+                        "Banned users ({}):\n{}",
+                        state.banned_users.len(),
+                        state.banned_users.join("\n")
+                    )))
+                }
+            }
+            "global_reset" => {
+                let count = {
+                    let mut state = self.state.lock().await;
+                    let count = state.chats.len();
+                    state.chats.clear();
+                    save_state(&self.state_path, &state);
+                    count
+                };
+                self.agents.lock().await.clear();
+                Ok(SlashOutcome::Replied(format!(
+                    "Cleared {count} chat session(s). Everyone starts fresh."
+                )))
+            }
+            "admin" => Ok(SlashOutcome::Replied(format!(
+                "Admin commands:\n{}",
+                ADMIN_COMMANDS
+                    .iter()
+                    .map(|c| format!("/{c}"))
+                    .collect::<Vec<_>>()
+                    .join("  ")
+            ))),
             "pair" => self.handle_pair(key, platform, args, user_id).await,
             "topic" => {
                 if args.is_empty() {
@@ -1145,7 +1268,11 @@ enum SlashOutcome {
 
 const ADMIN_COMMANDS: &[&str] = &[
     "yolo",
-    "approve",
+    "ban",
+    "unban",
+    "banned",
+    "global_reset",
+    "admin",
     "reload_mcp",
     "set_home",
     "broadcast",
@@ -1178,6 +1305,8 @@ const DEFAULT_USER_COMMANDS: &[&str] = &[
     "title",
     "imagine",
     "search",
+    "approve",
+    "deny",
 ];
 
 /// (name, description, needs_args) — drives /help, /commands and setMyCommands.
@@ -1190,6 +1319,7 @@ pub const CHANNEL_COMMANDS: &[(&str, &str, bool)] = &[
     ("clear", "Clear and start fresh", false),
     ("status", "Session, model and platform info", false),
     ("usage", "Token usage for this session and overall", false),
+    ("stats", "Alias of /usage", false),
     ("whoami", "Your platform, scope and user id", false),
     ("version", "D Agent version and uptime", false),
     ("ping", "Check the bot is alive", false),
@@ -1212,11 +1342,8 @@ pub const CHANNEL_COMMANDS: &[(&str, &str, bool)] = &[
     ("voice", "Voice replies: /voice on|off|tts", true),
     ("footer", "Toggle reply footer: /footer on|off", true),
     ("yolo", "Toggle auto-approval: /yolo on|off", true),
-    (
-        "approve",
-        "Alias of /yolo (toggle dangerous-command approval)",
-        false,
-    ),
+    ("approve", "Approve the pending dangerous command", false),
+    ("deny", "Deny the pending dangerous command", false),
     ("busy", "Busy behavior: /busy queue|steer|interrupt", true),
     ("diff", "Diff mode: /diff staged|all|session", true),
     ("set_home", "Mark this chat as the home channel", false),
@@ -1232,6 +1359,11 @@ pub const CHANNEL_COMMANDS: &[(&str, &str, bool)] = &[
     ("logs", "Recent approvals and journal pointers", false),
     ("title", "Show or rename session: /title <text>", true),
     ("pair", "Approve a pairing code (admin)", true),
+    ("ban", "Ban a user id (admin): /ban <id>", true),
+    ("unban", "Unban a user id (admin): /unban <id>", true),
+    ("banned", "List banned user ids (admin)", false),
+    ("global_reset", "Clear every chat session (admin)", false),
+    ("admin", "List admin commands", false),
     ("topic", "Create a forum topic: /topic <name>", true),
     ("broadcast", "Broadcast to all chats (admin)", true),
 ];
@@ -1293,6 +1425,25 @@ fn parse_slash(text: &str) -> Option<(String, String)> {
         return None;
     }
     Some((name, parts.next().unwrap_or("").trim().to_string()))
+}
+
+/// Adds or removes a user id from the ban list. Returns true when the
+/// list actually changed.
+fn set_banned(state: &mut ChannelState, user: &str, banned: bool) -> bool {
+    let user = user.trim();
+    if user.is_empty() {
+        return false;
+    }
+    let present = state.banned_users.iter().any(|u| u == user);
+    if banned && !present {
+        state.banned_users.push(user.to_string());
+        return true;
+    }
+    if !banned && present {
+        state.banned_users.retain(|u| u != user);
+        return true;
+    }
+    false
 }
 
 /// Payload for the `gateway_start` hook (one per running surface).
@@ -1864,6 +2015,57 @@ fn telegram_api_base_with(cfg: &crate::config::ChannelsConfig, token: &str) -> S
     format!("{base}/bot{token}")
 }
 
+/// Blocks the calling tool until the chat answers `/approve` or `/deny`.
+/// Sends a plain-text request first; the channel loop keeps polling, so
+/// the reply is handled by a separate task while this waits.
+struct TelegramApprover {
+    client: reqwest::blocking::Client,
+    api: String,
+    chat_id: String,
+    thread_id: Option<i64>,
+    pending: Arc<std::sync::Mutex<BTreeMap<String, std::sync::mpsc::Sender<bool>>>>,
+    timeout_secs: u64,
+}
+
+impl crate::tools::Approver for TelegramApprover {
+    fn approve(&self, _call_id: &str, prompt: &str) -> bool {
+        use std::sync::mpsc;
+        let (tx, rx) = mpsc::channel::<bool>();
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.insert(self.chat_id.clone(), tx);
+        }
+        let text = format!(
+            "Approval needed:\n{}\n\nReply /approve or /deny (auto-deny in {}s).",
+            crate::util::truncate_chars(prompt, 1500),
+            self.timeout_secs
+        );
+        let mut body = json!({"chat_id": self.chat_id, "text": text});
+        if let Some(thread) = self.thread_id {
+            body["message_thread_id"] = json!(thread);
+        }
+        // Both the request and the wait happen off the async scheduler:
+        // block_in_place lets another worker keep polling for /approve.
+        let decision = tokio::task::block_in_place(|| {
+            if let Err(err) = self
+                .client
+                .post(format!("{}/sendMessage", self.api))
+                .json(&body)
+                .send()
+            {
+                eprintln!("telegram: approval request send failed: {err}");
+            }
+            rx.recv_timeout(std::time::Duration::from_secs(self.timeout_secs))
+                .unwrap_or(false)
+        });
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.remove(&self.chat_id);
+        }
+        decision
+    }
+}
+
 fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
@@ -1883,7 +2085,7 @@ async fn handle_telegram_update(
     token: &str,
     message: &Value,
     update_id: u64,
-    allowed: &mut Vec<String>,
+    allowed: &Arc<std::sync::Mutex<Vec<String>>>,
     guest_mode: bool,
     pairing_enabled: bool,
     require_mention: bool,
@@ -1905,6 +2107,13 @@ async fn handle_telegram_update(
         .and_then(Value::as_i64)
         .map(|id| id.to_string())
         .unwrap_or_default();
+    {
+        let state = runtime.state.lock().await;
+        if state.banned_users.iter().any(|u| u == &sender_id) {
+            eprintln!("telegram: ignoring banned user {sender_id}");
+            return;
+        }
+    }
     let paired = {
         let state = runtime.state.lock().await;
         state
@@ -1918,7 +2127,10 @@ async fn handle_telegram_update(
                 .iter()
                 .any(|u| u == &sender_id)
     };
-    let allowed_user = allowed.is_empty() || allowed.iter().any(|a| a == &chat_id) || paired;
+    let allowed_user = {
+        let list = allowed.lock().unwrap_or_else(|e| e.into_inner());
+        list.is_empty() || list.iter().any(|a| a == &chat_id)
+    } || paired;
     let mention = message
         .get("text")
         .and_then(Value::as_str)
@@ -1950,9 +2162,12 @@ async fn handle_telegram_update(
             return;
         }
     }
-    if allowed.is_empty() && !paired && !sender_id.is_empty() {
-        // First contact with an open bot: remember for /pair UX.
-        allowed.push(chat_id.clone());
+    {
+        let mut list = allowed.lock().unwrap_or_else(|e| e.into_inner());
+        if list.is_empty() && !paired && !sender_id.is_empty() {
+            // First contact with an open bot: remember for /pair UX.
+            list.push(chat_id.clone());
+        }
     }
     let thread_id = message.get("message_thread_id").and_then(Value::as_i64);
     let message_id = message.get("message_id").and_then(Value::as_i64);
@@ -2071,12 +2286,16 @@ async fn handle_telegram_update(
 
 pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()> {
     fire_gateway_start(&cfg, "telegram").await;
-    let mut allowed: Vec<String> = cfg.channels.telegram_allowed_chats.clone();
+    let allowed = Arc::new(std::sync::Mutex::new(
+        cfg.channels.telegram_allowed_chats.clone(),
+    ));
     let guest_mode = cfg.channels.telegram_guest_mode;
     let pairing_enabled = cfg.channels.telegram_pairing;
     let require_mention = cfg.channels.telegram_require_mention;
     let bot_username = cfg.channels.telegram_bot_username.clone();
-    let runtime = ChannelRuntime::new(cfg, paths);
+    let runtime = Arc::new(ChannelRuntime::new(cfg, paths));
+    let chat_locks: Arc<std::sync::Mutex<BTreeMap<String, Arc<Mutex<()>>>>> =
+        Arc::new(std::sync::Mutex::new(BTreeMap::new()));
     let client = http_client()?;
     let api = telegram_api_base_with(&runtime.cfg.channels, &token);
     let bot_username = fetch_bot_username(&client, &api, &bot_username).await;
@@ -2129,20 +2348,60 @@ pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()
             let Some(message) = update.get("message") else {
                 continue;
             };
-            handle_telegram_update(
-                &runtime,
-                &client,
-                &api,
-                &token,
-                message,
-                update_id,
-                &mut allowed,
-                guest_mode,
-                pairing_enabled,
-                require_mention,
-                &bot_username,
-            )
-            .await;
+            // Turns are serialized per chat, but slash commands (including
+            // /approve and /deny) run immediately: a turn waiting on an
+            // approval must not hold the lock its answer needs.
+            let chat_id = message
+                .pointer("/chat/id")
+                .and_then(Value::as_i64)
+                .map(|id| id.to_string())
+                .unwrap_or_default();
+            let is_slash = message
+                .get("text")
+                .and_then(Value::as_str)
+                .map(|t| t.trim_start().starts_with('/'))
+                .unwrap_or(false);
+            let lock = if is_slash || chat_id.is_empty() {
+                None
+            } else {
+                let mut locks = chat_locks.lock().unwrap_or_else(|e| e.into_inner());
+                Some(
+                    locks
+                        .entry(chat_id)
+                        .or_insert_with(|| Arc::new(Mutex::new(())))
+                        .clone(),
+                )
+            };
+            let runtime = runtime.clone();
+            let client = client.clone();
+            let api = api.clone();
+            let token = token.clone();
+            let message = message.clone();
+            let allowed = allowed.clone();
+            let bot_username = bot_username.clone();
+            tokio::spawn(async move {
+                let _guard = match lock {
+                    Some(lock) => {
+                        let guard = lock.lock_owned().await;
+                        Some(guard)
+                    }
+                    None => None,
+                };
+                handle_telegram_update(
+                    &runtime,
+                    &client,
+                    &api,
+                    &token,
+                    &message,
+                    update_id,
+                    &allowed,
+                    guest_mode,
+                    pairing_enabled,
+                    require_mention,
+                    &bot_username,
+                )
+                .await;
+            });
         }
         if new_offset != offset {
             let mut state = runtime.state.lock().await;
@@ -4400,7 +4659,7 @@ struct TelegramWebhookState {
     api: String,
     token: String,
     secret: String,
-    allowed: Arc<Mutex<Vec<String>>>,
+    allowed: Arc<std::sync::Mutex<Vec<String>>>,
     guest_mode: bool,
     pairing_enabled: bool,
     require_mention: bool,
@@ -4437,7 +4696,7 @@ pub async fn run_telegram_webhook(
     let bot_username =
         fetch_bot_username(&client, &api, &runtime.cfg.channels.telegram_bot_username).await;
     let state = TelegramWebhookState {
-        allowed: Arc::new(Mutex::new(
+        allowed: Arc::new(std::sync::Mutex::new(
             runtime.cfg.channels.telegram_allowed_chats.clone(),
         )),
         guest_mode: runtime.cfg.channels.telegram_guest_mode,
@@ -4479,7 +4738,6 @@ async fn telegram_webhook_handler(
     let Some(message) = update.get("message") else {
         return axum::http::StatusCode::OK;
     };
-    let mut allowed = state.allowed.lock().await.clone();
     handle_telegram_update(
         &state.runtime,
         &state.client,
@@ -4487,17 +4745,13 @@ async fn telegram_webhook_handler(
         &state.token,
         message,
         update_id,
-        &mut allowed,
+        &state.allowed,
         state.guest_mode,
         state.pairing_enabled,
         state.require_mention,
         &state.bot_username,
     )
     .await;
-    {
-        let mut shared = state.allowed.lock().await;
-        *shared = allowed;
-    }
     axum::http::StatusCode::OK
 }
 
@@ -4825,6 +5079,50 @@ mod tests {
     }
 
     #[test]
+    fn approval_requests_resolve_through_the_chat() {
+        let home = tempfile::TempDir::new().unwrap();
+        let paths = crate::paths::Paths::discover(Some(home.path().to_path_buf()), None).unwrap();
+        std::env::set_var("D_AGENT_TEST_APPROVAL_TOKEN", "TEST:TOKEN");
+        let mut cfg = crate::config::Config::defaults();
+        cfg.channels.telegram_approvals = true;
+        cfg.channels.telegram_token_env = "D_AGENT_TEST_APPROVAL_TOKEN".into();
+        let runtime = ChannelRuntime::new(cfg, paths);
+        assert!(runtime.telegram_approver("telegram:42").is_some());
+        assert!(runtime.telegram_approver("discord:42").is_none());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        runtime
+            .pending_approvals
+            .lock()
+            .unwrap()
+            .insert("42".into(), tx);
+        assert!(runtime.resolve_approval("42", true));
+        assert!(rx.recv().unwrap());
+        assert!(!runtime.resolve_approval("42", true));
+        std::env::remove_var("D_AGENT_TEST_APPROVAL_TOKEN");
+    }
+
+    #[test]
+    fn approval_timeout_validation() {
+        let mut cfg = crate::config::Config::defaults();
+        cfg.channels.telegram_approval_timeout_secs = 1;
+        assert!(cfg.validate().is_err());
+        cfg.channels.telegram_approval_timeout_secs = 300;
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn ban_list_toggles() {
+        let mut state = ChannelState::default();
+        assert!(set_banned(&mut state, "42", true));
+        assert!(!set_banned(&mut state, "42", true));
+        assert_eq!(state.banned_users, vec!["42".to_string()]);
+        assert!(!set_banned(&mut state, "43", false));
+        assert!(set_banned(&mut state, "42", false));
+        assert!(state.banned_users.is_empty());
+    }
+
+    #[test]
     fn pairing_administration_roundtrip() {
         let home = tempfile::TempDir::new().unwrap();
         let paths = crate::paths::Paths::discover(Some(home.path().to_path_buf()), None).unwrap();
@@ -4917,8 +5215,9 @@ mod tests {
         assert!(CHANNEL_COMMANDS
             .iter()
             .any(|(name, _, _)| *name == "approve"));
-        assert!(ADMIN_COMMANDS.contains(&"approve"));
-        assert!(!DEFAULT_USER_COMMANDS.contains(&"approve"));
+        assert!(CHANNEL_COMMANDS.iter().any(|(name, _, _)| *name == "deny"));
+        assert!(!ADMIN_COMMANDS.contains(&"approve"));
+        assert!(DEFAULT_USER_COMMANDS.contains(&"approve"));
     }
 
     #[test]

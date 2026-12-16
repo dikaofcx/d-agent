@@ -734,6 +734,11 @@ pub struct ChannelsConfig {
     pub telegram_api_base: String,
     /// Groups only answer when the bot is @mentioned or replied to.
     pub telegram_require_mention: bool,
+    /// Ask the chat to approve dangerous tool calls and block the turn
+    /// until `/approve` or `/deny` (default: deny silently).
+    pub telegram_approvals: bool,
+    /// Seconds an approval request waits before auto-denying.
+    pub telegram_approval_timeout_secs: u64,
     /// Cached bot username (filled from getMe when empty).
     pub telegram_bot_username: String,
     /// Forum-topic bindings: messages in `chat_id`/`thread_id` preload `skill`.
@@ -802,6 +807,8 @@ impl Default for ChannelsConfig {
             telegram_max_commands: 60,
             telegram_api_base: String::new(),
             telegram_require_mention: false,
+            telegram_approvals: false,
+            telegram_approval_timeout_secs: 300,
             telegram_bot_username: String::new(),
             telegram_topic_skills: Vec::new(),
             telegram_pairing: false,
@@ -1259,6 +1266,9 @@ impl Config {
                     binding.skill
                 );
             }
+        }
+        if !(5..=3600).contains(&self.channels.telegram_approval_timeout_secs) {
+            bail!("channels.telegram_approval_timeout_secs must be 5-3600");
         }
         if !self.channels.telegram_webhook_url.trim().is_empty()
             && self.channels.telegram_webhook_secret_env.trim().is_empty()

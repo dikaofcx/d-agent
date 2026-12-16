@@ -142,7 +142,7 @@ d-agent doctor
 
 The installer detects the platform, downloads the latest release, verifies it against the
 published `SHA256SUMS`, and puts the binary in `~/.local/bin`. Pin a version with
-`D_AGENT_VERSION=v0.15.0`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
+`D_AGENT_VERSION=v0.16.0`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
 From a checkout it builds the current source with cargo instead.
 
 </details>
@@ -322,9 +322,12 @@ d-agent channels telegram
 Group chats can require an @mention (`channels.telegram_require_mention`), admins can gate
 slash commands (`telegram_admin_users`, `telegram_user_commands`), and unauthorized DMs can
 pair with a code that an admin approves (`channels.telegram_pairing` then
-`d-agent channels pairing approve <code>`). `d-agent channels directory` writes
-`channel_directory.json` with known chats and session ids. Static stickers are described once
-by the vision model and cached, so later sightings cost nothing.
+`d-agent channels pairing approve <code>`). With `channels.telegram_approvals` enabled, a
+dangerous tool blocks the turn and asks the chat: reply `/approve` or `/deny` (auto-deny after
+`telegram_approval_timeout_secs`). Admins also get `/ban`, `/unban`, `/banned`,
+`/global_reset`, `/admin`, plus `/stats` as an alias of `/usage`. `d-agent channels directory`
+writes `channel_directory.json` with known chats and session ids. Static stickers are described
+once by the vision model and cached, so later sightings cost nothing.
 
 Other channels: `discord`, `slack`, `whatsapp`, `email`, `webhook`; `d-agent channels status`
 shows which credential env vars are present.

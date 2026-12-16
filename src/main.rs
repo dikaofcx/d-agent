@@ -821,7 +821,10 @@ fn main() {
         .name("d-agent-main".into())
         .stack_size(128 * 1024 * 1024)
         .spawn(|| {
-            let runtime = tokio::runtime::Builder::new_current_thread()
+            // Multi-threaded: channel approvals use block_in_place while a
+            // tool waits for /approve, which a current-thread runtime forbids.
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
                 .enable_all()
                 .build()
                 .expect("building tokio runtime");

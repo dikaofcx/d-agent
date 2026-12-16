@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.16.0 — 2026-12-16
+
+### Added
+
+- Telegram blocking approvals (`channels.telegram_approvals`): a
+  dangerous tool sends the chat the exact request and waits until a user
+  replies `/approve` or `/deny` (or `telegram_approval_timeout_secs`
+  passes and the call auto-denies). Updates are dispatched concurrently
+  with per-chat serialization, and slash commands bypass the chat lock
+  so the decision can land while the turn is waiting. The runtime is now
+  multi-threaded to support `block_in_place`.
+- Admin slash commands: `/ban <id>`, `/unban <id>`, `/banned`,
+  `/global_reset` (clears every chat session) and `/admin` (lists them),
+  plus `/stats` as an alias of `/usage`. Banned senders are ignored
+  before pairing or allowlist checks.
+
+### Fixed
+
+- `/approve` no longer toggles `/yolo`; it resolves the pending approval
+  as documented, and `/deny` rejects it.
+
 ## 0.15.0 — 2026-12-16
 
 ### Added

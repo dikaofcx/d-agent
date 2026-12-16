@@ -24,7 +24,7 @@ differs. It is not a claim of 100% feature parity.
 | Context compression | ✅ | summary + protected recent tail, `/compact` |
 | Subagents | ✅ | inverted delegate runner, depth limit, no learning in children |
 | Prompt-injection scanning | ✅ | project/web content treated as untrusted |
-| Approval-gated dangerous tools | ✅ | `never` / `dangerous` / `all`; TUI modal, CLI prompt and headless denial share one `Approver` seam |
+| Approval-gated dangerous tools | ✅ | `never` / `dangerous` / `all`; TUI modal, CLI prompt, headless denial and (opt-in) Telegram blocking approvals (`/approve` / `/deny`) share one `Approver` seam |
 | Bounded binary downloads | ✅ | `download_file`: streaming write, content-type, 25 MiB cap, approval, parent directories |
 
 ## Interfaces
