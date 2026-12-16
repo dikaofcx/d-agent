@@ -473,6 +473,12 @@ enum McpCmd {
     List,
     /// Start one server (or all of them) and report discovered tools.
     Test { name: Option<String> },
+    /// Serve D Agent's tools to other MCP clients over stdio.
+    Serve {
+        /// Disable approval prompts for dangerous tools (trusted local use).
+        #[arg(long)]
+        yolo: bool,
+    },
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -996,7 +1002,7 @@ async fn run() -> Result<()> {
             .await
         }
         Some(Commands::Cron { cmd }) => cmd_cron(&cfg, &paths, cmd).await,
-        Some(Commands::Mcp { cmd }) => cmd_mcp(&cfg, cmd),
+        Some(Commands::Mcp { cmd }) => cmd_mcp(&cfg, &paths, cmd).await,
         Some(Commands::Report { out, json }) => cmd_report(&cfg, &paths, out, json),
         Some(Commands::Z {
             prompt,
@@ -3850,7 +3856,7 @@ fn cmd_config(cfg: &Config, paths: &Paths, cmd: ConfigCmd) -> Result<()> {
     }
 }
 
-fn cmd_mcp(cfg: &Config, cmd: McpCmd) -> Result<()> {
+async fn cmd_mcp(cfg: &Config, paths: &Paths, cmd: McpCmd) -> Result<()> {
     let color = cfg.ui.color && console::colors_enabled();
     match cmd {
         McpCmd::List => {
@@ -3891,6 +3897,9 @@ fn cmd_mcp(cfg: &Config, cmd: McpCmd) -> Result<()> {
                 println!("  {} {error}", red(color, "!"));
             }
             Ok(())
+        }
+        McpCmd::Serve { yolo } => {
+            d_agent::mcp_server::serve(cfg.clone(), paths.clone(), yolo).await
         }
         McpCmd::Test { name } => {
             if cfg.mcp.servers.is_empty() {

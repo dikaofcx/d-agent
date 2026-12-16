@@ -19,6 +19,7 @@ pub mod hooks;
 pub mod import_agent;
 pub mod learning;
 pub mod mcp;
+pub mod mcp_server;
 pub mod memory;
 pub mod message;
 pub mod paths;

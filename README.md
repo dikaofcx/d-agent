@@ -107,7 +107,7 @@ JSON (`dagent.json`) — not a Python file, not a pile of vendor-specific enviro
 | Channels | Telegram (long-poll/webhook, Markdown→HTML, typing loop, draft/edit streaming, reactions, topics, stickers, ~40 slash commands, DM pairing), Discord, Slack Socket Mode, WhatsApp (HMAC), email (IMAP+SMTP), generic webhook (`d-agent channels`) |
 | Interfaces | TUI, CLI/REPL, OpenAI-compatible HTTP/SSE gateway (+ browser UI at `/ui`), messaging channels, embeddable library |
 | Safety | Dangerous-command approval, reviewer whitelist, secret redaction, `.env` without overwrites |
-| MCP | stdio and Streamable HTTP Model Context Protocol servers exposed as `mcp__<server>__<tool>` tools |
+| MCP | Client for stdio and Streamable HTTP servers (`mcp__<server>__<tool>` tools) and `d-agent mcp serve` exposing D Agent's own tools over stdio |
 | Automation | `d-agent cron`: interval or daily prompts, `tick` for system cron, `daemon` for a resident scheduler |
 | Streaming | Token-level deltas from OpenAI-compatible, Anthropic and Gemini adapters, with automatic buffered fallback and per-call stall limits |
 | Reporting | `d-agent report`: one self-contained HTML dashboard of usage, skills, sessions and learning |
@@ -142,7 +142,7 @@ d-agent doctor
 
 The installer detects the platform, downloads the latest release, verifies it against the
 published `SHA256SUMS`, and puts the binary in `~/.local/bin`. Pin a version with
-`D_AGENT_VERSION=v0.16.1`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
+`D_AGENT_VERSION=v0.17.0`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
 From a checkout it builds the current source with cargo instead.
 
 </details>

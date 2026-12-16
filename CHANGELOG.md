@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.17.0 — 2026-12-17
+
+### Added
+
+- MCP server mode: `d-agent mcp serve` exposes D Agent's built-in
+  tools to any MCP client over stdio (newline-delimited JSON-RPC 2.0:
+  `initialize`, `tools/list`, `tools/call`, `ping`). Each server process
+  owns a dedicated session, honours toolsets/disabled tools, and follows
+  the normal approval policy unless started with `--yolo`.
+- Offline unit tests for initialize/list/call plus an end-to-end test
+  that spawns the real binary and speaks the protocol.
+
 ## 0.16.1 — 2026-12-16
 
 ### Fixed

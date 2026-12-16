@@ -43,7 +43,7 @@ differs. It is not a claim of 100% feature parity.
 | Session export | ✅ | `sessions export --format md\|json\|html`, versioned JSON document, HTML transcript |
 | Session fork | ✅ | `sessions fork <id> --at N` copies a prefix into a child session |
 | Library embedding | ✅ | `d_agent` lib with callbacks and provider injection |
-| MCP client | ✅ | stdio and Streamable HTTP (JSON or SSE bodies) servers as `mcp__*` tools; `tools/list` + `tools/call` plus synthetic `__list_resources`/`__read_resource` tools when a server advertises resources |
+| MCP client/server | ✅ | Client: stdio and Streamable HTTP (JSON or SSE) servers as `mcp__*` tools, plus resource tools. Server: `d-agent mcp serve` exposes its own tools over stdio JSON-RPC (`initialize`, `tools/list`, `tools/call`) |
 | Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ⚠️ | Telegram (long-poll and webhook, Markdown→HTML rendering, typing loop, draft/edit streaming with tool progress lines, reactions, topics + `telegram_topic_skills`, sticker cache + vision descriptions, ~40 slash commands with admin tiering, DM pairing + lockout + `channels pairing` admin, `telegram_require_mention`, link-preview control, voice in/out), Discord, Slack, WhatsApp (HMAC), email (IMAP+SMTP), generic webhook; Signal does not |
 | Web UI | ⚠️ | minimal self-contained chat page served by the gateway at `/ui` (not a desktop app) |
 | Image generation / editing | ⚠️ | `generate_image` tool (OpenAI-compatible `/images/generations`); no editing/inpainting |

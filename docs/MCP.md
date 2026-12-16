@@ -130,3 +130,31 @@ discovery runs on that command too.
 - OAuth or credential negotiation — put tokens in `env`/`headers`.
 - Long-lived server processes with reconnection, and server-initiated SSE
   streams on a separate GET endpoint (Streamable HTTP POST + SSE bodies only).
+
+## Serving D Agent as an MCP server
+
+`d-agent mcp serve` exposes this agent's built-in tools to another MCP
+client (Claude Desktop, an IDE, another agent) over stdio. Each server
+process creates its own session, so calls keep a transcript and todos:
+
+```bash
+d-agent mcp serve            # dangerous tools follow the approval policy
+d-agent mcp serve --yolo     # trusted local integrations only
+```
+
+Supported methods: `initialize`, `notifications/initialized`,
+`tools/list`, `tools/call`, `ping`. Tools are named exactly as in
+`d-agent tools`; results come back as `content[0].text` with
+`isError: true` on tool failure. Client configuration:
+
+```json
+{
+  "mcpServers": {
+    "d-agent": { "command": "/path/to/d-agent", "args": ["mcp", "serve"] }
+  }
+}
+```
+
+Approvals are denied in server mode unless `--yolo` is passed or
+`security.approval_mode` is `"never"` — an unattended client must be
+trusted before dangerous commands run.

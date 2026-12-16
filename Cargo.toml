@@ -1,6 +1,6 @@
 [package]
 name = "d-agent"
-version = "0.16.1"
+version = "0.17.0"
 edition = "2021"
 rust-version = "1.88"
 description = "D Agent — a self-improving coding agent in Rust with a TUI, gateway, and universal providers."
@@ -41,7 +41,7 @@ thiserror = "2"
 # Trimmed from "full": only the feature groups the binary actually uses
 # (macros, runtime, net/process/fs/time/sync/io). Keeps compile memory and
 # the final binary smaller, especially on constrained machines (Termux).
-tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread", "net", "process", "fs", "time", "sync", "io-util", "signal"] }
+tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread", "net", "process", "fs", "time", "sync", "io-util", "io-std", "signal"] }
 # Discord/Slack gateway WebSocket client (rustls roots bundled by reqwest's
 # rustls stack; webpki roots keep Termux builds working without system CA).
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
