@@ -22,12 +22,13 @@
     <a class="brand" href="#top" aria-label="D Agent, back to top">
       <img src="favicon.svg" alt="" width="22" height="22">
       <span class="brand-name">d/agent</span>
-      <span class="brand-tag">0.12.0</span>
+      <span class="brand-tag">0.14.0</span>
     </a>
     <nav class="nav-links" aria-label="Primary">
       <a href="#features">Features</a>
       <a href="#surfaces">Surfaces</a>
       <a href="#gateway">Gateway</a>
+      <a href="#channels">Channels</a>
       <a href="#install">Install</a>
       <a href="#claims">Facts</a>
       <a href="https://github.com/dikaofcx/d-agent" rel="noreferrer">GitHub ↗</a>
@@ -60,7 +61,7 @@
       </figcaption>
       <pre aria-label="Captured output of d-agent doctor"><code><span class="dim">$</span> d-agent doctor
 
-D Agent doctor 0.12.0
+D Agent doctor 0.14.0
   home      ~/.d-agent
   profile   default
   config    ~/.d-agent/dagent.json
@@ -73,9 +74,9 @@ D Agent doctor 0.12.0
   writable  yes
 
 <span class="dim">$</span> d-agent version
-D Agent 0.12.0</code></pre>
+D Agent 0.14.0</code></pre>
       <p class="terminal-note">
-        Captured on 6 December 2026 from <code>d-agent doctor</code> 0.12.0,
+        Captured on 16 December 2026 from <code>d-agent doctor</code> 0.14.0,
         trimmed for width. Not a live demo. Provider lines are omitted because
         this machine has no API key set.
       </p>
@@ -106,7 +107,7 @@ D Agent 0.12.0</code></pre>
       </article>
       <article class="feature">
         <h3><span class="num">04</span>Any provider</h3>
-        <p>OpenAI, Anthropic, OpenRouter, self-hosted and custom OpenAI-compatible endpoints. Failures retry down your fallback list.</p>
+        <p>OpenAI-compatible, native Anthropic and native Gemini endpoints. Retries honour server hints, empty answers retry with a larger budget, and fallbacks keep a turn alive.</p>
       </article>
       <article class="feature">
         <h3><span class="num">05</span>Tools with brakes</h3>
@@ -114,7 +115,7 @@ D Agent 0.12.0</code></pre>
       </article>
       <article class="feature">
         <h3><span class="num">06</span>Built to be extended</h3>
-        <p>Lifecycle hooks, custom slash commands, toolsets, MCP servers, skills and an HTML session export.</p>
+        <p>Lifecycle hooks, MCP servers (stdio and HTTP), skills, profile bundles, Telegram/Discord/Slack/WhatsApp/email channels, and an HTML/JSONL report + export path.</p>
       </article>
     </div>
     <p class="footnote">Every claim on this page maps to a file in the repository. <a href="#claims">See the evidence table ↓</a></p>
@@ -132,7 +133,8 @@ D Agent 0.12.0</code></pre>
       <div class="rows">
         <div class="row"><span class="row-name">TUI</span><code>d-agent</code><span class="row-desc">Full-screen ratatui editor, transcript and tool log</span></div>
         <div class="row"><span class="row-name">CLI</span><code>d-agent chat · run</code><span class="row-desc">Scriptable REPL and one-shot runs</span></div>
-        <div class="row"><span class="row-name">Gateway</span><code>d-agent gateway</code><span class="row-desc">OpenAI-compatible HTTP + SSE on loopback</span></div>
+        <div class="row"><span class="row-name">Gateway</span><code>d-agent gateway</code><span class="row-desc">OpenAI-compatible HTTP + SSE, browser UI at /ui</span></div>
+        <div class="row"><span class="row-name">Channels</span><code>d-agent channels telegram</code><span class="row-desc">Telegram, Discord, Slack, WhatsApp, email, webhook</span></div>
         <div class="row"><span class="row-name">Library</span><code>d_agent::Agent</code><span class="row-desc">Embed the same loop in another Rust service</span></div>
       </div>
       <div class="panel graph-panel">
@@ -155,11 +157,14 @@ D Agent 0.12.0</code></pre>
       <div>
         <p>Point any OpenAI client at the gateway and the agent answers with its own tools, session store and approval mode. Bind is <code>127.0.0.1:8642</code>. Auth is off until you set a bearer token — set one before binding wider.</p>
         <ul class="check-list">
-          <li><code>GET /v1/models</code><span>model list</span></li>
+          <li><code>GET /v1/models</code><span>upstream model list</span></li>
           <li><code>POST /v1/chat/completions</code><span>chat or SSE stream</span></li>
-          <li><code>GET /v1/sessions</code><span>session list and detail</span></li>
-          <li><code>GET /metrics</code><span>counters, errors, inflight</span></li>
-          <li><code>GET /health</code><span>unauthenticated probe</span></li>
+          <li><code>POST /v1/embeddings</code><span>passthrough embeddings</span></li>
+          <li><code>POST /v1/audio/transcriptions</code><span>Whisper-compatible STT</span></li>
+          <li><code>POST /v1/audio/speech</code><span>TTS passthrough</span></li>
+          <li><code>GET /v1/sessions/{id}/messages</code><span>transcript, DELETE to remove</span></li>
+          <li><code>GET /metrics?format=prometheus</code><span>text counters</span></li>
+          <li><code>GET /ui</code><span>browser chat with session picker</span></li>
         </ul>
       </div>
       <pre class="code-card" aria-label="Gateway example"><code><span class="comment"># loopback, token from the environment</span>
@@ -172,9 +177,42 @@ curl http://127.0.0.1:8642/v1/models \
     </div>
   </section>
 
-  <section class="section wrap" id="install">
+  <section class="section wrap" id="channels">
     <div class="section-head">
       <span class="section-no">04</span>
+      <div>
+        <p class="kicker">Lives where you do</p>
+        <h2>The same agent, in your chat.</h2>
+      </div>
+    </div>
+    <div class="gateway-grid">
+      <div>
+        <p>One <code>d-agent channels telegram</code> process drives the same tools, memory and learning loop from Telegram. Long polling or webhook, per-chat sessions, Markdown rendered to Telegram HTML, and a typing indicator that keeps refreshing while a turn runs.</p>
+        <ul class="check-list">
+          <li><code>Markdown → HTML</code><span>fences, emphasis, links, tables, task lists</span></li>
+          <li><code>/start /help /status /model /memory /tools</code><span>~40 slash commands, paginated</span></li>
+          <li><code>typing + drafts</code><span>progressive edits, tool-progress lines</span></li>
+          <li><code>stickers</code><span>described once by vision, cached by id</span></li>
+          <li><code>pairing</code><span>DM codes, admin approve, lockout</span></li>
+        </ul>
+      </div>
+      <pre class="code-card" aria-label="Telegram channel example"><code><span class="comment"># token from @BotFather</span>
+export TELEGRAM_BOT_TOKEN=...
+
+d-agent channels telegram
+d-agent channels status
+d-agent channels pairing list
+d-agent channels directory
+
+<span class="comment"># groups: respond only when mentioned</span>
+d-agent config set channels.telegram_require_mention true</code></pre>
+    </div>
+    <p class="footnote">Also: Discord gateway, Slack Socket Mode, WhatsApp Cloud API (HMAC-verified), email (IMAP + SMTP) and a generic webhook. All channels share the same session store and approvals.</p>
+  </section>
+
+  <section class="section wrap" id="install">
+    <div class="section-head">
+      <span class="section-no">05</span>
       <div>
         <p class="kicker">Prebuilt binary, no Rust needed</p>
         <h2>Download. Verify. Run.</h2>
@@ -200,7 +238,7 @@ d-agent --version</code></pre>
 
   <section class="section wrap" id="claims">
     <div class="section-head">
-      <span class="section-no">05</span>
+      <span class="section-no">06</span>
       <div>
         <p class="kicker">Policies and proof</p>
         <h2>Nothing hidden behind the pitch.</h2>
@@ -217,7 +255,9 @@ d-agent --version</code></pre>
             <tr><td>No account, no telemetry</td><td><code>src/ — no analytics client or auth flow</code></td></tr>
             <tr><td>Local state only</td><td><code>src/paths.rs → ~/.d-agent</code></td></tr>
             <tr><td>Gateway binds loopback</td><td><code>src/gateway.rs, docs/GATEWAY.md</code></td></tr>
-            <tr><td>Dangerous commands gated</td><td><code>src/tools/shell.rs, approval_mode</code></td></tr>
+            <tr><td>Dangerous commands gated</td><td><code>src/tools/terminal.rs, approval_mode</code></td></tr>
+            <tr><td>Telegram typing + HTML replies</td><td><code>src/channels.rs</code></td></tr>
+            <tr><td>Outbound messaging is approval-gated</td><td><code>src/tools/send_message.rs</code></td></tr>
             <tr><td>MIT license</td><td><code>LICENSE</code></td></tr>
             <tr><td>Third-party notices</td><td><code>THIRD_PARTY_LICENSES.md</code></td></tr>
           </tbody>
@@ -248,7 +288,7 @@ d-agent --version</code></pre>
     </div>
     <div class="footer-bottom">
       <span>D Agent contributors · MIT · 2026</span>
-      <span>Rust · 0.12.0</span>
+      <span>Rust · 0.14.0</span>
     </div>
   </div>
 </footer>

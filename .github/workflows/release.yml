@@ -77,7 +77,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
             --title "$GITHUB_REF_NAME" \
-            --notes 'Prebuilt binaries for Linux (x86_64, aarch64), macOS (Intel, Apple silicon) and Windows (x86_64), each packaged with the README and license. Verify downloads against `SHA256SUMS`. Install without cloning: `curl -fsSL https://raw.githubusercontent.com/dikaofcx/d-agent/main/install.sh | bash`, pinned with `D_AGENT_VERSION=v0.13.0`.'
+            --notes 'Prebuilt binaries for Linux (x86_64, aarch64), macOS (Intel, Apple silicon) and Windows (x86_64), each packaged with the README and license. Verify downloads against `SHA256SUMS`. Install without cloning: `curl -fsSL https://raw.githubusercontent.com/dikaofcx/d-agent/main/install.sh | bash`, pinned with `D_AGENT_VERSION=v0.14.0`.'
 
   docker:
     name: Container image (GHCR)

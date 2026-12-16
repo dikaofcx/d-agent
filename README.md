@@ -101,11 +101,11 @@ JSON (`dagent.json`) — not a Python file, not a pile of vendor-specific enviro
 | Skills | Progressive disclosure, `SKILL.md`, support files, create/patch/delete, ranking, read-before-write |
 | Learning | Correction/complex/skill-use/interval triggers, restricted reviewer, journal and insights |
 | Sessions | SQLite persistence, FTS5 search (with LIKE fallback), resume, delete, cross-session recall |
-| Tools | Shell, background processes, file read/write/patch, glob/grep, web fetch/search, outbound `send_message`, browser, media (vision/image/audio), todos, delegation, memory, skills, sessions |
+| Tools | Shell, background processes, file read/write/patch, glob/grep, web fetch/search, outbound `send_message`, browser (CDP + headless), media (vision/image/edit/audio), todos, delegation, memory, skills, sessions |
 | Providers | OpenAI-compatible + Anthropic Messages + native Gemini, generic auth styles, headers, env or literal keys |
 | Media | `vision`, `generate_image`, `transcribe_audio`, `speak_text` tools against the active provider endpoint |
-| Channels | Telegram long-poll and a generic HTTP webhook driving the same agent loop (`d-agent channels`) |
-| Interfaces | TUI, CLI/REPL, OpenAI-compatible HTTP/SSE gateway (+ browser UI at `/ui`), Telegram/webhook channels, embeddable library |
+| Channels | Telegram (long-poll/webhook, Markdown→HTML, typing loop, draft/edit streaming, reactions, topics, stickers, ~40 slash commands, DM pairing), Discord, Slack Socket Mode, WhatsApp (HMAC), email (IMAP+SMTP), generic webhook (`d-agent channels`) |
+| Interfaces | TUI, CLI/REPL, OpenAI-compatible HTTP/SSE gateway (+ browser UI at `/ui`), messaging channels, embeddable library |
 | Safety | Dangerous-command approval, reviewer whitelist, secret redaction, `.env` without overwrites |
 | MCP | stdio and Streamable HTTP Model Context Protocol servers exposed as `mcp__<server>__<tool>` tools |
 | Automation | `d-agent cron`: interval or daily prompts, `tick` for system cron, `daemon` for a resident scheduler |
@@ -142,7 +142,7 @@ d-agent doctor
 
 The installer detects the platform, downloads the latest release, verifies it against the
 published `SHA256SUMS`, and puts the binary in `~/.local/bin`. Pin a version with
-`D_AGENT_VERSION=v0.13.0`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
+`D_AGENT_VERSION=v0.14.0`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
 From a checkout it builds the current source with cargo instead.
 
 </details>
@@ -295,9 +295,35 @@ completion and mouse scrolling.
 | `Ctrl+C` | cancel the running turn; quit when idle |
 | `Ctrl+D` | cancel the running turn; quit when idle |
 
-Slash commands: `/help`, `/new`, `/session <id>`, `/model [provider/model]`, `/memory`,
-`/skills`, `/skill <name>`, `/learn <topic>`, `/refine`, `/compact`, `/journey`, `/insights`,
-`/tools`, `/commands`, `/status`, `/exit`.
+Slash commands: `/help`, `/new`, `/session <id>`, `/resume`, `/history`, `/model [provider/model]`,
+`/persona`, `/memory`, `/skills`, `/skill <name>`, `/learn <topic>`, `/refine`, `/compact`,
+`/journey`, `/insights [days]`, `/usage`, `/title`, `/save`, `/branch`, `/snapshot`, `/profile`,
+`/agents`, `/bg <prompt>`, `/rewind`, `/undo`, `/retry`, `/tools`, `/commands`, `/status`,
+`/exit`. Prefix a line with `!` to run a shell command directly.
+
+## Messaging channels
+
+`d-agent channels telegram` runs the same agent loop from Telegram: long polling by default, or
+webhook mode when `channels.telegram_webhook_url` and its secret env are set. Replies are
+rendered from Markdown to Telegram HTML automatically (`parse_mode` auto/html/markdown/none),
+a typing indicator refreshes while a turn runs, and streaming (`auto`/`draft`/`edit`) can show
+draft text plus tool-progress lines before the final message. Each chat (and forum topic) gets
+its own durable session.
+
+```bash
+export TELEGRAM_BOT_TOKEN=...            # from @BotFather
+d-agent channels telegram
+```
+
+Group chats can require an @mention (`channels.telegram_require_mention`), admins can gate
+slash commands (`telegram_admin_users`, `telegram_user_commands`), and unauthorized DMs can
+pair with a code that an admin approves (`channels.telegram_pairing` then
+`d-agent channels pairing approve <code>`). `d-agent channels directory` writes
+`channel_directory.json` with known chats and session ids. Static stickers are described once
+by the vision model and cached, so later sightings cost nothing.
+
+Other channels: `discord`, `slack`, `whatsapp`, `email`, `webhook`; `d-agent channels status`
+shows which credential env vars are present.
 
 Approval-required commands open a modal in the TUI: `y` approves, `n` denies, and an unanswered
 request is denied after five minutes. Start with `--yolo` in a trusted workspace to skip prompts.

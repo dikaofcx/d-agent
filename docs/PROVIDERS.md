@@ -5,6 +5,7 @@ D Agent has one provider abstraction with three wire adapters:
 | `kind` | Wire protocol | Default auth | Endpoint construction |
 | --- | --- | --- | --- |
 | `openai` | `POST /chat/completions` (OpenAI chat completions) | `Authorization: Bearer` | `<base_url>/chat/completions` |
+| `gemini` | `POST /v1beta/models/{model}:generateContent` (+ SSE) | `x-goog-api-key` | `<base>/v1beta/models/{model}:generateContent` |
 | `anthropic` | `POST /v1/messages` (Anthropic Messages) | `x-api-key` | root → `<base>/v1/messages`; base ending in `/v1` → `<base>/messages` |
 | `gemini` | `POST /v1beta/models/{model}:generateContent` (+ `:streamGenerateContent?alt=sse`) | `x-goog-api-key` | `<base>/v1beta/models/{model}:generateContent` (trailing `/v1` or `/v1beta` on the base URL is stripped) |
 

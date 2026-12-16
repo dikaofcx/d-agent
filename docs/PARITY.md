@@ -2,7 +2,7 @@
 
 D Agent is inspired by the learning-loop architecture of
 [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent), but it is an independent
-Rust implementation. This page describes **what D Agent 0.13 actually implements** and where it
+Rust implementation. This page describes **what D Agent 0.14 actually implements** and where it
 differs. It is not a claim of 100% feature parity.
 
 ## Core learning loop
@@ -44,7 +44,7 @@ differs. It is not a claim of 100% feature parity.
 | Session fork | ✅ | `sessions fork <id> --at N` copies a prefix into a child session |
 | Library embedding | ✅ | `d_agent` lib with callbacks and provider injection |
 | MCP client | ✅ | stdio and Streamable HTTP (JSON or SSE bodies) servers as `mcp__*` tools; `tools/list` + `tools/call` plus synthetic `__list_resources`/`__read_resource` tools when a server advertises resources |
-| Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ⚠️ | Telegram (long-poll and webhook, Markdown→HTML rendering, typing loop, draft/edit streaming with tool progress lines, reactions, topics, sticker cache + vision descriptions, ~40 slash commands with admin tiering, DM pairing + `channels pairing` admin, link-preview control, voice in/out), Discord, Slack, WhatsApp (HMAC), email (IMAP+SMTP), generic webhook; Signal does not |
+| Multi-platform chat gateway (Telegram/Discord/Slack/etc.) | ⚠️ | Telegram (long-poll and webhook, Markdown→HTML rendering, typing loop, draft/edit streaming with tool progress lines, reactions, topics + `telegram_topic_skills`, sticker cache + vision descriptions, ~40 slash commands with admin tiering, DM pairing + lockout + `channels pairing` admin, `telegram_require_mention`, link-preview control, voice in/out), Discord, Slack, WhatsApp (HMAC), email (IMAP+SMTP), generic webhook; Signal does not |
 | Web UI | ⚠️ | minimal self-contained chat page served by the gateway at `/ui` (not a desktop app) |
 | Image generation / editing | ⚠️ | `generate_image` tool (OpenAI-compatible `/images/generations`); no editing/inpainting |
 | Browser automation | ⚠️ | `browser` tool: legacy dump-dom/screenshot modes plus persistent CDP sessions (navigate/text/screenshot/evaluate/click/type) against local Chromium or `media.browser_cdp_url`; no cloud-browser (Browser Use) backend |
@@ -53,6 +53,9 @@ differs. It is not a claim of 100% feature parity.
 | Multi-machine sync | ❌ | state is local to a D Agent home/profile |
 | Scheduled/cron automations | ✅ | `d-agent cron`: interval, daily, or 5-field cron-expression prompts, `tick` and `daemon` (with `--pidfile` + Ctrl+C clean shutdown), per-job lock with stale-lock recovery, result delivery, and an agent-facing `cron` tool |
 | Offline docs search | ✅ | `d-agent docs search <term>` over embedded Markdown |
+| Outbound messaging | ✅ | `send_message` tool posts to `telegram:<chat_id>` or a webhook with the channel renderer/chunking |
+| Channel discovery | ✅ | `channels directory` writes `channel_directory.json` (chats, threads, session ids, titles) |
+| Runtime status | ✅ | `gateway_state.json` (running/stopped, pid, host, port, model) + `hooks.gateway_start` |
 | Repo symbol map | ✅ | `symbols` tool + `d-agent symbols`: cached regex definition index (fn/class/struct/…) |
 | Session token/cost budgets | ✅ | `limits.max_tokens_per_session`, `max_cost_usd_per_session` + `price_usd_per_mtok` estimates |
 | Subagent model routing | ✅ | `agent.delegate_provider` / `agent.delegate_model` route `delegate_task` children |

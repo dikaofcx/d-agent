@@ -1,5 +1,74 @@
 # Changelog
 
+## 0.14.0 — 2026-12-16
+
+### Added
+
+- Telegram gateway maturity: Markdown→HTML auto rendering (code fences,
+  emphasis, links, headings, quotes, tables, task lists), selectable
+  parse mode with plain fallback, refresh-loop typing indicator,
+  progressive `sendMessageDraft` streaming for private chats with edit
+  fallback, streamed tool-progress lines, link-preview control, emoji
+  reactions, reply threading, voice-in/voice-out (`/voice on|off|tts`),
+  footer toggle, rich-message attempt with HTML fallback, FloodWait-aware
+  4k chunking, and webhook mode (`setWebhook` + secret header check)
+  beside long polling.
+- A ~40-command Telegram slash surface from one registry, paginated
+  `/commands`, admin tiering, DM pairing with codes, lockout and
+  `channels pairing list|approve|revoke|clear`, per-chat overrides
+  (model/provider/temperature/system/persona/yolo), forum-topic session
+  isolation, `telegram_topic_skills` bindings, `telegram_require_mention`
+  (getMe-resolved), `setMyCommands` registration and
+  `channels directory` writing `channel_directory.json`.
+- Sticker intake: static packs described once by the vision model and
+  cached in `sticker_cache.json` by `file_unique_id`; animated/video
+  placeholders; cached descriptions injected per message.
+- `send_message` tool for outbound Telegram/webhook delivery with the
+  same renderer and chunking as the channel loop.
+- Discord gateway, Slack Socket Mode, WhatsApp Cloud API (HMAC-verified),
+  email (IMAP poll + SMTP reply), and a generic webhook channel; Telegram
+  media intake (voice, photo, document, sticker) with per-chat sessions.
+- Gateway: upstream `/v1/models` passthrough, `/v1/embeddings`,
+  `/v1/audio/transcriptions`, `/v1/audio/speech` passthrough,
+  `DELETE /v1/sessions/{id}`, `GET /v1/sessions/{id}/messages`, image
+  parts saved for the vision tool, browser UI at `/ui` with session
+  picker, Prometheus text metrics (`?format=prometheus`), per-token caps
+  and `--pidfile` with graceful SIGINT/SIGTERM shutdown.
+- Resilience: `agent.max_turn_seconds`, `provider_stall_seconds`,
+  `delegate_timeout_secs`, provider retries honoring server retry hints,
+  empty/`finish_reason: length` answers retried with a doubled budget,
+  and search fallbacks (DuckDuckGo html/lite → Bing with redirect
+  decoding) so `web_search` reports quickly instead of hanging.
+- CLI: `send_message`, `channels pairing|directory`, `provider models`,
+  `bundle export|import`, `sessions recall|rewind|stats|export-all`,
+  `skills search|install`, `memory search`, `docs search|list`,
+  `symbols`, `profiles`, `z` scripting one-shot (`--usage-file`,
+  exit 0/1/2/130), `chat -p --stream`, `run --stream`, `/history`,
+  `/save`, `/branch`, `/resume`, `/snapshot`, `/profile`, `/agents`,
+  `/bg`, `/rewind`, `/undo`, `/retry`, `/title`, `/persona`, `/insights
+  [days]`, shell mode `!cmd`, config edit, update channels
+  (`stable`/`canary`).
+- Media and browser: `vision`, `generate_image`, `edit_image`,
+  `transcribe_audio`, `speak_text`, persistent CDP browser sessions
+  (navigate/text/screenshot/evaluate/click/type) plus legacy headless
+  dump/screenshot; native Gemini provider.
+- Low-memory builds: `lowmem` profile + `scripts/build-lowmem.sh`,
+  trimmed tokio/chrono features, universal `install.sh` that detects
+  the install dir, updates PATH, and builds from source on Termux.
+- Docs: PARITY, CONFIG, PROVIDERS, MCP, GATEWAY, TESTING, AUTOMATION,
+  BRAINSTORM, FOLLOWUPS, ROADMAP refreshed; Dockerfile + GHCR release
+  image.
+
+### Fixed
+
+- Windows startup stack overflow (top-level future) by running the CLI
+  on a 128 MiB-stack worker thread.
+- Headless SIGINT registration now synchronous, so a signal right after
+  `run.start` still emits `run.cancelled` with exit 130.
+- Bundle path validation rejects leading-slash entries on Windows.
+- Email multipart bodies prefer the text/plain part; DuckDuckGo parsers
+  are independent per markup variant.
+
 ## 0.13.0 — 2026-12-16
 
 ### Added
