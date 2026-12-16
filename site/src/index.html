@@ -22,7 +22,7 @@
     <a class="brand" href="#top" aria-label="D Agent, back to top">
       <img src="favicon.svg" alt="" width="22" height="22">
       <span class="brand-name">d/agent</span>
-      <span class="brand-tag">0.17.0</span>
+      <span class="brand-tag">0.18.0</span>
     </a>
     <nav class="nav-links" aria-label="Primary">
       <a href="#features">Features</a>
@@ -61,7 +61,7 @@
       </figcaption>
       <pre aria-label="Captured output of d-agent doctor"><code><span class="dim">$</span> d-agent doctor
 
-D Agent doctor 0.17.0
+D Agent doctor 0.18.0
   home      ~/.d-agent
   profile   default
   config    ~/.d-agent/dagent.json
@@ -74,9 +74,9 @@ D Agent doctor 0.17.0
   writable  yes
 
 <span class="dim">$</span> d-agent version
-D Agent 0.17.0</code></pre>
+D Agent 0.18.0</code></pre>
       <p class="terminal-note">
-        Captured on 16 December 2026 from <code>d-agent doctor</code> 0.17.0,
+        Captured on 16 December 2026 from <code>d-agent doctor</code> 0.18.0,
         trimmed for width. Not a live demo. Provider lines are omitted because
         this machine has no API key set.
       </p>
@@ -194,7 +194,8 @@ curl http://127.0.0.1:8642/v1/models \
           <li><code>typing + drafts</code><span>progressive edits, tool-progress lines</span></li>
           <li><code>stickers</code><span>described once by vision, cached by id</span></li>
           <li><code>pairing</code><span>DM codes, admin approve, lockout</span></li>
-          <li><code>approvals</code><span>dangerous tools block until /approve or /deny</span></li>
+          <li><code>approvals</code><span>dangerous tools block with Approve/Deny buttons</span></li>
+          <li><code>/goal</code><span>a standing goal injected into every turn</span></li>
           <li><code>admin</code><span>/ban /unban /global_reset /admin</span></li>
         </ul>
       </div>
@@ -290,7 +291,7 @@ d-agent --version</code></pre>
     </div>
     <div class="footer-bottom">
       <span>D Agent contributors · MIT · 2026</span>
-      <span>Rust · 0.17.0</span>
+      <span>Rust · 0.18.0</span>
     </div>
   </div>
 </footer>

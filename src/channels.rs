@@ -82,6 +82,9 @@ struct ChannelState {
     pair_attempts: BTreeMap<String, PairAttempt>,
     #[serde(default)]
     banned_users: Vec<String>,
+    /// Per-chat standing goal, injected into every prompt.
+    #[serde(default)]
+    goals: BTreeMap<String, String>,
 }
 
 fn load_state(path: &std::path::Path) -> ChannelState {
@@ -413,10 +416,28 @@ impl ChannelRuntime {
         self.run_agent_prompt(key, platform, trimmed).await
     }
 
+    async fn goal_for(&self, key: &str) -> Option<String> {
+        self.state
+            .lock()
+            .await
+            .goals
+            .get(key)
+            .map(|g| g.trim().to_string())
+            .filter(|g| !g.is_empty())
+    }
+
+    async fn prompt_with_goal(&self, key: &str, prompt: &str) -> String {
+        match self.goal_for(key).await {
+            Some(goal) => format!("[Current goal: {goal}]\n\n{prompt}"),
+            None => prompt.to_string(),
+        }
+    }
+
     async fn run_agent_prompt(&self, key: &str, platform: &str, prompt: &str) -> Result<String> {
+        let prompt = self.prompt_with_goal(key, prompt).await;
         let agent = self.agent_for(key, platform, "Channel session").await?;
         let mut agent = agent.lock().await;
-        let result = agent.run_turn(prompt, &NoopCallbacks).await?;
+        let result = agent.run_turn(&prompt, &NoopCallbacks).await?;
         if result.text.trim().is_empty() {
             Ok("(the model produced no final answer)".into())
         } else {
@@ -433,10 +454,11 @@ impl ChannelRuntime {
         prompt: &str,
         live: Arc<LiveEdit>,
     ) -> Result<String> {
+        let prompt = self.prompt_with_goal(key, prompt).await;
         let agent = self.agent_for(key, platform, "Channel session").await?;
         let mut agent = agent.lock().await;
         let callbacks = LiveCallbacks { live };
-        let result = agent.run_turn(prompt, &callbacks).await?;
+        let result = agent.run_turn(&prompt, &callbacks).await?;
         if result.text.trim().is_empty() {
             Ok("(the model produced no final answer)".into())
         } else {
@@ -1117,6 +1139,26 @@ impl ChannelRuntime {
                     .collect::<Vec<_>>()
                     .join("  ")
             ))),
+            "goal" => {
+                let mut state = self.state.lock().await;
+                let reply = match args {
+                    "" => match state.goals.get(key) {
+                        Some(goal) => format!("Current goal:\n{goal}"),
+                        None => "No goal set. Usage: /goal <text> (or /goal clear)".into(),
+                    },
+                    "clear" | "off" | "none" => {
+                        state.goals.remove(key);
+                        save_state(&self.state_path, &state);
+                        "Goal cleared.".into()
+                    }
+                    text => {
+                        state.goals.insert(key.to_string(), text.to_string());
+                        save_state(&self.state_path, &state);
+                        format!("Goal set:\n{text}")
+                    }
+                };
+                Ok(SlashOutcome::Replied(reply))
+            }
             "pair" => self.handle_pair(key, platform, args, user_id).await,
             "topic" => {
                 if args.is_empty() {
@@ -1316,6 +1358,7 @@ const DEFAULT_USER_COMMANDS: &[&str] = &[
     "search",
     "approve",
     "deny",
+    "goal",
 ];
 
 /// (name, description, needs_args) — drives /help, /commands and setMyCommands.
@@ -1372,6 +1415,11 @@ pub const CHANNEL_COMMANDS: &[(&str, &str, bool)] = &[
     ("search", "Web search: /search <query>", true),
     ("logs", "Recent approvals and journal pointers", false),
     ("title", "Show or rename session: /title <text>", true),
+    (
+        "goal",
+        "Set a standing goal for this chat: /goal <text|clear>",
+        true,
+    ),
     ("pair", "Approve a pairing code (admin)", true),
     ("ban", "Ban a user id (admin): /ban <id>", true),
     ("unban", "Unban a user id (admin): /unban <id>", true),
@@ -2050,11 +2098,20 @@ impl crate::tools::Approver for TelegramApprover {
             pending.insert(self.chat_id.clone(), tx);
         }
         let text = format!(
-            "Approval needed:\n{}\n\nReply /approve or /deny (auto-deny in {}s).",
+            "Approval needed:\n{}\n\nTap a button, or reply /approve or /deny (auto-deny in {}s).",
             crate::util::truncate_chars(prompt, 1500),
             self.timeout_secs
         );
-        let mut body = json!({"chat_id": self.chat_id, "text": text});
+        let mut body = json!({
+            "chat_id": self.chat_id,
+            "text": text,
+            "reply_markup": {
+                "inline_keyboard": [[
+                    {"text": "Approve", "callback_data": "approve"},
+                    {"text": "Deny", "callback_data": "deny"}
+                ]]
+            }
+        });
         if let Some(thread) = self.thread_id {
             body["message_thread_id"] = json!(thread);
         }
@@ -2091,6 +2148,76 @@ fn http_client() -> Result<reqwest::Client> {
 
 /// Telegram long-poll loop. Runs until the process is killed or the Bot API
 /// persistently rejects the token.
+/// Approval decisions arrive either as `/approve` text or as a pressed
+/// inline button (`callback_data` = approve/deny).
+fn callback_decision(data: &str) -> Option<bool> {
+    match data.trim().to_ascii_lowercase().as_str() {
+        "approve" | "approve:yes" | "yes" => Some(true),
+        "deny" | "deny:no" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Handles one `callback_query`: answers it, resolves a pending approval
+/// (if any), and rewrites the request message to show the outcome.
+async fn handle_telegram_callback(
+    runtime: &ChannelRuntime,
+    client: &reqwest::Client,
+    api: &str,
+    callback: &Value,
+) {
+    let callback_id = callback.get("id").and_then(Value::as_str).unwrap_or("");
+    let data = callback.get("data").and_then(Value::as_str).unwrap_or("");
+    let chat_id = callback
+        .pointer("/message/chat/id")
+        .and_then(Value::as_i64)
+        .map(|id| id.to_string())
+        .unwrap_or_default();
+    let message_id = callback
+        .pointer("/message/message_id")
+        .and_then(Value::as_i64);
+    let decision = callback_decision(data);
+    let resolved = match decision {
+        Some(allow) if !chat_id.is_empty() => runtime.resolve_approval(&chat_id, allow),
+        _ => false,
+    };
+    let answer_text = if resolved {
+        if decision == Some(true) {
+            "Approved"
+        } else {
+            "Denied"
+        }
+    } else {
+        "No approval is pending here"
+    };
+    let answer = json!({
+        "callback_query_id": callback_id,
+        "text": answer_text,
+        "show_alert": false,
+    });
+    if let Err(err) = telegram_api_json(client, api, "answerCallbackQuery", answer).await {
+        eprintln!(
+            "telegram: answerCallbackQuery failed: {}",
+            crate::util::redact_telegram_tokens(&err)
+        );
+    }
+    if resolved {
+        if let Some(message_id) = message_id {
+            let text = if decision == Some(true) {
+                "\u{2705} Approved — running the command."
+            } else {
+                "\u{274c} Denied."
+            };
+            let body = json!({
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "text": text,
+            });
+            let _ = telegram_api_json(client, api, "editMessageText", body).await;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_telegram_update(
     runtime: &ChannelRuntime,
@@ -2365,6 +2492,16 @@ pub async fn run_telegram(cfg: Config, paths: Paths, token: String) -> Result<()
         for update in &updates {
             let update_id = update.get("update_id").and_then(Value::as_u64).unwrap_or(0);
             new_offset = new_offset.max(update_id + 1);
+            if let Some(callback) = update.get("callback_query") {
+                let runtime = runtime.clone();
+                let client = client.clone();
+                let api = api.clone();
+                let callback = callback.clone();
+                tokio::spawn(async move {
+                    handle_telegram_callback(&runtime, &client, &api, &callback).await;
+                });
+                continue;
+            }
             let Some(message) = update.get("message") else {
                 continue;
             };
@@ -4765,6 +4902,10 @@ async fn telegram_webhook_handler(
         return axum::http::StatusCode::UNAUTHORIZED;
     }
     let update_id = update.get("update_id").and_then(Value::as_u64).unwrap_or(0);
+    if let Some(callback) = update.get("callback_query") {
+        handle_telegram_callback(&state.runtime, &state.client, &state.api, callback).await;
+        return axum::http::StatusCode::OK;
+    }
     let Some(message) = update.get("message") else {
         return axum::http::StatusCode::OK;
     };
@@ -5139,6 +5280,15 @@ mod tests {
         assert!(cfg.validate().is_err());
         cfg.channels.telegram_approval_timeout_secs = 300;
         cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn callback_decisions_and_goals() {
+        assert_eq!(callback_decision("approve"), Some(true));
+        assert_eq!(callback_decision("YES"), Some(true));
+        assert_eq!(callback_decision("deny"), Some(false));
+        assert_eq!(callback_decision("no"), Some(false));
+        assert_eq!(callback_decision("model:42"), None);
     }
 
     #[test]

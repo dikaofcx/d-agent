@@ -21,7 +21,7 @@
 # exists, so `d-agent` works immediately in the current shell too.
 #
 # Environment overrides:
-#   D_AGENT_VERSION      release tag to install, e.g. v0.17.0 (default: latest)
+#   D_AGENT_VERSION      release tag to install, e.g. v0.18.0 (default: latest)
 #   D_AGENT_INSTALL_DIR  destination directory (default: auto-detected above)
 #   D_AGENT_REPO         GitHub owner/repo (default: dikaofcx/d-agent)
 #   D_AGENT_BASE_URL     download base override (for mirrors and tests)

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.18.0 — 2026-12-17
+
+### Added
+
+- Telegram approval buttons: a blocked tool now offers an inline
+  Approve/Deny keyboard, and `callback_query` updates are dispatched
+  (poll and webhook), answered, resolved against the pending approval and
+  reflected back into the message. Text `/approve` and `/deny` still
+  work.
+- `/goal <text>` sets a per-chat standing goal injected at the head of
+  every prompt, so a long-running chat keeps its objective across turns;
+  `/goal` shows it, `/goal clear` removes it.
+
 ## 0.17.0 — 2026-12-17
 
 ### Added
