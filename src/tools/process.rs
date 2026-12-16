@@ -432,8 +432,10 @@ mod tests {
         assert!(pid > 0);
         wait_for_output(&manager, &id, "hello").await;
         wait_for_output(&manager, &id, "oops").await;
+        // Windows CI can take several seconds to reap the child; poll up
+        // to ten seconds before declaring the exit status missing.
         let mut list = manager.list().await;
-        for _ in 0..100 {
+        for _ in 0..500 {
             if list.contains("exited(3)") {
                 break;
             }
