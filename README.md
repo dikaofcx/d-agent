@@ -145,6 +145,13 @@ published `SHA256SUMS`, and puts the binary in `~/.local/bin`. Pin a version wit
 `D_AGENT_VERSION=v0.18.1`; change the destination with `D_AGENT_INSTALL_DIR=~/.cargo/bin`.
 From a checkout it builds the current source with cargo instead.
 
+A container image is published alongside the binaries (linux/amd64):
+
+```bash
+docker run --rm -p 8642:8642 -v d-agent-home:/root/.d-agent \
+  ghcr.io/dikaofcx/d-agent:latest gateway --host 0.0.0.0
+```
+
 </details>
 
 <details>

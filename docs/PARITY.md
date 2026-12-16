@@ -2,7 +2,7 @@
 
 D Agent is inspired by the learning-loop architecture of
 [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent), but it is an independent
-Rust implementation. This page describes **what D Agent 0.14 actually implements** and where it
+Rust implementation. This page describes **what D Agent 0.18 actually implements** and where it
 differs. It is not a claim of 100% feature parity.
 
 ## Core learning loop
