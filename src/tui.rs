@@ -1094,7 +1094,7 @@ impl App {
                 }
             }
             TuiEvent::Reasoning(text) => {
-                if !text.trim().is_empty() {
+                if self.cfg.ui.show_reasoning && !text.trim().is_empty() {
                     self.push(EntryKind::Reasoning, truncate_chars(&text, 2_000));
                 }
             }

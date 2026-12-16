@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.14.1 — 2026-12-16
+
+### Fixed
+
+- The agent no longer stalls by asking permission for ordinary reversible
+  workspace work (git init, scaffolding files/directories, choosing a
+  conventional layout). The prompt now defaults to action and reserves
+  questions for genuinely irreversible, out-of-workspace decisions.
+- TUI: `ui.show_reasoning = false` now actually suppresses reasoning
+  events; they were still appended to the transcript.
+- Provider retries log the attempt number and the real cause of a failed
+  request (connect/DNS/TLS vs timeout vs body/decode) instead of a bare
+  "error sending request"; exhausted chains add a connectivity hint when
+  the failures look network-related.
+
+### Changed
+
+- Longer defaults for large tasks: `agent.max_turn_seconds` 600 → 1800,
+  `agent.delegate_timeout_secs` 240 → 900. The timeout error names the
+  config key and its CLI override, and notes that tool results are saved.
+
 ## 0.14.0 — 2026-12-16
 
 ### Added

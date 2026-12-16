@@ -80,7 +80,12 @@ impl Provider for OpenAiProvider {
             .json(&body)
             .send()
             .await
-            .map_err(|e| ProviderError::Transport(format!("HTTP request failed: {e}")))?;
+            .map_err(|e| {
+                ProviderError::Transport(format!(
+                    "HTTP request failed: {}",
+                    super::describe_transport_error(&e)
+                ))
+            })?;
         let status = resp.status();
         let text = resp
             .text()
@@ -126,7 +131,12 @@ impl Provider for OpenAiProvider {
             .json(&body)
             .send()
             .await
-            .map_err(|e| ProviderError::Transport(format!("HTTP request failed: {e}")))?;
+            .map_err(|e| {
+                ProviderError::Transport(format!(
+                    "HTTP request failed: {}",
+                    super::describe_transport_error(&e)
+                ))
+            })?;
         let status = resp.status();
         if !status.is_success() {
             // Some gateways reject `stream` (or `stream_options`). Fall back to

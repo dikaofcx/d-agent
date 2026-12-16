@@ -648,8 +648,9 @@ impl Agent {
             if let Some(deadline) = turn_deadline {
                 if Instant::now() >= deadline {
                     bail!(
-                        "turn exceeded agent.max_turn_seconds = {}s; the session is saved. \
-                         Narrow the task or raise the limit.",
+                        "turn exceeded agent.max_turn_seconds = {}s (raise it in dagent.json or \
+                         with `d-agent config set agent.max_turn_seconds 3600`). The session and \
+                         all tool results so far are saved; resume with a narrower request.",
                         self.cfg.agent.max_turn_seconds
                     );
                 }

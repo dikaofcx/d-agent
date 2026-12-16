@@ -67,9 +67,9 @@ Unknown fields are ignored by serde defaults; missing fields use the defaults be
 | `model` | `"gpt-4o-mini"` | model id sent to the provider |
 | `fallbacks` | `[]` | `[{ "provider": "...", "model": "..." }]` |
 | `max_turns` | `120` | model turns per user turn |
-| `max_turn_seconds` | `600` | wall-clock ceiling for one user turn (provider + tools); `0` disables |
+| `max_turn_seconds` | `1800` | wall-clock ceiling for one user turn (provider + tools); `0` disables |
 | `provider_stall_seconds` | `180` | abort a provider call that makes no progress for this long; `0` disables |
-| `delegate_timeout_secs` | `240` | ceiling for one `delegate_task` child turn; `0` disables |
+| `delegate_timeout_secs` | `900` | ceiling for one `delegate_task` child turn; `0` disables |
 | `max_tokens` | `4096` | completion budget |
 | `temperature` | `0.3` | omitted when `null` |
 | `context_window` | `128000` | ceiling for the provider window |

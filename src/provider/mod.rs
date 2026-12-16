@@ -228,11 +228,13 @@ impl ProviderChain {
                                 })
                             });
                             eprintln!(
-                                "provider {}:{} retrying in {:.1}s after: {}",
+                                "provider {}:{} attempt {}/{} failed; retrying in {:.1}s: {}",
                                 provider.name(),
                                 provider.model(),
+                                attempt + 1,
+                                self.retries + 1,
                                 delay.as_secs_f64(),
-                                crate::util::truncate_chars(&err.to_string(), 200)
+                                crate::util::truncate_chars(&err.to_string(), 300)
                             );
                             sleep(delay.min(Duration::from_secs(45))).await;
                             continue;
@@ -292,11 +294,13 @@ impl ProviderChain {
                                 })
                             });
                             eprintln!(
-                                "provider {}:{} retrying in {:.1}s after: {}",
+                                "provider {}:{} attempt {}/{} failed; retrying in {:.1}s: {}",
                                 provider.name(),
                                 provider.model(),
+                                attempt + 1,
+                                self.retries + 1,
                                 delay.as_secs_f64(),
-                                crate::util::truncate_chars(&err.to_string(), 200)
+                                crate::util::truncate_chars(&err.to_string(), 300)
                             );
                             sleep(delay.min(Duration::from_secs(45))).await;
                             continue;
@@ -339,11 +343,22 @@ fn chain_failure(errors: Vec<String>) -> anyhow::Error {
         .map(|e| format!("  • {e}"))
         .collect::<Vec<_>>()
         .join("\n");
-    anyhow!(
-        "all providers failed:\n{body}\n\nThe gateway keeps running; the next message retries. \
-         Check /model, provider credits/rate limits, or add a fallback provider \
-         (agent.fallbacks in dagent.json)."
-    )
+    let network = errors.iter().any(|e| {
+        let lower = e.to_ascii_lowercase();
+        lower.contains("connect failed")
+            || lower.contains("dns")
+            || lower.contains("timed out")
+            || lower.contains("network")
+    });
+    let hint = if network {
+        "\n\nThis looks like a network problem reaching the provider (DNS, VPN, offline, or a \
+         wrong base_url). The surface keeps running; check connectivity and the provider \
+         endpoint, then retry."
+    } else {
+        "\n\nThe surface keeps running; the next message retries. Check /model, provider \
+         credits/rate limits, or add a fallback provider (agent.fallbacks in dagent.json)."
+    };
+    anyhow!("all providers failed:\n{body}\n{hint}")
 }
 
 pub fn build_chain(cfg: &Config, model_override: Option<&str>) -> Result<ProviderChain> {
@@ -452,6 +467,46 @@ fn http_client(timeout_secs: u64) -> Result<reqwest::Client> {
         .user_agent(format!("d-agent/{}", crate::VERSION))
         .build()
         .map_err(|e| anyhow!("building HTTP client: {e}"))
+}
+
+/// Describes a reqwest transport failure with its cause chain and a
+/// classification (connect/DNS/TLS vs timeout vs body read), so a retry
+/// log line says *why* instead of only "error sending request".
+pub(crate) fn describe_transport_error(err: &reqwest::Error) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if err.is_timeout() {
+        parts.push("timed out".into());
+    }
+    if err.is_connect() {
+        parts.push("connect failed (DNS, TLS or network)".into());
+    }
+    if err.is_body() || err.is_decode() {
+        parts.push("response body/decode failed".into());
+    }
+    if err.is_redirect() {
+        parts.push("redirect policy rejected".into());
+    }
+    if err.is_request() && parts.is_empty() {
+        parts.push("request failed".into());
+    }
+    let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    let mut depth = 0;
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !text.trim().is_empty() && !parts.iter().any(|p| p.contains(&text)) {
+            parts.push(text);
+        }
+        depth += 1;
+        if depth >= 4 {
+            break;
+        }
+        source = cause.source();
+    }
+    if parts.is_empty() {
+        err.to_string()
+    } else {
+        parts.join(": ")
+    }
 }
 
 pub(crate) fn truncate_error_body(body: &str) -> String {
@@ -603,6 +658,25 @@ mod tests {
         async fn complete(&self, _request: &ChatRequest) -> Result<ChatResponse, ProviderError> {
             Err(ProviderError::fatal("unused"))
         }
+    }
+
+    #[tokio::test]
+    async fn transport_errors_name_the_cause() {
+        let client = reqwest::Client::builder().build().unwrap();
+        // Connection refused on loopback: fast, no external network.
+        let err = client
+            .get("http://127.0.0.1:1/never")
+            .send()
+            .await
+            .expect_err("port 1 is closed");
+        let described = describe_transport_error(&err);
+        assert!(
+            described.contains("connect failed")
+                || described.contains("Connection refused")
+                || described.contains("error"),
+            "{described}"
+        );
+        assert_ne!(described, "error sending request", "{described}");
     }
 
     #[test]

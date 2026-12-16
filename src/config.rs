@@ -257,9 +257,9 @@ impl Default for AgentConfig {
             model: "gpt-4o-mini".into(),
             fallbacks: Vec::new(),
             max_turns: 120,
-            max_turn_seconds: 600,
+            max_turn_seconds: 1_800,
             provider_stall_seconds: 180,
-            delegate_timeout_secs: 240,
+            delegate_timeout_secs: 900,
             max_tokens: 4096,
             temperature: Some(0.3),
             context_window: 128_000,
@@ -1506,6 +1506,14 @@ fn parse_json_scalar(value: &str) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generous_defaults_for_long_agent_turns() {
+        let cfg = Config::defaults();
+        assert_eq!(cfg.agent.max_turn_seconds, 1_800);
+        assert_eq!(cfg.agent.delegate_timeout_secs, 900);
+        assert_eq!(cfg.agent.provider_stall_seconds, 180);
+    }
 
     #[test]
     fn defaults_are_valid() {

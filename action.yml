@@ -10,7 +10,7 @@ inputs:
     description: Prompt to send to the agent.
     required: true
   version:
-    description: Release tag to download (for example v0.14.0). Empty means the latest release.
+    description: Release tag to download (for example v0.14.1). Empty means the latest release.
     required: false
     default: ""
   args:
