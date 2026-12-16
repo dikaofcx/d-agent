@@ -50,7 +50,7 @@ jobs:
         id: agent
         continue-on-error: true
         with:
-          version: v0.14.0
+          version: v0.14.1
           prompt: does the released archive run?
       - name: Assert the released asset ran
         shell: bash
